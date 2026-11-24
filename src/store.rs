@@ -372,10 +372,28 @@ impl Store {
 
     /// Retained history index in sequence order, without message bodies.
     pub fn history(&self, channel: &str) -> Result<Vec<Entry>> {
-        let mut stmt = self.db.prepare(
-            "SELECT seq,id,time FROM messages WHERE channel=?1 AND time>=?2 ORDER BY seq",
+        self.history_rows(
+            "SELECT seq,id,time FROM messages INDEXED BY messages_channel
+             WHERE channel=?1 AND time>=?2 ORDER BY seq",
+            params![channel, self.cutoff()],
+        )
+    }
+
+    /// The newest retained rows, in the same sequence order as `history`.
+    /// The sequence index supplies the order so LIMIT can stop the scan early.
+    pub fn latest_history(&self, channel: &str, limit: usize) -> Result<Vec<Entry>> {
+        let mut rows = self.history_rows(
+            "SELECT seq,id,time FROM messages INDEXED BY messages_channel
+             WHERE channel=?1 AND time>=?2 ORDER BY seq DESC LIMIT ?3",
+            params![channel, self.cutoff(), limit as i64],
         )?;
-        let rows = stmt.query_map(params![channel, self.cutoff()], |r| {
+        rows.reverse();
+        Ok(rows)
+    }
+
+    fn history_rows(&self, sql: &str, args: impl rusqlite::Params) -> Result<Vec<Entry>> {
+        let mut stmt = self.db.prepare(sql)?;
+        let rows = stmt.query_map(args, |r| {
             Ok(Entry {
                 seq: r.get(0)?,
                 id: r.get(1)?,
@@ -517,7 +535,8 @@ mod tests {
         config.limits.history_per_channel = 2;
         {
             let mut store = Store::open(&config).unwrap();
-            store.append("#work", &mut message("alice"), None).unwrap();
+            let mut oldest = message("alice");
+            store.append("#work", &mut oldest, None).unwrap();
             let mut expired = message("alice");
             store.append("#work", &mut expired, None).unwrap();
             store.append("#other", &mut message("alice"), None).unwrap();
@@ -528,6 +547,11 @@ mod tests {
                     [&expired.tags["msgid"]],
                 )
                 .unwrap();
+            // Even when the highest sequence is expired, a one-row page
+            // must still contain the newest live row.
+            let rows = store.latest_history("#work", 1).unwrap();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].id, oldest.tags["msgid"]);
             // Recreate a schema-4 database from before the additive index.
             store
                 .db

@@ -2496,3 +2496,74 @@ async fn staging_is_definite_only_with_a_typed_refusal_and_never_announces_on_ol
     assert_eq!(uploads.load(Ordering::SeqCst), 0);
     task.abort();
 }
+
+#[tokio::test]
+async fn latest_and_targets_use_retained_sequence_order_and_channel_access() {
+    let mut fixture = Fixture::new();
+    fixture.config.channels.push(Channel {
+        name: "#secret".into(),
+        members: vec!["bob".into()],
+        operators: vec![],
+        moderated: false,
+    });
+    fixture.start().await.shutdown().await.unwrap();
+
+    let time = |days| {
+        (chrono::Utc::now() - chrono::Duration::days(days))
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+    };
+    let first = time(1);
+    let prior = time(2);
+    let latest = time(3);
+    let expired = time(31);
+    {
+        let db = rusqlite::Connection::open(&fixture.config.database).unwrap();
+        for (channel, id, time) in [
+            ("#work", "first", &first),
+            ("#work", "prior", &prior),
+            ("#work", "expired", &expired),
+            ("#work", "latest", &latest),
+            ("#secret", "secret", &latest),
+        ] {
+            let mut message = Message::new("PRIVMSG", [channel, id]);
+            message.tags.insert("msgid".into(), id.into());
+            message.tags.insert("time".into(), time.clone());
+            db.execute(
+                "INSERT INTO messages(id,channel,time,message) VALUES (?1,?2,?3,?4)",
+                rusqlite::params![id, channel, time, serde_json::to_string(&message).unwrap()],
+            )
+            .unwrap();
+        }
+    }
+
+    let server = fixture.start().await;
+    let mut alice = Peer::login(&server, "alice", true).await;
+    let lower = time(4);
+    let upper = time(0);
+    let targets = alice
+        .history(&format!(
+            "CHATHISTORY TARGETS timestamp={lower} timestamp={upper} 10"
+        ))
+        .await;
+    assert_eq!(targets.len(), 1);
+    assert_eq!(targets[0].params, ["TARGETS", "#work", &latest]);
+    // The newest retained row is outside this interval, despite older
+    // sequences with timestamps inside it.
+    let excluded = alice
+        .history(&format!(
+            "CHATHISTORY TARGETS timestamp={latest} timestamp={upper} 10"
+        ))
+        .await;
+    assert!(excluded.is_empty());
+
+    alice.join().await;
+    let recent = alice.history("CHATHISTORY LATEST #work * 2").await;
+    assert_eq!(
+        recent
+            .iter()
+            .map(|m| m.tags["msgid"].as_str())
+            .collect::<Vec<_>>(),
+        ["prior", "latest"]
+    );
+    server.shutdown().await.unwrap();
+}

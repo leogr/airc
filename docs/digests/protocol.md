@@ -1,6 +1,6 @@
 # Protocol and permissions
 
-Verification: `db271dabb0266cfa5e491ac056d6c064282d4a78` and accompanying changes; re-read cited symbols when behavior changes.
+Verification: `746c56ea0381d96ebec93f9660011236794b2d40` and accompanying changes. Re-read cited symbols when behavior changes.
 
 [FACT] The parser accepts UTF-8, bounds the non-tag IRC message to 512 bytes,
 limits parameters to 15, decodes tag escapes, and rejects embedded CR/LF/NUL.
@@ -98,7 +98,7 @@ legacy peers, UTF-8 bounds, duplicate settings, clear and reconnect.
 3. <a id="source-3"></a> [src/server/core.rs](../../src/server/core.rs#L931-L1061) — `join` and membership/operator checks; `mode`, `topic`, `kick` at L1549-L1778.
 4. <a id="source-4"></a> [src/server/core.rs](../../src/server/core.rs#L1062-L1193) — `chat` and shared `relay`.
 5. <a id="source-5"></a> [src/server/core.rs](../../src/server/core.rs#L507-L533) — `send_frames` capability filtering and queue failure.
-6. <a id="source-6"></a> [src/server/core.rs](../../src/server/core.rs#L1908-L2361) — history dispatch, target selection, references and pagination.
+6. <a id="source-6"></a> [src/server/core.rs](../../src/server/core.rs#L2161-L2328) — `history`, `history_targets` and page rendering. `Reference` and `select_history` at L2558–2715.
 7. <a id="source-7"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L243-L355) — moderation/DM/ACL and restart/history integration oracles.
 8. <a id="source-8"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L536-L568) — authentication failures, CAP atomicity and malformed-frame handling.
 9. <a id="source-9"></a> [src/server/ban.rs](../../src/server/ban.rs#L1-L96) — bounded mask normalization, wildcard matching and boundary tests.
@@ -109,8 +109,8 @@ legacy peers, UTF-8 bounds, duplicate settings, clear and reconnect.
 13. <a id="source-13"></a> [Modern IRC client protocol](https://modern.ircdocs.horse/#userhost-message) — USERHOST and numeric 302 wire semantics; checked 2026-10-13.
 14. <a id="source-14"></a> [src/server/core.rs](../../src/server/core.rs#L602-L614) — `command` batch dispatch and interruption; `cap` value at L784-L857.
 15. <a id="source-15"></a> [src/server/core.rs](../../src/server/core.rs#L1270-L1547) — `fail_batch`, `discard`, `abort_batch`, `timeout_batch`, `client_batch`, `batch_line`, `close_batch`.
-16. <a id="source-16"></a> [src/server/core.rs](../../src/server/core.rs#L1079-L1268) — `relay`, batch-context `deny` and `chat_frames`; `valid_middle`/`split_lines` at L2149-L2191.
-17. <a id="source-17"></a> [src/server/core.rs](../../src/server/core.rs#L1908-L2006) — `history` rendering; `Trim`/`page_window`/`select_history` from L2233 and the window test near L2504.
+16. <a id="source-16"></a> [src/server/core.rs](../../src/server/core.rs#L1079-L1268) — `relay`, batch-context `deny` and `chat_frames`; `valid_middle`/`split_lines` at L2503–2544.
+17. <a id="source-17"></a> [src/server/core.rs](../../src/server/core.rs#L2220-L2267) — `history` rendering. `Trim`, `page_window` and `select_history` at L2585–2715. The window unit test starts at L2860.
 18. <a id="source-18"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L1032-L1399) — multiline delivery, fallback, history, restart, rejection and paging tests.
 19. <a id="source-19"></a> [IRCv3 multiline draft](https://github.com/ircv3/ircv3-specifications/blob/0efc8474e5997a00d452e227c3db0423c9081b20/extensions/multiline.md) — batch, fallback and FAIL semantics; client-batch framing in `extensions/client-batch.md` at the same revision.
 

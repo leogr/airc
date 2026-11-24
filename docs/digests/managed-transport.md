@@ -1,6 +1,6 @@
 # Managed transport and membership control
 
-Verification: `7da41509514601ec60d4b7a97ec3dedf5ad090db` and accompanying changes; re-read cited symbols when behavior changes.
+Verification: `746c56ea0381d96ebec93f9660011236794b2d40` and accompanying changes. Re-read cited symbols when behavior changes.
 
 [FACT] Server configuration takes exactly one of `listen` and `listen_unix`, and
 for artifacts exactly one of `listen` and `listen_unix`. Unix IRC refuses TLS,
@@ -96,9 +96,9 @@ successor, and startup purges only listed names.
 2. <a id="source-2"></a> [src/server/mod.rs](../../src/server/mod.rs#L61-L217) — `ControlOp`, `Listener`, `OwnedSocket`, locked no-replace `bind_unix`; `start_file`/`start_inner` at L225-L369; `session` explicit-kill and writer sentinel at L389-L451; lock and graceful-close tests at L454-L511.
 3. <a id="source-3"></a> [src/server/http.rs](../../src/server/http.rs#L23-L55) — generic `serve` over an Axum listener and per-request shared configuration; `accept` admission snapshot at L122-L218.
 4. <a id="source-4"></a> [src/server/control.rs](../../src/server/control.rs#L1-L95) — bounded control listener, request handling and reply cap.
-5. <a id="source-5"></a> [src/server/core.rs](../../src/server/core.rs#L95-L522) — `Channel` (`since`), `reloadable_baseline`, `status`, `reload`, `reloaded`, `close`; `admits` at L2389; reload tests at L2859-L3258.
+5. <a id="source-5"></a> [src/server/core.rs](../../src/server/core.rs#L95-L522) — `Channel` (`since`), `reloadable_baseline`, `status`, `reload`, `reloaded`, `close`; `admit_upload` at L2407–2431; reload tests from L2891.
 6. <a id="source-6"></a> [src/client.rs](../../src/client.rs#L23-L132) — Unix endpoint fields, absolute-base loading and `validate`; `artifact_origin`/`http_client` at L1016-L1042.
 7. <a id="source-7"></a> [src/transport.rs](../../src/transport.rs#L42-L59) — `connect_unix`.
 8. <a id="source-8"></a> [src/lib.rs](../../src/lib.rs#L11-L48) — `FEATURES` and `feature_probe`; `features` commands in `src/bin/aircd.rs` and `src/bin/airc.rs`.
 9. <a id="source-9"></a> [tests/managed.rs](../../tests/managed.rs#L90-L1254) — transport, sockets, configuration, probe, control, channel addition, ACL removal and deletion tests.
-10. <a id="source-10"></a> [src/store.rs](../../src/store.rs#L64-L150) — `open`, `change_channels`; `purge` at L458–467; startup test at L642–688.
+10. <a id="source-10"></a> [src/store.rs](../../src/store.rs#L64-L150) — `open`, `change_channels`; `purge` at L476–485; startup test at L666–712.

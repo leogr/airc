@@ -2208,7 +2208,11 @@ impl State {
             self.fail(id, "CHATHISTORY", "INVALID_PARAMS", &p[1], "Invalid limit");
             return Ok(());
         };
-        let rows = self.store.history(&channel)?;
+        let rows = if sub == "LATEST" && p[2] == "*" {
+            self.store.latest_history(&channel, limit)?
+        } else {
+            self.store.history(&channel)?
+        };
         let selected = select_history(&rows, sub, &p[2], p.get(3).map(String::as_str), limit);
         let (selected, trim) = match selected {
             Ok(rows) => rows,
@@ -2299,11 +2303,11 @@ impl State {
             self.config
                 .may_read(self.clients[&id].account.as_deref().unwrap(), &c.name)
         }) {
-            if let Some(row) = self.store.history(&fold(&c.name))?.last()
+            if let Some(row) = self.store.latest_history(&fold(&c.name), 1)?.pop()
                 && row.time > std::cmp::min(from.clone(), to.clone())
                 && row.time < std::cmp::max(from.clone(), to.clone())
             {
-                rows.push((c.name.clone(), row.time.clone()));
+                rows.push((c.name.clone(), row.time));
             }
         }
         rows.sort_by(|a, b| a.1.cmp(&b.1));
