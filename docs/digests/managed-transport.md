@@ -101,4 +101,4 @@ successor, and startup purges only listed names.
 7. <a id="source-7"></a> [src/transport.rs](../../src/transport.rs#L42-L59) — `connect_unix`.
 8. <a id="source-8"></a> [src/lib.rs](../../src/lib.rs#L11-L48) — `FEATURES` and `feature_probe`; `features` commands in `src/bin/aircd.rs` and `src/bin/airc.rs`.
 9. <a id="source-9"></a> [tests/managed.rs](../../tests/managed.rs#L90-L1254) — transport, sockets, configuration, probe, control, channel addition, ACL removal and deletion tests.
-10. <a id="source-10"></a> [src/store.rs](../../src/store.rs#L64-L150) — `open`, `change_channels`; `purge` at L446-L455; startup test at L587-L633.
+10. <a id="source-10"></a> [src/store.rs](../../src/store.rs#L64-L150) — `open`, `change_channels`; `purge` at L458–467; startup test at L642–688.

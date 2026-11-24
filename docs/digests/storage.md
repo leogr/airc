@@ -1,6 +1,6 @@
 # Storage, transport and server lifecycle
 
-Verification: `59064c6188658bf60131db6afc33ab7bbf45357c`, staged attachments at `cffe0962e3b907b2078f33f821231b2446fef1f5`, channel deletion at `7da41509514601ec60d4b7a97ec3dedf5ad090db` and accompanying changes; re-read cited symbols when behavior changes.
+Verification: `9a7953bb5e417974ae3a9300bda3853666d341c8` and accompanying changes. Re-read cited symbols when behavior changes.
 
 [FACT] Strict TOML configuration validates identifiers, account/channel references,
 resource limits and remote plaintext opt-ins before listeners start. Relative
@@ -25,7 +25,11 @@ table change: it marks that rows may hold multiline text, so older binaries
 refuse the database. CHATHISTORY selects from a seq/id/time index of the
 retained channel and decodes only the selected page's message JSON; the index
 scan is still linear in retained rows. Message append assigns UUID
-and timestamp, prunes channel counts/age, and commits before the caller broadcasts.
+and timestamp, and commits before the caller broadcasts. The append transaction
+deletes rows below the channel's Nth newest sequence, then deletes expired rows
+using the channel/time index. Expired rows still count toward N in that first
+step. Opening a schema-4 database creates the additive index without changing
+the schema version or stored rows. [4](#source-4) [21](#source-21)
 Artifact bytes and the associated message share that transaction. Reads filter
 age retention; periodic pruning removes expired rows. Physical shrinking is not
 performed. Channel moderation/topic and bans persist; session roles do not.
@@ -73,7 +77,7 @@ continues receiving. [8](#source-8) [9](#source-9) [10](#source-10)
 1. <a id="source-1"></a> [src/config.rs](../../src/config.rs#L133-L332) — `load_with_digest` and `validate`; authentication/access at L334-L349, token generation and private writes at L365-L394.
 2. <a id="source-2"></a> [src/server/mod.rs](../../src/server/mod.rs#L219-L369) — `start`/`start_inner`; `RunningServer` at L66-L95 and `session` at L389-L451.
 3. <a id="source-3"></a> [src/server/core.rs](../../src/server/core.rs#L47-L539) — session roles, batch state, actor handling, timeouts, pruning and byte-counted output queues.
-4. <a id="source-4"></a> [src/store.rs](../../src/store.rs#L37-L232) — schema ownership, append transactions, selection and pruning.
+4. <a id="source-4"></a> [src/store.rs](../../src/store.rs#L64-L116) — `open` and schema ownership. `commit` at L228–282, history index selection and decoding at L374–402, periodic pruning at L419–427.
 5. <a id="source-5"></a> [src/server/core.rs](../../src/server/core.rs#L2116-L2187) — `artifact` checks, persistence and broadcast.
 6. <a id="source-6"></a> [src/transport.rs](../../src/transport.rs#L11-L107) — TLS acceptor and verified connection.
 7. <a id="source-7"></a> [src/server/http.rs](../../src/server/http.rs#L25-L186) — routes, authentication, transfer limits and response headers.
@@ -86,8 +90,9 @@ continues receiving. [8](#source-8) [9](#source-9) [10](#source-10)
 14. <a id="source-14"></a> [src/server/core.rs](../../src/server/core.rs#L1589-L1739) — ban queries and persist-before-broadcast mutation.
 
 15. <a id="source-15"></a> [src/server/core.rs](../../src/server/core.rs#L541-L558) — outbound capability filtering; `relay` at L1132–1147, `client_batch` at L1442–1443, `batch_line` at L1498–1502 strip/reject forged metadata; `tests/collaboration.rs:374–457` — atomic announcement fields and restart history, anti-forgery at L1629–1705.
-16. <a id="source-16"></a> [src/store.rs](../../src/store.rs#L199-L341) — `publish`, `commit`, `sweep_staged`, `stage`, `staged`, `published`; schema 4 migration in `open`.
+16. <a id="source-16"></a> [src/store.rs](../../src/store.rs#L218-L373) — `publish`, `commit`, `sweep_staged`, `stage`, `staged`, `published`; schema 4 migration in `open`.
 17. <a id="source-17"></a> [src/server/core.rs](../../src/server/core.rs#L1275-L1350) — attachment `publish` checks, `MAX_TAGS` probe and `refuse_attachments`; `stage` at L2307; `src/server/http.rs` L90–L200: staging route, `refused` markers, lost-reply 503.
 18. <a id="source-18"></a> [src/attachments.rs](../../src/attachments.rs#L1-L210) — tag grammar, bounded offsets, marker positions, reserved encoding, record summary and detail.
 19. <a id="source-19"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L1944-L2370) — publication, refusals, multiline offsets, worst-case tag size, CLI staging, typed-refusal and old-server staging.
-20. <a id="source-20"></a> [src/store.rs](../../src/store.rs#L446-L455) — `purge`, called by `open` and `change_channels`.
+20. <a id="source-20"></a> [src/store.rs](../../src/store.rs#L458-L467) — `purge`, called by `open` and `change_channels`.
+21. <a id="source-21"></a> [src/store.rs](../../src/store.rs#L513-L552) — reopening schema 4 and count-before-age retention regression.

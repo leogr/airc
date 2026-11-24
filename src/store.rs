@@ -81,6 +81,7 @@ impl Store {
         let tx = db.transaction()?;
         tx.execute_batch("CREATE TABLE IF NOT EXISTS messages (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, channel TEXT NOT NULL, time TEXT NOT NULL, message TEXT NOT NULL);
             CREATE INDEX IF NOT EXISTS messages_channel ON messages(channel, seq);
+            CREATE INDEX IF NOT EXISTS messages_channel_time ON messages(channel, time);
             CREATE TABLE IF NOT EXISTS channels (name TEXT PRIMARY KEY, moderated INTEGER NOT NULL, topic TEXT NOT NULL DEFAULT '');
             CREATE TABLE IF NOT EXISTS artifacts (id TEXT PRIMARY KEY, channel TEXT NOT NULL, filename TEXT NOT NULL, data BLOB NOT NULL, time TEXT NOT NULL);
             CREATE INDEX IF NOT EXISTS artifacts_channel ON artifacts(channel, time);
@@ -242,7 +243,18 @@ impl Store {
             "INSERT INTO messages(id,channel,time,message) VALUES (?1,?2,?3,?4)",
             params![id, channel, time, serde_json::to_string(message)?],
         )?;
-        tx.execute("DELETE FROM messages WHERE channel=?1 AND (time < ?2 OR seq NOT IN (SELECT seq FROM messages WHERE channel=?1 ORDER BY seq DESC LIMIT ?3))", params![channel,cutoff,self.retention as i64])?;
+        // The count limit applies to the pre-prune rows, including expired
+        // ones. A missing Nth row is NULL and deletes nothing by count.
+        tx.execute(
+            "DELETE FROM messages WHERE channel=?1 AND seq < (
+                SELECT seq FROM messages WHERE channel=?1 ORDER BY seq DESC LIMIT 1 OFFSET ?2
+            )",
+            params![channel, self.retention as i64 - 1],
+        )?;
+        tx.execute(
+            "DELETE FROM messages WHERE channel=?1 AND time < ?2",
+            params![channel, cutoff],
+        )?;
         let mut keep = None;
         if let Some((artifact, filename, data, limit)) = artifact {
             tx.execute(
@@ -496,6 +508,49 @@ mod tests {
         let mut m = Message::new("PRIVMSG", ["#work", "[Image #1]"]);
         m.tags.insert("account".into(), account.into());
         m
+    }
+
+    #[test]
+    fn retention_counts_expired_rows_before_pruning_them_on_existing_schema() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = config(dir.path());
+        config.limits.history_per_channel = 2;
+        {
+            let mut store = Store::open(&config).unwrap();
+            store.append("#work", &mut message("alice"), None).unwrap();
+            let mut expired = message("alice");
+            store.append("#work", &mut expired, None).unwrap();
+            store.append("#other", &mut message("alice"), None).unwrap();
+            store
+                .db
+                .execute(
+                    "UPDATE messages SET time='2000-01-01T00:00:00.000Z' WHERE id=?1",
+                    [&expired.tags["msgid"]],
+                )
+                .unwrap();
+            // Recreate a schema-4 database from before the additive index.
+            store
+                .db
+                .execute_batch("DROP INDEX messages_channel_time")
+                .unwrap();
+        }
+
+        let mut store = Store::open(&config).unwrap();
+        let mut newest = message("alice");
+        store.append("#work", &mut newest, None).unwrap();
+        assert_eq!(store.rows_for_test("#work")[0], 1);
+        assert_eq!(store.rows_for_test("#other")[0], 1);
+        drop(store);
+
+        let store = Store::open(&config).unwrap();
+        let rows = store.history("#work").unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, newest.tags["msgid"]);
+        let version: i64 = store
+            .db
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, 4);
     }
 
     #[test]
