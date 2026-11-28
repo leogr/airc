@@ -34,6 +34,7 @@ pub const FEATURES: &[&str] = &[
     "client-topic",
     "named-channels",
     "artifact-cli",
+    "artifact-download-unavailable",
     "artifact-metadata",
     "named-waiter-status",
     "named-delivery",

@@ -2221,6 +2221,83 @@ async fn artifact_cli_uses_http_only_and_exclusive_private_destination() {
 }
 
 #[tokio::test]
+async fn artifact_cli_reports_unavailable_only_when_requested() {
+    use axum::{Router, body::Body, http::Response, routing::get};
+
+    for (status, report_unavailable) in [
+        (404, false),
+        (404, true),
+        (401, true),
+        (503, true),
+        (200, true),
+    ] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = listener.local_addr().unwrap();
+        let app = Router::new().route(
+            "/v1/artifacts/{id}",
+            get(move || async move {
+                Response::builder()
+                    .status(status)
+                    .header("Content-Disposition", "attachment; filename=\"empty.txt\"")
+                    .body(Body::empty())
+                    .unwrap()
+            }),
+        );
+        let task = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        let fixture = Fixture::new();
+        let token = fixture.dir.path().join("token");
+        write_private(&token, TOKEN.as_bytes()).unwrap();
+        let config = fixture.dir.path().join("client.toml");
+        let settings = format!(
+            "host = '127.0.0.1'\nport = 1\ntls = false\naccount = 'alice'\nnick = 'alice'\ntoken_file = '{}'\nartifact_url = 'http://{endpoint}'\n",
+            token.display()
+        );
+        write_private(&config, settings.as_bytes()).unwrap();
+        let destination = fixture.dir.path().join("download");
+        let mut args = vec![
+            "download",
+            "--config",
+            config.to_str().unwrap(),
+            "12345678-1234-4234-8234-123456789012",
+            destination.to_str().unwrap(),
+        ];
+        if report_unavailable {
+            args.push("--report-unavailable");
+        }
+        let output = artifact_cli(&args, b"").await;
+        match (status, report_unavailable) {
+            (404, true) => {
+                assert!(output.status.success());
+                let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+                assert_eq!(result, serde_json::json!({"unavailable":true}));
+                assert!(!destination.exists());
+            }
+            (200, true) => {
+                assert!(output.status.success());
+                let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+                assert_eq!(result["bytes"], 0);
+                assert_eq!(
+                    result["sha256"],
+                    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+                );
+                assert_eq!(result["filename"], "empty.txt");
+                assert!(result.get("unavailable").is_none());
+                assert!(std::fs::read(&destination).unwrap().is_empty());
+            }
+            _ => {
+                assert!(!output.status.success());
+                assert!(output.stdout.is_empty());
+                assert!(String::from_utf8_lossy(&output.stderr).contains(&status.to_string()));
+                assert!(!destination.exists());
+            }
+        }
+        task.abort();
+    }
+}
+
+#[tokio::test]
 async fn artifact_http_rejects_redirects_oversized_and_malformed_replies() {
     use axum::routing::post;
     use axum::{Router, body::Body, http::Response, routing::get};

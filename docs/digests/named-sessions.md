@@ -99,7 +99,7 @@ claim. Marked peer AWAY remains readable and wakes `messages`, while
 
 ## Sources
 
-1. <a id="source-1"></a> [src/bin/airc.rs](../../src/bin/airc.rs#L1-L488) — CLI dispatch, JSONL preservation and shutdown.
+1. <a id="source-1"></a> [src/bin/airc.rs](../../src/bin/airc.rs#L1-L537) — CLI dispatch, JSONL preservation and shutdown.
 2. <a id="source-2"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L519-L1904) — process lifecycle, bounded IPC, readiness/reads/sends and failure reporting.
 3. <a id="source-3"></a> [src/agent_session/storage.rs](../../src/agent_session/storage.rs#L18-L136) — ownership, native lock, bounded decode and durable publication.
 4. <a id="source-4"></a> [src/agent_session/state.rs](../../src/agent_session/state.rs#L30-L1149) — events with attention stamps, framing, confirmation matching, references, cursor, receipts and `readiness`.
@@ -107,7 +107,7 @@ claim. Marked peer AWAY remains readable and wakes `messages`, while
 6. <a id="source-6"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L188-L843) — named CLI, non-consuming wait/cancellation and network-fault scenarios.
 7. <a id="source-7"></a> [src/agent_session/state.rs](../../src/agent_session/state.rs#L1150-L1711) — state, identity, control escaping, framing, version and fixed-transcript tests.
 8. <a id="source-8"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L1906-L2003) — idle renewal, error termination, malformed readiness and request strictness tests.
-9. <a id="source-9"></a> [src/multiline.rs](../../src/multiline.rs#L147-L179) — `outbound` single-line versus batch preparation; `src/bin/airc.rs` `read_stdin_text` at L473–488.
+9. <a id="source-9"></a> [src/multiline.rs](../../src/multiline.rs#L147-L179) — `outbound` single-line versus batch preparation; `src/bin/airc.rs` `read_stdin_text` at L538–553.
 10. <a id="source-10"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L846-L1076) — multiline fallback recovery, multiline send/read/recovery and wake-class regressions.
 11. <a id="source-11"></a> [src/agent_session/attention.rs](../../src/agent_session/attention.rs#L1-L1221) — `classify`, `readiness`, debounce/high-water/gap rules and unit tests.
 12. <a id="source-12"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L45-L54) — `Wake` modes; reader-before-waiter evaluation in `serve` at L1606–1635.

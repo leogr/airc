@@ -52,10 +52,12 @@ reports bytes, SHA-256 and the bounded server filename without embedding credent
 storage and opens HTTP only. Raw stdin upload reads at most 16 MiB + 1 with a
 30-second deadline; success stdout is one JSON object and errors use stderr.
 Upload replies are capped at 8192 bytes and checked against the input's size/hash.
-HTTP non-success, including redirects, is rejected; no retry follows an ambiguous
-post-send failure. Named reads render complete validated reserved metadata in the
+HTTP errors and redirects fail the command. For download with `--report-unavailable`,
+a 404 returns `{"unavailable":true}` without creating a file. No retry follows
+an ambiguous post-send failure. Named reads render complete validated reserved metadata in the
 header, retaining it in read replay/history. Fake body text and client-only tags
 cannot populate those fields. [15](#source-15) [16](#source-16)
+[17](#source-17) [18](#source-18) [19](#source-19)
 
 [FACT] Integration tests exercise SASL, the JSONL frontend, injection rejection,
 artifact upload/download and refusal to overwrite. A cursor test checks lost
@@ -78,7 +80,7 @@ under existing server visibility checks. [14](#source-14)
 1. <a id="source-1"></a> [src/client.rs](../../src/client.rs#L23-L493) — `ClientConfig`, token reading, `connect_with`, registration/JOIN setup and connection drop.
 2. <a id="source-2"></a> [src/client.rs](../../src/client.rs#L938-L1051) — version 1 `run_frontend`, bounded events and requests.
 3. <a id="source-3"></a> [src/bin/airc.rs](../../src/bin/airc.rs#L156-L173) — `main` runtime shutdown after frontend termination.
-4. <a id="source-4"></a> [src/client.rs](../../src/client.rs#L1158-L1328) — `http_client`, bounded `upload_bytes`, `artifact_response` and exclusive `download`.
+4. <a id="source-4"></a> [src/client.rs](../../src/client.rs#L1629-L1882) — `http_client`, bounded `upload_bytes`, `artifact_response` and exclusive `download`/`download_with_unavailable`.
 5. <a id="source-5"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L459-L568) — `frontend_scenario`, SASL/JSONL and artifact round trip.
 6. <a id="source-6"></a> [src/client.rs](../../src/client.rs#L1333-L1458) — pending-receipt matching and `cursor_pages_report_gaps_and_resume_without_skipping`.
 7. <a id="source-7"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L748-L792) — `client_quit_exits_with_stdin_still_open`.
@@ -89,5 +91,8 @@ under existing server visibility checks. [14](#source-14)
 12. <a id="source-12"></a> [src/client.rs](../../src/client.rs#L599-L936) — `frontend_with`, ring, `rejects`, `observe`, `run_frontend_v2`; shared `src/multiline.rs` `Assembler` and its tests.
 13. <a id="source-13"></a> [tests/managed.rs](../../tests/managed.rs#L604-L699) — JSONL v2 receipts and v1 fallback; pending-send regression in `src/client.rs:1333–1375`.
 14. <a id="source-14"></a> [src/client.rs](../../src/client.rs#L1053-L1156) — `away_message`, `to_message`; `connect_with` negotiates away-notify, `presence_tests:1528–1560` validates bounds.
-15. <a id="source-15"></a> [src/bin/airc.rs](../../src/bin/airc.rs#L97-L195) — `ArtifactCommand`, `artifact_command` and early HTTP dispatch; `tests/collaboration.rs:1707–1912` tests CLI no-collision, caps, private exclusive paths, redirects/503 and malformed/oversized replies; `tests/managed.rs:86–208` tests Unix-only CLI download.
+15. <a id="source-15"></a> [src/bin/airc.rs](../../src/bin/airc.rs#L191-L285) — `ArtifactCommand`, `artifact_command` and early HTTP dispatch; `tests/collaboration.rs:2115–2221 and 2301–2376` tests CLI no-collision, caps, private exclusive paths, redirects/503 and malformed/oversized replies; `tests/managed.rs:86–208` tests Unix-only CLI download.
 16. <a id="source-16"></a> [src/agent_session/state.rs](../../src/agent_session/state.rs#L352-L401) — header rendering; `artifact_metadata:785–816` and replay regression at L852–894.
+17. <a id="source-17"></a> [Exclusive download test](../../tests/collaboration.rs#L2115-L2221) — HTTP-only CLI, private exclusive destination and upload size limits.
+18. <a id="source-18"></a> [Unavailable download test](../../tests/collaboration.rs#L2224-L2298) — default and opt-in 404, authentication/service failures and successful empty download.
+19. <a id="source-19"></a> [Malformed response test](../../tests/collaboration.rs#L2301-L2376) — HTTP error, redirect, malformed and oversized responses.

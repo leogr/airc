@@ -147,7 +147,10 @@ The finite artifact CLI needs no additional IRC connection:
 reads raw stdin (16 MiB, 30-second input deadline) and prints
 `{id,url,sha256,bytes,msgid}`. `airc artifact download --config FILE UUID PATH`
 creates PATH with mode 0600 and prints `{bytes,sha256,filename}`. Success stdout
-contains one bounded JSON object; errors use stderr/nonzero exit. Server upload
+contains one bounded JSON object; errors use stderr/nonzero exit.
+With `--report-unavailable`, an authenticated HTTP 404 prints
+`{"unavailable":true}` with exit 0 and leaves the destination untouched. This
+result covers files that are absent or unreadable to this account. Server upload
 caps default to 4 MiB and may differ. A failed reply, including 503, can follow
 commit; inspect reserved announcement metadata/history before any repeat.
 With `--stage` (feature `message-attachments`, a separate route that never

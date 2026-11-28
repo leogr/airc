@@ -92,7 +92,7 @@ simulated FIFO receiver. These are mock checks, not live Codex or model runs.
 5. <a id="source-5"></a> [src/agent_session/state.rs](../../src/agent_session/state.rs#L721-L1138) — `set_receipt_store`, `receipt_refusal`, `reserved`, `prepare_delivery`, `finish_delivery`, `mark_received`, hold methods, `delivery_pressure`, status lines; versions at L38–43, `validate` at L195–241, `begin_epoch`/`restore_hold` at L257–278, `receipt_request` at L1463–1475.
 6. <a id="source-6"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L1485-L1494) — `serve` saves a report before replying; tick expiry and hold gating at L1689–1732; consumer-connection restriction in `handle` at L1841–1848.
 7. <a id="source-7"></a> [src/agent_session/attention.rs](../../src/agent_session/attention.rs#L289-L299) — shared `high_water`, used by `readiness` at L379.
-8. <a id="source-8"></a> [src/lib.rs](../../src/lib.rs#L14-L41) — `FEATURES`.
+8. <a id="source-8"></a> [src/lib.rs](../../src/lib.rs#L16-L48) — `FEATURES`.
 9. <a id="source-9"></a> [src/agent_session/state.rs](../../src/agent_session/state.rs#L2568-L2949) — receipt unit tests; `delivery.rs` tests at L780 and L858.
 10. <a id="source-10"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L2561-L3184) — helpers that run the printed command, hold, expiry, bypass, early-report, failed-save and IPC regressions; later ones at L3570–4077.
 11. <a id="source-11"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L3186-L3568) — `replay` counting harness with drain mode, `receipt_credit_reduces_records_queued_for_a_busy_receiver` and the ignored `receipt_measurement_matrix`.

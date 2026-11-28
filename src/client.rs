@@ -1840,6 +1840,16 @@ pub async fn stage_bytes(
 /// Download a UUID from the configured origin into a new private local file.
 /// The returned server filename is metadata only; it never selects the path.
 pub async fn download(config: &ClientConfig, artifact: &str, path: &Path) -> Result<Value> {
+    download_with_unavailable(config, artifact, path, false).await
+}
+
+/// Optionally report a missing or inaccessible artifact as an explicit result.
+pub async fn download_with_unavailable(
+    config: &ClientConfig,
+    artifact: &str,
+    path: &Path,
+    report_unavailable: bool,
+) -> Result<Value> {
     let id = uuid::Uuid::parse_str(artifact).context("artifact must be an ID, not a URL")?;
     let base = artifact_origin(config)?;
     let response = http_client(config)?
@@ -1847,6 +1857,9 @@ pub async fn download(config: &ClientConfig, artifact: &str, path: &Path) -> Res
         .basic_auth(&config.account, Some(config.token()?))
         .send()
         .await?;
+    if report_unavailable && response.status() == reqwest::StatusCode::NOT_FOUND {
+        return Ok(json!({"unavailable":true}));
+    }
     response.error_for_status_ref()?;
     ensure!(
         response.status().is_success(),

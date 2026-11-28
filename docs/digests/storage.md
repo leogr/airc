@@ -108,7 +108,7 @@ continues receiving. [8](#source-8) [9](#source-9) [10](#source-10)
 16. <a id="source-16"></a> [src/store.rs](../../src/store.rs#L229-L385) — `publish`, `commit`, `sweep_staged`, `stage`, `staged`, `published`; schema 4 migration in `open`.
 17. <a id="source-17"></a> [src/server/core.rs](../../src/server/core.rs#L1391-L1474) — attachment `publish` checks, `MAX_TAGS` probe and `refuse_attachments`; `stage` at L2472–2532; `src/server/http.rs` L90–L200: staging route, `refused` markers, lost-reply 503.
 18. <a id="source-18"></a> [src/attachments.rs](../../src/attachments.rs#L1-L210) — tag grammar, bounded offsets, marker positions, reserved encoding, record summary and detail.
-19. <a id="source-19"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L1944-L2370) — publication, refusals, multiline offsets, worst-case tag size, CLI staging, typed-refusal and old-server staging.
+19. <a id="source-19"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L2408-L2834) — publication, refusals, multiline offsets, worst-case tag size, CLI staging, typed-refusal and old-server staging.
 20. <a id="source-20"></a> [src/store.rs](../../src/store.rs#L489-L498) — `purge`, called by `open` and `change_channels`.
 21. <a id="source-21"></a> [src/store.rs](../../src/store.rs#L996-L1064) — reopening schema 5 and count-before-age retention regression.
 22. <a id="source-22"></a> [src/store/history.rs](../../src/store/history.rs#L6-L353) — ordinal backfill, insert trigger, `history_page`, reference resolution and indexed selection.

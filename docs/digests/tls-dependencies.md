@@ -43,7 +43,7 @@ or a probe of the incident website. [7](#source-7) [13](#source-13)
 3. <a id="source-3"></a> [RUSTSEC-2026-0382](https://rustsec.org/advisories/RUSTSEC-2026-0382.html) — affected paths and patched stable 0.103.16.
 4. <a id="source-4"></a> [RUSTSEC-2026-0381](https://rustsec.org/advisories/RUSTSEC-2026-0381.html) — root removal at 1.0.10 and compatibility-wrapper limits.
 5. <a id="source-5"></a> [src/transport.rs](../../src/transport.rs#L43-L107) — `connect_unix`, `connect_inner` and additive TLS roots.
-6. <a id="source-6"></a> [src/client.rs](../../src/client.rs#L1258-L1504) — `http_client` at L1258–1274; `download` at L1471–1504.
+6. <a id="source-6"></a> [src/client.rs](../../src/client.rs#L1629-L1882) — `http_client` at L1629–1647; `download` and `download_with_unavailable` at L1842–1882.
 7. <a id="source-7"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L829-L875) — `tls_scenario`, direct and proxied trust/hostname tests.
 8. <a id="source-8"></a> [Cargo.lock](../../Cargo.lock#L2073-L2080) — `webpki-roots` version, dependency and checksum.
 9. <a id="source-9"></a> [Cargo.lock](../../Cargo.lock#L1757-L1765) — `tokio-rustls` version and dependencies.

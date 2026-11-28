@@ -208,6 +208,9 @@ enum ArtifactCommand {
     Download {
         #[arg(long)]
         config: PathBuf,
+        /// Report an authenticated HTTP 404 as {"unavailable":true} without writing a file.
+        #[arg(long)]
+        report_unavailable: bool,
         artifact: String,
         path: PathBuf,
     },
@@ -241,11 +244,13 @@ async fn artifact_command(command: ArtifactCommand) -> Result<()> {
         }
         ArtifactCommand::Download {
             config,
+            report_unavailable,
             artifact,
             path,
         } => {
             let config = airc::client::ClientConfig::load(&config)?;
-            airc::client::download(&config, &artifact, &path).await?
+            airc::client::download_with_unavailable(&config, &artifact, &path, report_unavailable)
+                .await?
         }
     };
     println!("{value}");

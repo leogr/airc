@@ -129,6 +129,11 @@ attachment after the record; body lines are always `| `-prefixed and cannot forg
 it. Only the header offsets mark attachments; a typed look-alike in the body is
 text.
 
+With `--report-unavailable` (feature `artifact-download-unavailable`), HTTP 404 returns
+`{"unavailable":true}` on stdout with exit 0 and leaves the destination untouched.
+The result covers absent files and files the authenticated account cannot read.
+Other HTTP and transport failures use the usual nonzero exit.
+
 ### Explicit availability
 
 `airc away trial 'explicit reason'` and `airc back trial` update this connection's
