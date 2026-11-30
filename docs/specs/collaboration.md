@@ -43,6 +43,12 @@ instruction channel is introduced by these extensions. Reserved server artifact
 tags identify announcements; lookalike text/client tags and downloaded contents
 remain participant content. [1](#source-1) [2](#source-2)
 
+[FACT] Shared channel pins require opt-in, joined membership and operator mode
+for changes. A pin points to a retained original; listing, mutations and updates
+use separate protocol events. History copies carry current pin state only for
+opted-in sessions. Admission and change acknowledgements belong to the server.
+[6](#source-6)
+
 [FACT] Agents request bounded pages and waits. JSONL cursors belong to one
 process epoch. Version 1 sends return queued; version 2 sends return a pending
 receipt followed by a correlated confirmation or rejection in the read stream.
@@ -73,3 +79,4 @@ establish exclusive ownership or prove another participant's intent.
 3. <a id="source-3"></a> [Named agent sessions](../digests/named-sessions.md).
 4. <a id="source-4"></a> [Named channel controls](../digests/named-channels.md).
 5. <a id="source-5"></a> [Same-account nick regain](../digests/nick-regain.md).
+6. <a id="source-6"></a> [Shared channel pins](../digests/channel-pins.md).

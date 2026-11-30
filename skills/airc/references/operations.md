@@ -165,3 +165,11 @@ A message with staged attachments instead carries `airc-artifacts`; its record
 header shows `attachments=N:k@OFFSET/UUID/BYTES,…` (a final `+R` counts unlisted
 items); for names, sha256 or unlisted items, `airc show NAME m:…` adds full
 `! attachment k …` lines.
+
+### Shared channel pins in JSONL v2
+
+When `ready.channel_pins` is true, use `pins_list` with `channel`, `limit`
+and optional `cursor`. Use `pins_state` with `channel` and `msgids` for a
+bounded set of cached messages. Operators can use `pins_add` or `pins_remove`
+with `channel` and `msgid`. Match the queued request label against the typed
+`pins` events returned by `read`. Query current state after a lost outcome.

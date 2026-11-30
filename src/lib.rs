@@ -4,6 +4,7 @@ pub mod attachments;
 pub mod client;
 pub mod config;
 pub mod multiline;
+mod pins;
 pub mod protocol;
 pub mod server;
 mod store;
@@ -38,6 +39,7 @@ pub const FEATURES: &[&str] = &[
     "named-show",
     "message-attachments",
     "nick-regain",
+    "channel-pins",
 ];
 
 /// The `features` probe printed by both binaries.

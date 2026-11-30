@@ -1,6 +1,7 @@
 //! Persistent IRC connection with a bounded, cursor-addressed JSONL frontend.
 use crate::{
     multiline::{self, Assembler, Limits},
+    pins,
     protocol::{MAX_LINE, Message, NICK_REGAIN, fold, read_line, valid_channel, valid_nick},
     transport,
 };
@@ -152,6 +153,7 @@ pub struct Connection {
     /// Inbound events; negotiated multiline batches arrive as one message.
     pub inbound: mpsc::Receiver<Message>,
     pub capabilities: BTreeSet<String>,
+    server_name: String,
     /// Server multiline limits when draft/multiline was negotiated.
     pub multiline: Option<Limits>,
     task: tokio::task::JoinHandle<()>,
@@ -171,11 +173,15 @@ pub async fn connect(config: &ClientConfig) -> Result<Connection> {
 /// Connect, negotiating draft/multiline when `multiline` is requested and the
 /// server advertises limits within this client's bounds.
 pub async fn connect_with(config: &ClientConfig, multiline: bool) -> Result<Connection> {
+    connect_options(config, multiline, false).await
+}
+
+async fn connect_options(config: &ClientConfig, multiline: bool, pins: bool) -> Result<Connection> {
     config.validate()?;
     let token = config.token()?;
     tokio::time::timeout(
         Duration::from_secs(20),
-        open_connection(config, &token, multiline, &config.channels, false),
+        open_connection(config, &token, multiline, pins, &config.channels, false),
     )
     .await
     .context("connection/authentication timed out")?
@@ -212,7 +218,7 @@ pub(crate) async fn connect_named(
     let token = config.token()?;
     tokio::time::timeout(
         Duration::from_secs(20),
-        open_connection(config, &token, true, channels, true),
+        open_connection(config, &token, true, false, channels, true),
     )
     .await
     .context("connection/authentication timed out")?
@@ -241,6 +247,7 @@ async fn open_connection(
     config: &ClientConfig,
     token: &str,
     want_multiline: bool,
+    want_pins: bool,
     channels: &[String],
     partial: bool,
 ) -> Result<NamedStartup> {
@@ -301,13 +308,18 @@ async fn open_connection(
                     "draft/chathistory",
                     multiline::CAP,
                     NICK_REGAIN,
+                    pins::CAP,
                 ]
                 .into_iter()
                 .filter(|c| {
-                    (*c != multiline::CAP || offered_multiline.is_some())
-                        && offered
+                    let has = |name| {
+                        offered
                             .split_whitespace()
-                            .any(|s| s.split('=').next() == Some(c))
+                            .any(|s| s.split('=').next() == Some(name))
+                    };
+                    (*c != multiline::CAP || offered_multiline.is_some())
+                        && (*c != pins::CAP || (want_pins && has("message-tags") && has("batch")))
+                        && has(c)
                 })
                 .collect::<Vec<_>>()
                 .join(" ");
@@ -506,6 +518,7 @@ async fn open_connection(
             outbound,
             inbound,
             capabilities,
+            server_name: server_name.clone(),
             multiline: negotiated,
             task,
         },
@@ -575,6 +588,24 @@ enum Operation {
         #[serde(default = "page")]
         limit: usize,
     },
+    PinsList {
+        channel: String,
+        #[serde(default = "star")]
+        cursor: String,
+        limit: usize,
+    },
+    PinsState {
+        channel: String,
+        msgids: Vec<String>,
+    },
+    PinsAdd {
+        channel: String,
+        msgid: String,
+    },
+    PinsRemove {
+        channel: String,
+        msgid: String,
+    },
     Mode {
         channel: String,
         modes: String,
@@ -621,7 +652,7 @@ pub async fn frontend(
 }
 
 /// JSONL frontend. Version 1 is unchanged raw IRC events. Version 2 adds
-/// assembled multiline messages, correlated send receipts and byte bounds.
+/// assembled multiline messages, correlated send receipts, typed pins and byte bounds.
 pub async fn frontend_with(
     config: ClientConfig,
     version: u8,
@@ -629,11 +660,12 @@ pub async fn frontend_with(
     mut output: impl AsyncWrite + Unpin,
 ) -> Result<()> {
     ensure!(matches!(version, 1 | 2), "JSONL version must be 1 or 2");
-    let mut connection = connect_with(&config, version == 2).await?;
+    let mut connection = connect_options(&config, version == 2, version == 2).await?;
     let epoch = uuid::Uuid::new_v4().to_string();
     let mut ready = json!({"event":"ready","version":version,"epoch":epoch,"nick":config.nick,"account":config.account});
     if version == 2 {
         ready["multiline"] = json!(connection.multiline);
+        ready["channel_pins"] = json!(pins::enabled(&connection.capabilities));
     }
     output.write_all(format!("{ready}\n").as_bytes()).await?;
     output.flush().await?;
@@ -691,6 +723,7 @@ struct Ring {
     cursor: u64,
     /// The server's ERROR reason (for example "Session taken over").
     error: Option<String>,
+    pins: Option<pins::Events>,
 }
 
 impl Ring {
@@ -714,7 +747,20 @@ impl Ring {
             .get(1)
             .filter(|text| text.contains('\n') && message.command != "BATCH")
             .map(|text| text.split('\n').count());
+        if let Some(event) = self
+            .pins
+            .as_mut()
+            .and_then(|events| events.observe(&message))
+        {
+            self.push(event);
+            return;
+        }
         let mut event = serde_json::to_value(&message).unwrap_or(Value::Null);
+        if self.pins.is_some()
+            && let Some(snapshot) = pins::history_snapshot(&message)
+        {
+            event["pin"] = snapshot;
+        }
         if let Some(lines) = lines {
             event["lines"] = json!(lines);
         }
@@ -824,6 +870,8 @@ async fn run_frontend_v2(
         bytes: 0,
         cursor: 0,
         error: None,
+        pins: pins::enabled(&connection.capabilities)
+            .then(|| pins::Events::new(connection.server_name.clone())),
     };
     let mut pending: Option<Pending> = None;
     let failure = loop {
@@ -964,6 +1012,24 @@ async fn run_frontend_v2(
                             }
                             Ok(json!({"receipt": receipt, "state": "pending"}))
                         }
+                    }
+                }
+            }
+            operation @ (Operation::PinsList { .. }
+            | Operation::PinsState { .. }
+            | Operation::PinsAdd { .. }
+            | Operation::PinsRemove { .. }) => {
+                if ring.pins.is_none() {
+                    Err(anyhow::anyhow!("channel pins were not negotiated"))
+                } else {
+                    match pin_request(operation) {
+                        Ok((message, request)) => {
+                            if connection.outbound.send(vec![message]).await.is_err() {
+                                break "IRC disconnected; pin operation may be uncertain";
+                            }
+                            Ok(json!({"status":"queued","request":request}))
+                        }
+                        Err(error) => Err(error),
                     }
                 }
             }
@@ -1161,6 +1227,47 @@ fn attach_tag(target: &str, text: &str, attach: &[crate::attachments::Attach]) -
         "invalid attachments: 1–8 unique staged IDs, each at its [Image #k] marker in order"
     );
     Ok(encode_refs(attach))
+}
+
+fn pin_request(operation: Operation) -> Result<(Message, String)> {
+    let (sub, channel, args) = match operation {
+        Operation::PinsList {
+            channel,
+            cursor,
+            limit,
+        } => {
+            ensure!(
+                (1..=pins::MAX_PAGE).contains(&limit) && pins::valid_msgid(&cursor),
+                "invalid pin page bounds"
+            );
+            ("LIST", channel, vec![cursor, limit.to_string()])
+        }
+        Operation::PinsState { channel, msgids } => {
+            ensure!(
+                (1..=pins::MAX_STATE_IDS).contains(&msgids.len())
+                    && msgids.iter().all(|id| pins::valid_msgid(id)),
+                "invalid pin state IDs"
+            );
+            ("STATE", channel, msgids)
+        }
+        Operation::PinsAdd { channel, msgid } => {
+            ensure!(pins::valid_msgid(&msgid), "invalid pin message ID");
+            ("ADD", channel, vec![msgid])
+        }
+        Operation::PinsRemove { channel, msgid } => {
+            ensure!(pins::valid_msgid(&msgid), "invalid pin message ID");
+            ("REMOVE", channel, vec![msgid])
+        }
+        _ => bail!("not a pin operation"),
+    };
+    ensure!(valid_channel(&channel), "invalid pin channel");
+    let request = uuid::Uuid::new_v4().simple().to_string();
+    let mut message = Message::new("PINS", [sub.to_owned(), channel].into_iter().chain(args));
+    message
+        .tags
+        .insert(pins::CLIENT_REQUEST.into(), request.clone());
+    message.encode()?;
+    Ok((message, request))
 }
 
 fn to_message(operation: Operation) -> Result<Message> {
@@ -1511,6 +1618,7 @@ mod tests {
             bytes: 0,
             cursor: 0,
             error: None,
+            pins: None,
         };
         let text = "a\nb";
         let mut pending = Some(Pending {
@@ -1626,6 +1734,7 @@ mod tests {
             bytes: 0,
             cursor: 0,
             error: None,
+            pins: None,
         };
         let mut waiting = Some(Pending {
             reply: Some("parent".into()),
@@ -1676,6 +1785,7 @@ mod tests {
             outbound,
             inbound,
             capabilities: BTreeSet::new(),
+            server_name: "test.airc".into(),
             multiline: None,
             task: tokio::spawn(std::future::pending()),
         };
@@ -1778,6 +1888,7 @@ mod presence_tests {
             outbound,
             inbound,
             capabilities: BTreeSet::new(),
+            server_name: "test.airc".into(),
             multiline: None,
             task: tokio::spawn(std::future::pending()),
         };

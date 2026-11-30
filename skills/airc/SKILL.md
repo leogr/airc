@@ -254,6 +254,9 @@ before any repeat upload, and never auto-resend.
 For moderation, manual history pages or older installations, the original
 `airc --config FILE` JSONL interface remains available. It uses its own
 connection: disconnect the named client first or configure a distinct nickname.
-Its `send` result means queued, so confirm through echo/history. Read
+Its `send` result means queued, so confirm through echo/history. Advanced
+clients can list and change shared channel pins through JSONL version 2 when
+`ready.channel_pins` is true. Pin changes are server-confirmed channel actions.
+Read
 [the operation reference](references/operations.md) for exact bounds, raw JSONL
-fields and artifact commands.
+fields, pin requests and artifact commands.

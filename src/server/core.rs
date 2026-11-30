@@ -2,6 +2,7 @@ use super::{ControlOp, Event, ban};
 use crate::{
     attachments::{self, Published},
     config::Config,
+    pins as pin_protocol,
     protocol::{MAX_TAGS, Message, NICK_REGAIN, fold, valid_channel, valid_nick},
     store::{Ban, Entry, StageRefusal, Store},
 };
@@ -17,6 +18,8 @@ use std::{
 };
 use tokio::sync::{mpsc, watch};
 
+mod pins;
+
 const CAPS: &[&str] = &[
     "sasl",
     "message-tags",
@@ -29,13 +32,14 @@ const CAPS: &[&str] = &[
     "away-notify",
     MULTILINE,
     NICK_REGAIN,
+    pin_protocol::CAP,
 ];
 const AWAY_LEN: usize = 200;
 const MULTILINE: &str = "draft/multiline";
 const CONCAT: &str = "draft/multiline-concat";
 const BATCH_TIMEOUT: Duration = Duration::from_secs(30);
 /// Tag bytes kept free on a published attachment message for the `batch`
-/// reference that relays and history replays add.
+/// reference and pin metadata that relays and history replays add.
 const TAG_HEADROOM: usize = 128;
 
 /// An upload the server refused with a definite status; nothing was stored.
@@ -103,6 +107,7 @@ struct Channel {
     /// under an older generation never lands in a same-name channel created
     /// after a deletion.
     since: u64,
+    pins: pins::ChannelPins,
 }
 
 impl Channel {
@@ -143,6 +148,7 @@ impl Channel {
                 .collect(),
             members: BTreeMap::new(),
             since,
+            pins: pins::ChannelPins::default(),
         })
     }
 }
@@ -581,8 +587,9 @@ impl State {
                 for id in idle {
                     self.reply(id, "PING", &[&self.config.server_name.clone()]);
                 }
-                if self.store.prune().is_err() {
-                    eprintln!("aircd: retention maintenance failed");
+                match self.store.prune() {
+                    Ok(changed) => self.invalidate_pins(changed),
+                    Err(_) => eprintln!("aircd: retention maintenance failed"),
                 }
             }
             Event::Artifact {
@@ -642,6 +649,9 @@ impl State {
                 "account" => c.caps.contains("account-tag"),
                 "batch" => c.caps.contains("batch"),
                 CONCAT => c.caps.contains(MULTILINE),
+                pin_protocol::HISTORY_TAG | pin_protocol::SERVER_REQUEST => {
+                    pin_protocol::enabled(&c.caps)
+                }
                 _ => c.caps.contains("message-tags"),
             });
             match message.encode() {
@@ -812,6 +822,7 @@ impl State {
             "TOPIC" => self.topic(id, p)?,
             "KICK" => self.kick(id, p),
             "CHATHISTORY" => self.history(id, p)?,
+            "PINS" => self.pins(id, &m),
             "WHO" => self.who(id, &p[0]),
             "WHOIS" => self.whois(id, &p[0]),
             "USERHOST" => self.userhost(id, p),
@@ -999,14 +1010,20 @@ impl State {
                 }) {
                     self.reply(id, "CAP", &[&nick, "NAK", &p[1]]);
                 } else {
+                    let mut caps = c.caps.clone();
                     for cap in requested {
                         if let Some(cap) = cap.strip_prefix('-') {
-                            c.caps.remove(cap);
+                            caps.remove(cap);
                         } else {
-                            c.caps.insert(cap.into());
+                            caps.insert(cap.into());
                         }
                     }
-                    self.reply(id, "CAP", &[&nick, "ACK", &p[1]]);
+                    if caps.contains(pin_protocol::CAP) && !pin_protocol::enabled(&caps) {
+                        self.reply(id, "CAP", &[&nick, "NAK", &p[1]]);
+                    } else {
+                        c.caps = caps;
+                        self.reply(id, "CAP", &[&nick, "ACK", &p[1]]);
+                    }
                 }
             }
             "END" => {
@@ -1317,7 +1334,8 @@ impl State {
                     return Ok(());
                 }
             } else if m.command != "TAGMSG" {
-                self.store.append(&key, &mut m, None)?;
+                let pruned = self.store.append(&key, &mut m, None)?;
+                self.invalidate_pins(pruned);
             }
         } else {
             if !self.config.allow_private_messages {
@@ -1428,9 +1446,12 @@ impl State {
             return Err("too-long".into());
         }
         let ids: Vec<String> = items.into_iter().map(|p| p.id).collect();
-        if self.store.publish(key, m, &ids, keep.unwrap_or(0)).is_err() {
-            m.tags.remove(attachments::RESERVED_TAG);
-            return Err("store".into());
+        match self.store.publish(key, m, &ids, keep.unwrap_or(0)) {
+            Ok(pruned) => self.invalidate_pins(pruned),
+            Err(_) => {
+                m.tags.remove(attachments::RESERVED_TAG);
+                return Err("store".into());
+            }
         }
         Ok(())
     }
@@ -2231,8 +2252,23 @@ impl State {
                 return Ok(());
             }
         };
+        // Attach a current snapshot only on the negotiated history copy.
+        let states = if pin_protocol::enabled(&self.clients[&id].caps) {
+            self.store
+                .pin_states(&channel, selected.iter().map(|row| row.id.as_str()))?
+        } else {
+            Vec::new()
+        };
+        let revision = self.channels[&channel].pins.revision;
         // Selection uses the index; only the bounded page is decoded.
-        let selected = self.store.messages(&selected)?;
+        let mut selected = self.store.messages(&selected)?;
+        for (message, state) in selected.iter_mut().zip(states) {
+            let pinned = u8::from(state == "pinned");
+            message.tags.insert(
+                pin_protocol::HISTORY_TAG.into(),
+                format!("{revision}:{pinned}"),
+            );
+        }
         let name = self.channels[&channel].name.clone();
         let batch = self.begin_batch(id, "chathistory", &name);
         let multiline = self.multiline(id);
@@ -2389,12 +2425,14 @@ impl State {
             .insert("airc-artifact-bytes".into(), data.len().to_string());
         m.tags.insert("airc-artifact-sha256".into(), digest.clone());
         m.encode()?;
-        self.store.append(
+        let peers = c.members.keys().copied().collect::<Vec<_>>();
+        let pruned = self.store.append(
             &channel,
             &mut m,
             Some((&id, filename, data, config.per_channel)),
         )?;
-        self.broadcast(c.members.keys().copied().collect::<Vec<_>>(), m.clone());
+        self.invalidate_pins(pruned);
+        self.broadcast(peers, m.clone());
         Ok(
             serde_json::json!({"id":id,"url":url,"sha256":digest,"bytes":data.len(),"msgid":m.tags["msgid"]}),
         )

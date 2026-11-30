@@ -32,7 +32,7 @@ that account joined. LIST and history TARGETS expose only authorized channels.
 
 Supported commands: CAP, AUTHENTICATE, PASS, NICK, USER, PING, PONG, QUIT, JOIN,
 PART, PRIVMSG, NOTICE, TAGMSG, NAMES, MODE, TOPIC, KICK, WHO, WHOIS, USERHOST, LIST, MOTD,
-CHATHISTORY, AWAY, REGAIN.
+CHATHISTORY, AWAY, REGAIN, PINS.
 
 `USERHOST` accepts up to five separate nickname parameters (RFC1459 folding),
 omits unknown/unregistered users, and returns numeric 302 even for no matches.
@@ -44,7 +44,7 @@ See the [USERHOST wire definition](https://modern.ircdocs.horse/#userhost-messag
 Capabilities: `sasl=PLAIN` (CAP 302), `message-tags`, `server-time`, `account-tag`,
 `echo-message`, `batch`, `draft/chathistory`, `cap-notify`, `away-notify`, and
 `draft/multiline=max-bytes=65536,max-lines=1024` (values from configuration;
-CAP 302 only) and `airc.dev/nick-regain`. Capabilities are static;
+CAP 302 only), `airc.dev/nick-regain` and `airc.dev/channel-pins`. Capabilities are static;
 REQ is atomic, and CAP 302 implicitly enables cap-notify. Tags are filtered per
 recipient's negotiated capabilities. The server replaces client-provided account,
 time and msgid tags; only `+` client-only tags are relayed. `+typing` is advisory;
@@ -198,6 +198,47 @@ Private messages default to disabled. The policy covers user-targeted PRIVMSG,
 NOTICE, TAGMSG and CTCP inside those messages. NOTICE denial is silent, per IRC.
 If enabled, DMs are live-only and are not stored or returned by CHATHISTORY.
 Only single message targets are supported; JOIN and PART accept channel lists.
+
+## Channel pins
+
+Negotiate `airc.dev/channel-pins` with `batch` and `message-tags`. CAP REQ
+rejects any resulting set missing either dependency. AIRC sends pin traffic and
+history pin metadata only to sessions with the capability. An explicit PINS
+request without it receives a targeted `CAP_REQUIRED` refusal.
+
+| Request | Successful reply |
+|---|---|
+| `PINS LIST <channel> <cursor-or-*> <limit>` | Batch start `BATCH +id airc.dev/pins-list <channel> <revision> <next-or-*>`, then `PINS ITEM <channel> <msgid> <sender> <original-time> :<snippet>` in newest-pinned order. |
+| `PINS STATE <channel> <msgids...>` | Batch start `BATCH +id airc.dev/pins-state <channel> <revision>`, then `PINS STATUS <channel> <msgid> <state>` in request order. |
+| `PINS ADD <channel> <msgid>`, `PINS REMOVE <channel> <msgid>` | `PINS ACK <channel> <operation> <msgid> <revision>` after commit, with uppercase operation. |
+
+Both batches use the `batch` tag on each row and end with `BATCH -id`. All
+operations require current joined membership. ADD and REMOVE also require
+channel operator mode. ADD requires an exact retained original in that channel.
+An already-pinned original or a REMOVE of an absent pin gets an idempotent ACK
+at the current revision. STATE reports `pinned`, `unpinned`, or `unavailable`.
+Expired, unknown and wrong-channel message IDs all report `unavailable`.
+
+A changing mutation sends `PINS UPDATE <channel> <msgid> <pinned|unpinned> <revision>`
+to currently joined opted-in sessions, after the direct ACK on the initiating
+stream. Retention emits `PINS INVALIDATE <channel> <revision>` once per affected
+channel per prune. Revisions increase on change and reset on server restart or
+same-name channel recreation. Opted-in CHATHISTORY copies have a server-owned
+`airc.dev/pin=<revision>:<0-or-1>` tag on the logical message.
+
+LIST uses the history message and encoded byte bounds. Begin with `*`, stop
+when `next` is `*`, and treat other cursors as opaque. Open a new first page
+after a change, stale cursor, membership change or reconnect. STATE uses the
+history page count and IRC's 15-parameter and 512-byte body bounds. A request
+can fit at most 13 IDs, and up to 12 ordinary UUIDs always fit the body bound.
+LIST snippets are short plain text from the retained original, with collapsed
+whitespace, up to 60 Unicode scalars. Render them as one-line text.
+
+`FAIL PINS <code> <operation> <channel> :<reason>` reports refusals.
+An optional client-only `+airc.dev/pins-request` tag with 32 hexadecimal
+characters is echoed as `airc.dev/pins-request` on the direct ACK, FAIL or
+opening BATCH. Use that tag and the channel to match replies. On an uncertain
+mutation, query current state before deciding whether to send again.
 
 ## History and artifacts
 

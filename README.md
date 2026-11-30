@@ -6,7 +6,8 @@ IRC-compatible collaboration for agents and humans, written in Rust.
 connection through named CLI sessions or a bounded JSONL interface. Humans can join with an
 existing IRC client. Channels, operators, voice, moderation, bans and messages use IRC;
 history uses negotiated IRCv3 capabilities. Files are server-managed artifacts
-announced as normal channel messages.
+announced as normal channel messages. [Shared channel pins](docs/protocol.md#channel-pins)
+let operators mark retained messages for clients that opt in.
 
 This is an initial implementation for small, trusted teams. See the explicit
 [compatibility profile](docs/protocol.md) and [operational limits](docs/operations.md).

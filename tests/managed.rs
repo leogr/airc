@@ -1059,7 +1059,7 @@ async fn reload_deletes_a_listed_channel_that_stays_deleted_after_restart() {
     let ops = Channel {
         name: "#ops".into(),
         members: vec!["alice".into(), "bob".into()],
-        operators: vec![],
+        operators: vec!["bob".into()],
         moderated: false,
     };
     config.channels.push(ops.clone());
@@ -1080,13 +1080,46 @@ async fn reload_deletes_a_listed_channel_that_stays_deleted_after_restart() {
         .await
         .unwrap();
     while command_on(&mut bob, "JOIN").await.params[0] != "#ops" {}
-    for (channel, text) in [("#ops", "deleted with #ops"), ("#space", "kept in #space")] {
+    bob.outbound
+        .send(vec![Message::new("CAP", ["REQ", "airc.dev/channel-pins"])])
+        .await
+        .unwrap();
+    assert_eq!(command_on(&mut bob, "CAP").await.params[1], "ACK");
+    let mut pin_ids = Vec::new();
+    for (channel, text) in [
+        ("#ops", "deleted with #ops"),
+        ("#ops", "also deleted with #ops"),
+        ("#space", "kept in #space"),
+    ] {
         bob.outbound
             .send(vec![Message::new("PRIVMSG", [channel, text])])
             .await
             .unwrap();
-        assert_eq!(command_on(&mut bob, "PRIVMSG").await.params[1], text);
+        let message = command_on(&mut bob, "PRIVMSG").await;
+        assert_eq!(message.params[1], text);
+        if channel == "#ops" {
+            let msgid = &message.tags["msgid"];
+            bob.outbound
+                .send(vec![Message::new("PINS", ["ADD", channel, msgid])])
+                .await
+                .unwrap();
+            assert_eq!(
+                &command_on(&mut bob, "PINS").await.params[..4],
+                &["ACK", channel, "ADD", msgid]
+            );
+            assert_eq!(command_on(&mut bob, "PINS").await.params[0], "UPDATE");
+            pin_ids.push(msgid.clone());
+        }
     }
+    bob.outbound
+        .send(vec![Message::new("PINS", ["LIST", "#ops", "*", "1"])])
+        .await
+        .unwrap();
+    let cursor = command_on(&mut bob, "BATCH").await.params[4].clone();
+    assert_ne!(cursor, "*");
+    assert_eq!(command_on(&mut bob, "PINS").await.params[2], pin_ids[1]);
+    assert!(command_on(&mut bob, "BATCH").await.params[0].starts_with('-'));
+
     // Omitting #ops without listing it is refused; nothing changes.
     let mut omitted = config.clone();
     omitted.channels.retain(|c| c.name != "#ops");
@@ -1105,6 +1138,21 @@ async fn reload_deletes_a_listed_channel_that_stays_deleted_after_restart() {
     assert_eq!(applied["result"]["disconnected"], serde_json::json!([]));
     let kick = command_on(&mut bob, "KICK").await;
     assert_eq!(kick.params, ["#ops", "bob", "Channel deleted"]);
+    let mut request = Message::new("PINS", ["REMOVE", "#ops", &pin_ids[0]]);
+    request.tags.insert(
+        "+airc.dev/pins-request".into(),
+        "0123456789abcdef0123456789abcdef".into(),
+    );
+    bob.outbound.send(vec![request]).await.unwrap();
+    let refused = command_on(&mut bob, "FAIL").await;
+    assert_eq!(
+        &refused.params[..4],
+        &["PINS", "INVALID_TARGET", "REMOVE", "#ops"]
+    );
+    assert_eq!(
+        refused.tags["airc.dev/pins-request"],
+        "0123456789abcdef0123456789abcdef"
+    );
     // The connection and its other channel stay usable.
     bob.outbound
         .send(vec![Message::new("PRIVMSG", ["#space", "still here"])])
@@ -1150,6 +1198,24 @@ async fn reload_deletes_a_listed_channel_that_stays_deleted_after_restart() {
     while command_on(&mut bob, "JOIN").await.params[0] != "#ops" {}
     assert_eq!(command_on(&mut bob, "331").await.params[1], "#ops");
     assert!(history_page(&mut bob, "#ops").await.is_empty());
+    bob.outbound
+        .send(vec![
+            Message::new("CAP", ["REQ", "airc.dev/channel-pins"]),
+            Message::new("PINS", ["LIST", "#ops", &cursor, "1"]),
+            Message::new("PINS", ["LIST", "#ops", "*", "1"]),
+        ])
+        .await
+        .unwrap();
+    assert_eq!(command_on(&mut bob, "CAP").await.params[1], "ACK");
+    assert_eq!(command_on(&mut bob, "FAIL").await.params[1], "STALE_CURSOR");
+    let open = command_on(&mut bob, "BATCH").await;
+    assert_eq!(&open.params[1..], &["airc.dev/pins-list", "#ops", "0", "*"]);
+    let next = tokio::time::timeout(Duration::from_secs(2), bob.inbound.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(next.command, "BATCH");
+    assert!(next.params[0].starts_with('-'));
     server.shutdown().await.unwrap();
 }
 

@@ -2,6 +2,9 @@ use crate::{config::Config, protocol::Message};
 use anyhow::{Result, ensure};
 use rusqlite::{Connection, params};
 
+mod pins;
+pub(crate) use pins::PinChange;
+
 pub struct Store {
     db: Connection,
     retention: usize,
@@ -76,7 +79,7 @@ impl Store {
         // Version 3 adds no columns: it marks rows that may hold multiline text,
         // which older binaries cannot replay, so they refuse the database.
         // Version 4 adds staged artifacts and artifact owner/message columns.
-        ensure!(version <= 4, "database schema is newer than this binary");
+        ensure!(version <= 5, "database schema is newer than this binary");
         db.execute_batch("PRAGMA locking_mode=EXCLUSIVE; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;")?;
         let tx = db.transaction()?;
         tx.execute_batch("CREATE TABLE IF NOT EXISTS messages (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, channel TEXT NOT NULL, time TEXT NOT NULL, message TEXT NOT NULL);
@@ -94,7 +97,9 @@ impl Store {
                 ALTER TABLE artifacts ADD COLUMN msgid TEXT;",
             )?;
         }
-        tx.execute_batch("PRAGMA user_version=4;")?;
+        // Version 5 adds shared pins with foreign keys to the originals.
+        pins::install(&tx)?;
+        tx.execute_batch("PRAGMA user_version=5;")?;
         // Expired staged rows never become visible; drop them with their bytes.
         tx.execute("DELETE FROM staged WHERE expires < ?1", [now()])?;
         // Startup honors the same explicit deletion intent as reload, so a
@@ -107,6 +112,7 @@ impl Store {
                 params![crate::protocol::fold(&c.name), c.moderated],
             )?;
         }
+        pins::take_removals(&tx)?;
         tx.commit()?;
         Ok(Self {
             db,
@@ -133,6 +139,11 @@ impl Store {
     ) -> Result<Vec<T>> {
         let tx = self.db.transaction()?;
         purge(&tx, removed)?;
+        if !removed.is_empty() {
+            // Removed channels cease to exist in the actor. Their cascade
+            // signals do not belong to a future same-name channel.
+            pins::take_removals(&tx)?;
+        }
         let mut loaded = Vec::with_capacity(added.len());
         for channel in added {
             let key = crate::protocol::fold(&channel.name);
@@ -209,7 +220,7 @@ impl Store {
         channel: &str,
         message: &mut Message,
         artifact: Option<(&str, &str, &[u8], usize)>,
-    ) -> Result<()> {
+    ) -> Result<Vec<String>> {
         self.commit(channel, message, artifact, None)
     }
 
@@ -221,7 +232,7 @@ impl Store {
         message: &mut Message,
         staged: &[String],
         keep: usize,
-    ) -> Result<()> {
+    ) -> Result<Vec<String>> {
         self.commit(channel, message, None, Some((staged, keep)))
     }
 
@@ -231,7 +242,7 @@ impl Store {
         message: &mut Message,
         artifact: Option<(&str, &str, &[u8], usize)>,
         staged: Option<(&[String], usize)>,
-    ) -> Result<()> {
+    ) -> Result<Vec<String>> {
         let id = uuid::Uuid::new_v4().to_string();
         let time = now();
         message.tags.insert("msgid".into(), id.clone());
@@ -277,8 +288,9 @@ impl Store {
         if let Some(keep) = keep {
             tx.execute("DELETE FROM artifacts WHERE channel=?1 AND (time < ?2 OR id NOT IN (SELECT id FROM artifacts WHERE channel=?1 ORDER BY rowid DESC LIMIT ?3))", params![channel,cutoff,keep as i64])?;
         }
+        let pruned = pins::take_removals(&tx)?;
         tx.commit()?;
-        Ok(())
+        Ok(pruned)
     }
 
     /// Delete at most `limit` expired staged rows, bytes included.
@@ -435,14 +447,15 @@ impl Store {
             .optional()?)
     }
 
-    pub fn prune(&self) -> Result<()> {
-        self.db
-            .execute("DELETE FROM messages WHERE time < ?1", [self.cutoff()])?;
-        self.db
-            .execute("DELETE FROM artifacts WHERE time < ?1", [self.cutoff()])?;
-        self.db
-            .execute("DELETE FROM staged WHERE expires < ?1", [now()])?;
-        Ok(())
+    pub fn prune(&mut self) -> Result<Vec<String>> {
+        let cutoff = self.cutoff();
+        let tx = self.db.transaction()?;
+        tx.execute("DELETE FROM messages WHERE time < ?1", [&cutoff])?;
+        tx.execute("DELETE FROM artifacts WHERE time < ?1", [&cutoff])?;
+        tx.execute("DELETE FROM staged WHERE expires < ?1", [now()])?;
+        let pruned = pins::take_removals(&tx)?;
+        tx.commit()?;
+        Ok(pruned)
     }
 }
 
@@ -574,7 +587,47 @@ mod tests {
             .db
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 4);
+        assert_eq!(version, 5);
+    }
+
+    #[test]
+    fn channel_pins_age_prune_coalesces_removals_per_channel() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = config(dir.path());
+        config.channels.push(crate::config::Channel {
+            name: "#work".into(),
+            members: vec!["alice".into()],
+            operators: vec!["alice".into()],
+            moderated: false,
+        });
+        let mut store = Store::open(&config).unwrap();
+        let ids = [(); 3].map(|_| {
+            let mut message = message("alice");
+            store.append("#work", &mut message, None).unwrap();
+            let id = message.tags.remove("msgid").unwrap();
+            assert!(store.add_pin("#work", &id, "alice").unwrap() == PinChange::Changed);
+            id
+        });
+        for id in &ids[..2] {
+            store
+                .db
+                .execute(
+                    "UPDATE messages SET time='2000-01-01T00:00:00.000Z' WHERE id=?1",
+                    [id],
+                )
+                .unwrap();
+        }
+        assert_eq!(
+            store
+                .pin_states("#work", ids.iter().map(String::as_str))
+                .unwrap(),
+            ["unavailable", "unavailable", "pinned"],
+        );
+        assert_eq!(store.prune().unwrap(), ["#work"]);
+        assert!(store.prune().unwrap().is_empty());
+        let remaining = store.pin_page("#work", None, 3).unwrap().unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].msgid, ids[2]);
     }
 
     #[test]
@@ -720,7 +773,7 @@ mod tests {
             .db
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 4);
+        assert_eq!(version, 5);
         drop(store);
         // Reopening an existing version-4 database adds nothing twice.
         let store = open(dir.path());

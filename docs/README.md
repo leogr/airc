@@ -22,6 +22,7 @@ working rules are in [AGENTS.md](../AGENTS.md).
 | How does optional busy Codex delivery select a turn and prevent uncertain replay? | [Runtime](specs/runtime.md) | [Codex app-server delivery](digests/codex-app-server.md) |
 | How do `m:` message references name a message for every client, and what happens to older `@N` records? | [Runtime](specs/runtime.md) | [Shared message references](digests/message-references.md) |
 | When may a connection take over a nickname its own account already holds? | [Collaboration](specs/collaboration.md) | [Same-account nick regain](digests/nick-regain.md) |
+| How do shared pins follow message retention and reach opted-in clients? | [Collaboration](specs/collaboration.md), [runtime](specs/runtime.md) | [Shared channel pins](digests/channel-pins.md) |
 
 For detailed usage, read the [IRC profile](protocol.md), [agent API](agent-api.md),
 [operations and validation guide](operations.md), or [architecture overview](architecture.md).

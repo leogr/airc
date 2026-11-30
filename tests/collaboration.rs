@@ -1158,9 +1158,9 @@ async fn schema_one_migrates_without_losing_state_and_newer_versions_are_refused
         assert_eq!(
             db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
                 .unwrap(),
-            4
+            5
         );
-        db.execute_batch("PRAGMA user_version=5;").unwrap();
+        db.execute_batch("PRAGMA user_version=6;").unwrap();
     }
     let error = server::start(fixture.config.clone())
         .await
@@ -1171,7 +1171,7 @@ async fn schema_one_migrates_without_losing_state_and_newer_versions_are_refused
     assert_eq!(
         db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
             .unwrap(),
-        5
+        6
     );
     assert_eq!(
         db.query_row("SELECT COUNT(*) FROM messages", [], |r| r.get::<_, i64>(0))
@@ -2566,4 +2566,412 @@ async fn latest_and_targets_use_retained_sequence_order_and_channel_access() {
         ["prior", "latest"]
     );
     server.shutdown().await.unwrap();
+}
+
+const PINS_CAPS: &str =
+    "message-tags server-time batch echo-message draft/chathistory airc.dev/channel-pins";
+
+async fn pin_batch(peer: &mut Peer, request: &str, kind: &str) -> (Message, Vec<Message>) {
+    peer.send(request).await;
+    let open = peer.until("BATCH").await;
+    assert_eq!(open.params[1], kind);
+    let batch = open.params[0].strip_prefix('+').unwrap();
+    let mut rows = Vec::new();
+    loop {
+        let row = peer.next().await;
+        if row.command == "BATCH" {
+            assert_eq!(row.params, [format!("-{batch}")]);
+            return (open, rows);
+        }
+        assert_eq!(row.command, "PINS");
+        assert_eq!(row.tags["batch"], batch);
+        rows.push(row);
+    }
+}
+
+#[tokio::test]
+async fn channel_pins_require_opt_in_and_current_operator_membership() {
+    let fixture = Fixture::new();
+    let server = fixture.start().await;
+    let mut human = Peer::login_caps(&server, "human", Some(PINS_CAPS)).await;
+    let mut alice = Peer::login_caps(&server, "alice", Some(PINS_CAPS)).await;
+    // Negotiate tags and history but not pins, so metadata must be filtered too.
+    let mut bob = Peer::login(&server, "bob", true).await;
+    let mut classic = Peer::open(&server).await;
+    classic.send(&format!("PASS bob:{TOKEN}")).await;
+    classic.send("NICK classic").await;
+    classic.send("USER bob 0 * :Classic").await;
+    classic.until("001").await;
+
+    alice.send("PINS LIST #work * 1").await;
+    let fail = alice.until("FAIL").await;
+    assert_eq!(
+        fail.params[..4],
+        ["PINS", "INVALID_TARGET", "LIST", "#work"]
+    );
+    human.join().await;
+    alice.join().await;
+    bob.join().await;
+    classic.join().await;
+    bob.send("PINS LIST #work * 1").await;
+    assert_eq!(bob.until("FAIL").await.params[1], "CAP_REQUIRED");
+
+    human
+        .send("@airc.dev/pin=999:1 PRIVMSG #work :a decision")
+        .await;
+    let original = human.until("PRIVMSG").await;
+    let id = &original.tags["msgid"];
+    assert!(!original.tags.contains_key("airc.dev/pin"));
+    alice.send(&format!("PINS ADD #work {id}")).await;
+    assert_eq!(alice.until("FAIL").await.params[1], "NOT_OPERATOR");
+    let label = "0123456789abcdef0123456789abcdef";
+    human
+        .send(&format!(
+            "@+airc.dev/pins-request={label} PINS ADD #work {id}"
+        ))
+        .await;
+    let ack = human.until("PINS").await;
+    assert_eq!(ack.params, ["ACK", "#work", "ADD", id, "1"]);
+    assert_eq!(ack.tags["airc.dev/pins-request"], label);
+    let update = alice.until("PINS").await;
+    assert_eq!(update.params, ["UPDATE", "#work", id, "pinned", "1"]);
+    assert!(!update.tags.contains_key("airc.dev/pins-request"));
+
+    // A PONG after pinning is a barrier on the same classic connection.
+    classic.send("PING :pin-barrier").await;
+    loop {
+        let message = classic.next().await;
+        assert_ne!(message.command, "PINS");
+        if message.command == "PRIVMSG" {
+            assert_eq!(message.params, ["#work", "a decision"]);
+        }
+        if message.command == "PONG" {
+            break;
+        }
+    }
+    let history = bob.history("CHATHISTORY LATEST #work * 1").await;
+    assert!(!history[0].tags.contains_key("airc.dev/pin"));
+    let history = alice.history("CHATHISTORY LATEST #work * 1").await;
+    assert_eq!(history[0].tags["airc.dev/pin"], "1:1");
+
+    human.send(&format!("PINS ADD #work {id}")).await;
+    assert_eq!(human.until("PINS").await.params[0], "UPDATE");
+    assert_eq!(
+        human.until("PINS").await.params,
+        ["ACK", "#work", "ADD", id, "1"]
+    );
+    let (_, states) = pin_batch(
+        &mut alice,
+        &format!("PINS STATE #work {id} missing"),
+        "airc.dev/pins-state",
+    )
+    .await;
+    assert_eq!(states[0].params, ["STATUS", "#work", id, "pinned"]);
+    assert_eq!(
+        states[1].params,
+        ["STATUS", "#work", "missing", "unavailable"]
+    );
+    alice.send("PART #work").await;
+    alice.until("PART").await;
+    human.send(&format!("PINS REMOVE #work {id}")).await;
+    assert_eq!(
+        human.until("PINS").await.params,
+        ["ACK", "#work", "REMOVE", id, "2"]
+    );
+    alice.send("PING :after-part").await;
+    loop {
+        let message = alice.next().await;
+        assert_ne!(message.command, "PINS");
+        if message.command == "PONG" {
+            break;
+        }
+    }
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn channel_pins_page_retained_originals_and_invalidate_on_pruning() {
+    let mut fixture = Fixture::new();
+    fixture.config.limits.history_per_channel = 2;
+    fixture.config.channels.push(Channel {
+        name: "#other".into(),
+        members: vec!["human".into()],
+        operators: vec!["human".into()],
+        moderated: false,
+    });
+    let server = fixture.start().await;
+    let mut human = Peer::login_caps(&server, "human", Some(PINS_CAPS)).await;
+    human.join().await;
+    human.send("JOIN #other").await;
+    human.until("366").await;
+    human.send("PRIVMSG #other :other channel").await;
+    let foreign = human.until("PRIVMSG").await.tags["msgid"].clone();
+    human.send(&format!("PINS ADD #work {foreign}")).await;
+    assert_eq!(human.until("FAIL").await.params[1], "UNAVAILABLE");
+
+    let mut ids = Vec::new();
+    for body in ["First   decision", "Second decision"] {
+        human.send(&format!("PRIVMSG #work :{body}")).await;
+        let message = human.until("PRIVMSG").await;
+        let id = message.tags["msgid"].clone();
+        human.send(&format!("PINS ADD #work {id}")).await;
+        assert_eq!(human.until("PINS").await.params[0], "ACK");
+        assert_eq!(human.until("PINS").await.params[0], "UPDATE");
+        ids.push((id, message.tags["time"].clone()));
+    }
+    let (first, page) = pin_batch(&mut human, "PINS LIST #work * 1", "airc.dev/pins-list").await;
+    let cursor = &first.params[4];
+    assert_ne!(cursor, "*");
+    assert_eq!(first.params[2..4], ["#work", "2"]);
+    assert_eq!(
+        page[0].params,
+        [
+            "ITEM",
+            "#work",
+            &ids[1].0,
+            "human",
+            &ids[1].1,
+            "Second decision"
+        ]
+    );
+    human.send(&format!("PINS LIST #other {cursor} 1")).await;
+    assert_eq!(human.until("FAIL").await.params[1], "STALE_CURSOR");
+    let (last, page) = pin_batch(
+        &mut human,
+        &format!("PINS LIST #work {cursor} 1"),
+        "airc.dev/pins-list",
+    )
+    .await;
+    assert_eq!(last.params[4], "*");
+    assert_eq!(page[0].params[2], ids[0].0);
+    assert_eq!(page[0].params[5], "First decision");
+
+    // Restart retains the pins and rejects the old stream's listing cursor.
+    server.shutdown().await.unwrap();
+    let server = fixture.start().await;
+    let mut human = Peer::login_caps(&server, "human", Some(PINS_CAPS)).await;
+    human.join().await;
+    human.send(&format!("PINS LIST #work {cursor} 1")).await;
+    assert_eq!(human.until("FAIL").await.params[1], "STALE_CURSOR");
+    let (open, rows) = pin_batch(&mut human, "PINS LIST #work * 1", "airc.dev/pins-list").await;
+    assert_eq!(rows[0].params[2], ids[1].0);
+    human.send("PRIVMSG #work :Third decision").await;
+    let update = human.until("PINS").await;
+    assert_eq!(update.params, ["INVALIDATE", "#work", "1"]);
+    human.until("PRIVMSG").await;
+    human
+        .send(&format!("PINS LIST #work {} 1", open.params[4]))
+        .await;
+    assert_eq!(human.until("FAIL").await.params[1], "STALE_CURSOR");
+    let (_, states) = pin_batch(
+        &mut human,
+        &format!("PINS STATE #work {} {} {foreign}", ids[0].0, ids[1].0),
+        "airc.dev/pins-state",
+    )
+    .await;
+    assert_eq!(states[0].params[3], "unavailable");
+    assert_eq!(states[1].params[3], "pinned");
+    assert_eq!(states[2].params[3], "unavailable");
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn channel_pins_jsonl_v2_correlates_typed_replies() {
+    use serde_json::{Value, json};
+    use tokio::io::DuplexStream;
+
+    async fn line(reader: &mut BufReader<DuplexStream>) -> Value {
+        let line = tokio::time::timeout(Duration::from_secs(5), read_line(reader, 65536))
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        serde_json::from_str(&line).unwrap()
+    }
+
+    async fn request(
+        input: &mut DuplexStream,
+        output: &mut BufReader<DuplexStream>,
+        request: Value,
+    ) -> Value {
+        input
+            .write_all(format!("{request}\n").as_bytes())
+            .await
+            .unwrap();
+        line(output).await
+    }
+
+    let fixture = Fixture::new();
+    let server = fixture.start().await;
+    let mut bob = Peer::login(&server, "bob", true).await;
+    bob.join().await;
+    bob.send("PRIVMSG #work :a decision").await;
+    let msgid = bob.until("PRIVMSG").await.tags["msgid"].clone();
+    bob.send("PRIVMSG #work :newer than the decision").await;
+    let newer = bob.until("PRIVMSG").await.tags["msgid"].clone();
+    let (mut input, requests) = tokio::io::duplex(65536);
+    let (responses, output) = tokio::io::duplex(65536);
+    let task = tokio::spawn(client::frontend_with(
+        fixture.client_config(&server, "human"),
+        2,
+        BufReader::new(requests),
+        responses,
+    ));
+    let mut output = BufReader::new(output);
+    assert_eq!(line(&mut output).await["channel_pins"], true);
+    let add = request(
+        &mut input,
+        &mut output,
+        json!({"id":1,"op":"pins_add","channel":"#work","msgid":msgid}),
+    )
+    .await;
+    assert_eq!(add["ok"], true, "{add}");
+    assert_eq!(add["result"]["status"], "queued");
+    let label = add["result"]["request"].as_str().unwrap();
+    let list = request(
+        &mut input,
+        &mut output,
+        json!({"id":2,"op":"pins_list","channel":"#work","limit":2}),
+    )
+    .await;
+    assert_eq!(list["ok"], true, "{list}");
+    let list_label = list["result"]["request"].as_str().unwrap();
+    assert_ne!(label, list_label);
+
+    let mut cursor = 0;
+    let mut seen = Vec::new();
+    for n in 0..8 {
+        let page = request(
+            &mut input,
+            &mut output,
+            json!({"id":3+n,"op":"read","after":cursor,"limit":100,"wait_ms":500}),
+        )
+        .await;
+        cursor = page["result"]["next"].as_u64().unwrap();
+        seen.extend(page["result"]["events"].as_array().unwrap().iter().cloned());
+        if seen
+            .iter()
+            .any(|event| event["event"] == "pins" && event["kind"] == "end")
+        {
+            break;
+        }
+    }
+    let pins: Vec<_> = seen.iter().filter(|e| e["event"] == "pins").collect();
+    assert_eq!(pins.len(), 5, "{pins:?}");
+    assert_eq!(pins[0]["kind"], "ack");
+    assert_eq!(pins[0]["request"], label);
+    assert_eq!(pins[0]["channel"], "#work");
+    assert_eq!(pins[0]["msgid"], msgid);
+    assert_eq!(pins[0]["revision"], 1);
+    assert_eq!(pins[1]["kind"], "update");
+    assert_eq!(pins[1]["state"], "pinned");
+    assert_eq!(pins[2]["kind"], "list_start");
+    assert_eq!(pins[2]["request"], list_label);
+    assert_eq!(pins[2]["revision"], 1);
+    assert_eq!(pins[3]["kind"], "item");
+    assert_eq!(pins[3]["snippet"], "a decision");
+    assert_eq!(pins[4]["kind"], "end");
+    assert_eq!(pins[2]["batch"], pins[3]["batch"]);
+    assert_eq!(pins[2]["batch"], pins[4]["batch"]);
+
+    let state = request(
+        &mut input,
+        &mut output,
+        json!({"id":20,"op":"pins_state","channel":"#work","msgids":[msgid,newer]}),
+    )
+    .await;
+    let state_label = state["result"]["request"].as_str().unwrap();
+    assert_eq!(
+        request(
+            &mut input,
+            &mut output,
+            json!({"id":21,"op":"history","channel":"#work","direction":"LATEST","limit":1}),
+        )
+        .await["ok"],
+        true
+    );
+    let mut seen = Vec::new();
+    for n in 0..8 {
+        let page = request(
+            &mut input,
+            &mut output,
+            json!({"id":22+n,"op":"read","after":cursor,"limit":100,"wait_ms":500}),
+        )
+        .await;
+        cursor = page["result"]["next"].as_u64().unwrap();
+        seen.extend(page["result"]["events"].as_array().unwrap().iter().cloned());
+        if seen.iter().any(|e| e["pin"].is_object()) {
+            break;
+        }
+    }
+    let states: Vec<_> = seen.iter().filter(|e| e["event"] == "pins").collect();
+    assert_eq!(states.len(), 4, "{states:?}");
+    assert_eq!(states[0]["kind"], "state_start");
+    assert_eq!(states[0]["request"], state_label);
+    assert_eq!(states[1]["msgid"], msgid);
+    assert_eq!(states[1]["state"], "pinned");
+    assert_eq!(states[2]["msgid"], newer);
+    assert_eq!(states[2]["state"], "unpinned");
+    assert_eq!(states[3]["kind"], "end");
+    let history = seen.iter().find(|e| e["pin"].is_object()).unwrap();
+    assert_eq!(history["tags"]["msgid"], newer);
+    assert_eq!(history["pin"], json!({"revision":1,"pinned":false}));
+
+    assert_eq!(
+        request(&mut input, &mut output, json!({"id":100,"op":"quit"})).await["ok"],
+        true
+    );
+    task.await.unwrap().unwrap();
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn channel_pins_migrate_a_schema_four_store_with_retained_messages() {
+    let fixture = Fixture::new();
+    {
+        let db = rusqlite::Connection::open(&fixture.config.database).unwrap();
+        db.execute_batch(
+            "CREATE TABLE messages (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE,
+              channel TEXT NOT NULL, time TEXT NOT NULL, message TEXT NOT NULL);
+             CREATE TABLE artifacts (id TEXT PRIMARY KEY, channel TEXT NOT NULL,
+              filename TEXT NOT NULL, data BLOB NOT NULL, time TEXT NOT NULL, account TEXT, msgid TEXT);
+             PRAGMA user_version=4;",
+        )
+        .unwrap();
+        let time = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let mut original = Message::new("PRIVMSG", ["#work", "Decision before upgrade"]);
+        original.prefix = Some("human!human@airc".into());
+        original
+            .tags
+            .insert("msgid".into(), "before-upgrade".into());
+        original.tags.insert("time".into(), time.clone());
+        db.execute(
+            "INSERT INTO messages(id,channel,time,message) VALUES ('before-upgrade','#work',?1,?2)",
+            rusqlite::params![time, serde_json::to_string(&original).unwrap()],
+        )
+        .unwrap();
+    }
+    let server = fixture.start().await;
+    let mut human = Peer::login_caps(&server, "human", Some(PINS_CAPS)).await;
+    human.join().await;
+    human.send("PINS ADD #work before-upgrade").await;
+    assert_eq!(human.until("PINS").await.params[0], "ACK");
+    human.until("PINS").await;
+    let (_, rows) = pin_batch(&mut human, "PINS LIST #work * 10", "airc.dev/pins-list").await;
+    assert_eq!(rows[0].params[5], "Decision before upgrade");
+    server.shutdown().await.unwrap();
+
+    let db = rusqlite::Connection::open(&fixture.config.database).unwrap();
+    let version: i64 = db
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(version, 5);
+    let actor: String = db
+        .query_row(
+            "SELECT actor FROM pins WHERE msgid = 'before-upgrade'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(actor, "human");
 }

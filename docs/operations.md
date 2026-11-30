@@ -36,9 +36,10 @@ schema versions are rejected. SIGINT/SIGTERM closes listeners and connections.
 The ban-list release upgrades SQLite schema 1 to 2 in a transaction, retaining
 messages, channel state and artifacts. The multiline release marks the database
 schema 3 without changing tables, because stored messages may then contain
-newlines that older binaries cannot replay. Back up before upgrading if rollback
-is needed: older binaries reject the newer schema. Restoring an older database also discards
-changes made since that backup. Ban masks and setter/time metadata survive restart;
+newlines that older binaries cannot replay. Schema 4 adds staged artifacts and
+schema 5 adds shared channel pins. Back up before upgrading to schema 5 if
+rollback is needed. Servers through v0.1.3 refuse the newer schema. Restoring
+an older database discards changes made since that backup. Ban masks and setter/time metadata survive restart;
 voice/operator session roles do not.
 
 ## Managed deployment interfaces
@@ -75,7 +76,8 @@ WHO H/G and away-notify. `channel-add-reload` covers reload channel additions;
 `client-topic` the JSONL version 2 `topic` operation; `named-channels` the named
 `join`/`part`/`topic` controls, followed-channel state and partial startup;
 `nick-regain` the `airc.dev/nick-regain` capability, `REGAIN` and the client's
-`regain` setting. The live control status includes the same implemented
+`regain` setting. `channel-pins` covers opt-in shared pins and typed JSONL v2
+events. The live control status includes the same implemented
 feature list: check that proof as well as executable probes when reusing a
 running server. Executable features are distinct from IRC CAP negotiation.
 

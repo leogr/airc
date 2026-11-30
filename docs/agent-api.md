@@ -695,5 +695,41 @@ rules, with these differences:
   and text, arrive through `read`; another connection of the account proves
   nothing. Version 1 rejects `topic` without queueing it.
 
+### Shared channel pins
+
+The v2 `ready.channel_pins` boolean reports negotiation of the
+[IRC extension](protocol.md#channel-pins). Treat an absent field as false.
+The client queues these operations only when it negotiated pins.
+
+| `op` | Fields |
+|---|---|
+| `pins_list` | `channel`, optional `cursor` defaulting to `*`, `limit` |
+| `pins_state` | `channel`, `msgids` array |
+| `pins_add`, `pins_remove` | `channel`, `msgid` |
+
+An admitted request returns `result.status="queued"` and a generated
+`result.request` label. Read typed `event:"pins"` records for the outcome.
+The events have the usual ring `cursor` and these fields:
+
+| `kind` | Fields |
+|---|---|
+| `list_start` | `channel`, `revision`, `batch`, `next` (string or null), `request` if present |
+| `state_start` | `channel`, `revision`, `batch`, `request` if present |
+| `item` | `channel`, `msgid`, `sender`, `time`, `snippet`, `batch` |
+| `state` | `channel`, `msgid`, `state`, `batch` |
+| `end` | `batch` |
+| `ack` | `channel`, `operation` (lowercase), `msgid`, `revision`, `request` if present |
+| `error` | `channel`, `operation` (lowercase), `code`, `reason`, `request` if present |
+| `update` | `channel`, `msgid`, `state`, `revision` |
+| `invalidate` | `channel`, `revision` |
+
+Replayed history messages can have `pin:{"revision":n,"pinned":bool}`. Scope
+state to the connected stream epoch and joined channel. Discard incomplete
+batches on a gap and apply the newest revision per message ID.
+An invalidation makes the channel's cached pin state unknown. Discard older
+replies and request fresh STATE for cached IDs, even with the pin list closed.
+Query current state when a mutation result is uncertain. The client never
+replays pin requests automatically.
+
 Evidence: [client](../src/client.rs), [integration tests](../tests/collaboration.rs),
 [managed transport tests](../tests/managed.rs).
