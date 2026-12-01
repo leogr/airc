@@ -500,24 +500,31 @@ impl State {
             let prefix = message.prefix.as_deref().unwrap_or("server");
             // Initial own JOIN is routine; peers joining/leaving still matter.
             if message.command != "JOIN" || !prefix.starts_with(&format!("{}!", self.nick)) {
-                // Membership is context; only a KICK of this session is critical.
-                let class = attention::classify(
-                    message,
-                    Identity {
-                        nick: &self.nick,
-                        account: &self.account,
-                    },
-                    false,
-                );
-                self.notify(
-                    format!(
-                        "{} {} {}",
-                        message.command,
-                        prefix,
-                        message.params.join(" ")
-                    ),
-                    class,
-                );
+                let class = if history && matches!(message.command.as_str(), "AWAY" | "TOPIC") {
+                    Classification::Context
+                } else {
+                    attention::classify(
+                        message,
+                        Identity {
+                            nick: &self.nick,
+                            account: &self.account,
+                        },
+                        false,
+                    )
+                };
+                let record = match (class, message.command.as_str(), message.params.as_slice()) {
+                    (attention::PEER_STATE_CHANGE, "AWAY", []) => format!("BACK {prefix}"),
+                    (attention::PEER_STATE_CHANGE, "TOPIC", [channel, topic])
+                        if topic.is_empty() =>
+                    {
+                        format!("TOPIC {prefix} {channel} cleared")
+                    }
+                    (attention::PEER_STATE_CHANGE, "TOPIC", [channel, topic]) => {
+                        format!("TOPIC {prefix} {channel} set: {topic}")
+                    }
+                    _ => format!("{} {prefix} {}", message.command, message.params.join(" ")),
+                };
+                self.notify(record, class);
             }
         } else if message.command == "FAIL"
             || message.command == "ERROR"
@@ -2207,6 +2214,47 @@ mod tests {
                 .contains(&format!("last={id} accepted="))
         );
         assert_eq!(s.read(50), "No new events.\n");
+    }
+
+    #[test]
+    fn presence_wake_replay_stays_quiet_and_loss_preserves_the_mode() {
+        let mut state = delivering();
+        state.begin_delivery();
+        let change =
+            Message::parse("@airc.dev/state-change :human!human@airc AWAY :peer claim").unwrap();
+        state.ingest(&change, true);
+        assert!(
+            state
+                .prepare_delivery("trial", opts(WakeMode::Messages, 8192))
+                .is_none()
+        );
+
+        for _ in 0..=RETAIN {
+            state.ingest(&change, false);
+        }
+        let saved = serde_json::to_vec(&state).unwrap();
+        let mut restored: State = serde_json::from_slice(&saved).unwrap();
+        restored.validate().unwrap();
+        assert_eq!(restored.version, VERSION);
+        assert!(
+            restored
+                .prepare_delivery("trial", opts(WakeMode::Mentions, 8192))
+                .is_none()
+        );
+        let (id, batch) = restored
+            .prepare_delivery("trial", opts(WakeMode::Messages, 8192))
+            .unwrap();
+        assert!(
+            flag(header_of(&batch), "gap") && batch.contains("! AWAY human!human@airc peer claim")
+        );
+        let pending: State =
+            serde_json::from_slice(&serde_json::to_vec(&restored).unwrap()).unwrap();
+        pending.validate().unwrap();
+        assert_eq!(pending.pending_delivery().unwrap().id, id);
+        assert_eq!(
+            pending.pending_delivery().unwrap().records,
+            restored.pending_delivery().unwrap().records
+        );
     }
 
     #[test]

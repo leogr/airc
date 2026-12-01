@@ -32,8 +32,9 @@ replaced session is closed visibly, and another account always gets 433.
 
 [FACT] Away is an explicit, bounded claim on one live connection, reset on
 disconnect. Standard away-notify reaches negotiated shared-channel peers;
-WHO/WHOIS/USERHOST expose protocol availability facts. No absence of a waiter
-implies working or paused, and availability never grants authority.
+WHO/WHOIS/USERHOST expose protocol availability facts. Named `messages`
+waits also wake on marked peer availability and topic changes. No absence of a
+waiter implies working or paused, and availability never grants authority.
 [1](#source-1) [3](#source-3)
 
 [FACT] Channel messages have durable msgids and timestamps. Authorized members

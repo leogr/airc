@@ -625,9 +625,14 @@ enum Fault {
     PartTimeout,
     /// Hold #extra's automatic JOIN topic/NAMES replies until a TOPIC passes.
     DelaySetup,
+    /// Keep a reconnect's history batch open until a live AWAY is forwarded.
+    PresenceDuringRecovery,
 }
 
-struct FaultProxy(tokio::task::JoinHandle<()>);
+struct FaultProxy(
+    tokio::task::JoinHandle<()>,
+    std::sync::Arc<tokio::sync::Notify>,
+);
 impl Drop for FaultProxy {
     fn drop(&mut self) {
         self.0.abort();
@@ -639,6 +644,8 @@ async fn fault_proxy(server: &RunningServer, fault: Fault) -> (u16, FaultProxy) 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let target = server.address.unwrap();
+    let history_open = std::sync::Arc::new(tokio::sync::Notify::new());
+    let signal = history_open.clone();
     let task = tokio::spawn(async move {
         let mut connections = tokio::task::JoinSet::new();
         let mut first = true;
@@ -646,8 +653,9 @@ async fn fault_proxy(server: &RunningServer, fault: Fault) -> (u16, FaultProxy) 
             tokio::select! {
                 accepted = listener.accept() => {
                     let (stream, _) = accepted.unwrap();
-                    let inject = first;
+                    let inject = if matches!(fault, Fault::PresenceDuringRecovery) { !first } else { first };
                     first = false;
+                    let history_open = signal.clone();
                     connections.spawn(async move {
                         let server = TcpStream::connect(target).await.unwrap();
                         let (read, mut write) = stream.into_split();
@@ -664,8 +672,41 @@ async fn fault_proxy(server: &RunningServer, fault: Fault) -> (u16, FaultProxy) 
                         let from_server = async {
                             let mut held = Vec::new();
                             let mut released = false;
+                            let mut opening = None;
+                            let mut history_end = None;
+                            let mut transition_forwarded = false;
                             while let Ok(Some(line)) = read_line(&mut remote, 4608).await {
                                 let message = Message::parse(&line).unwrap();
+                                if inject && matches!(fault, Fault::PresenceDuringRecovery) {
+                                    if opening.is_none() && message.command == "BATCH"
+                                        && message.params.get(1).is_some_and(|p| p == "chathistory")
+                                        && let Some(id) = message.params[0].strip_prefix('+')
+                                    {
+                                        opening = Some(format!("-{id}"));
+                                        if write.write_all(line.as_bytes()).await.is_err() { break; }
+                                        history_open.notify_one();
+                                        continue;
+                                    }
+                                    if !transition_forwarded && message.command == "BATCH"
+                                        && message.params.first() == opening.as_ref()
+                                    {
+                                        history_end = Some(line);
+                                        continue;
+                                    }
+                                    if message.command == "AWAY"
+                                        && message.prefix.as_deref() == Some("human!human@airc")
+                                        && message.params == ["@watcher handoff while fetching history"]
+                                    {
+                                        if write.write_all(line.as_bytes()).await.is_err() { break; }
+                                        transition_forwarded = true;
+                                        if let Some(end) = history_end.take()
+                                            && write.write_all(end.as_bytes()).await.is_err()
+                                        {
+                                            break;
+                                        }
+                                        continue;
+                                    }
+                                }
                                 if inject && matches!(fault, Fault::PartTimeout) && message.command == "PART"
                                     && message.prefix.as_deref().is_some_and(|p| p.starts_with("alice!")) {
                                     std::future::pending::<()>().await;
@@ -701,7 +742,7 @@ async fn fault_proxy(server: &RunningServer, fault: Fault) -> (u16, FaultProxy) 
             }
         }
     });
-    (port, FaultProxy(task))
+    (port, FaultProxy(task, history_open))
 }
 
 async fn uncertain_scenario(fault: Fault) {
@@ -1038,7 +1079,7 @@ async fn wake_classes_keep_routine_events_quiet_and_reads_win_over_waiters() {
 }
 
 #[tokio::test]
-async fn named_explicit_away_back_are_confirmed_and_waits_do_not_change_presence() {
+async fn presence_wake_preserves_self_confirmation_and_notifies_peers() {
     let f = Fixture::new();
     let server = f.start().await;
     let mut human = client::connect(&f.client(&server, "human")).await.unwrap();
@@ -1082,15 +1123,19 @@ async fn named_explicit_away_back_are_confirmed_and_waits_do_not_change_presence
         let output = f.cli(&["away", "trial", &reason]).await;
         assert!(!output.status.success(), "invalid reason accepted");
     }
-    // Peer AWAY is readable context, quiet under mentions and messages.
+    // A genuine peer claim wakes messages; its text never addresses mentions.
     f.ok(&["read", "trial"]).await;
     human
         .outbound
         .send(vec![Message::new("AWAY", ["explicit peer claim"])])
         .await
         .unwrap();
+    let wake = f
+        .ok(&["wait", "trial", "--wake", "messages", "--timeout", "6"])
+        .await;
+    assert!(wake.contains("Unread events"), "{wake}");
     let quiet = f
-        .cli(&["wait", "trial", "--wake", "messages", "--timeout", "1"])
+        .cli(&["wait", "trial", "--wake", "mentions", "--timeout", "0"])
         .await;
     assert!(String::from_utf8_lossy(&quiet.stdout).contains("wait timed out"));
     let text = f.ok(&["read", "trial", "--wait", "2"]).await;
@@ -1098,7 +1143,229 @@ async fn named_explicit_away_back_are_confirmed_and_waits_do_not_change_presence
         text.contains("AWAY human!human@airc explicit peer claim"),
         "{text}"
     );
+    human
+        .outbound
+        .send(vec![Message::new("AWAY", Vec::<String>::new())])
+        .await
+        .unwrap();
+    let back = f
+        .ok(&["wait", "trial", "--wake", "messages", "--timeout", "6"])
+        .await;
+    assert!(back.contains("Unread events"), "{back}");
+    let read = f.ok(&["read", "trial"]).await;
+    assert!(
+        read.lines().any(|line| line == "! BACK human!human@airc"),
+        "{read}"
+    );
     f.ok(&["disconnect", "trial"]).await;
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn presence_wake_topics_distinguish_changes_from_acks() {
+    let f = Fixture::new();
+    let server = f.start().await;
+    let mut human = client::connect(&f.client(&server, "human")).await.unwrap();
+    f.connect(&server).await;
+    f.ok(&["read", "trial"]).await;
+    let idle = f
+        .cli(&["wait", "trial", "--deliver", "--timeout", "0"])
+        .await;
+    assert!(text(&idle).contains("wait timed out"));
+
+    for (topic, change) in [
+        ("@alice new goal", true),
+        ("@alice new goal", false),
+        ("", true),
+    ] {
+        human
+            .outbound
+            .send(vec![Message::new("TOPIC", ["#work", topic])])
+            .await
+            .unwrap();
+        assert_eq!(next(&mut human, "TOPIC").await.params, ["#work", topic]);
+        let readable = f.ok(&["read", "trial", "--wait", "2"]).await;
+        assert!(
+            readable.contains("! TOPIC human!human@airc #work"),
+            "{readable}"
+        );
+        let quiet = f
+            .cli(&[
+                "wait",
+                "trial",
+                "--deliver",
+                "--wake",
+                "mentions",
+                "--timeout",
+                "0",
+            ])
+            .await;
+        assert!(
+            !quiet.status.success() && text(&quiet).contains("wait timed out"),
+            "{}",
+            text(&quiet)
+        );
+        let wake = f
+            .cli(&[
+                "wait",
+                "trial",
+                "--deliver",
+                "--wake",
+                "messages",
+                "--timeout",
+                if change { "6" } else { "0" },
+            ])
+            .await;
+        if change {
+            assert!(wake.status.success(), "{}", text(&wake));
+            let expected = if topic.is_empty() {
+                "cleared".into()
+            } else {
+                format!("set: {topic}")
+            };
+            assert!(text(&wake).contains(&format!("! TOPIC human!human@airc #work {expected}")));
+        } else {
+            assert!(
+                !wake.status.success() && text(&wake).contains("wait timed out"),
+                "{}",
+                text(&wake)
+            );
+        }
+    }
+    f.ok(&["disconnect", "trial"]).await;
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn presence_wake_delivers_a_live_transition_during_reconnect_once() {
+    let f = Fixture::new();
+    let server = f.start().await;
+    let mut human = client::connect(&f.client(&server, "human")).await.unwrap();
+    human
+        .outbound
+        .send(vec![Message::new(
+            "TOPIC",
+            ["#work", "initial topic snapshot"],
+        )])
+        .await
+        .unwrap();
+    next(&mut human, "TOPIC").await;
+    send(&mut human, "history anchor").await;
+
+    let (port, proxy) = fault_proxy(&server, Fault::PresenceDuringRecovery).await;
+    let mut trial = f.client(&server, "alice");
+    trial.port = port;
+    write_private(
+        &f.dir.path().join("alice.toml"),
+        toml::to_string(&trial).unwrap().as_bytes(),
+    )
+    .unwrap();
+    f.connect(&server).await;
+    assert!(f.ok(&["read", "trial"]).await.contains("history anchor"));
+    f.ok(&["disconnect", "trial"]).await;
+
+    let mut watcher = f.client(&server, "alice");
+    watcher.nick = "watcher".into();
+    let watcher_path = f.dir.path().join("watcher.toml");
+    write_private(&watcher_path, toml::to_string(&watcher).unwrap().as_bytes()).unwrap();
+    f.ok(&[
+        "connect",
+        "peer",
+        "--config",
+        watcher_path.to_str().unwrap(),
+    ])
+    .await;
+    f.ok(&["read", "peer"]).await;
+    let subscribe = |session: &str, wake: &str, output: &str| {
+        tokio::process::Command::new(env!("CARGO_BIN_EXE_airc"))
+            .arg("--state-dir")
+            .arg(&f.root)
+            .args(["subscribe", session, "--wake", wake, "--", "-"])
+            .stdin(Stdio::null())
+            .stdout(std::fs::File::create(f.dir.path().join(output)).unwrap())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap()
+    };
+    let mut mentions = subscribe("peer", "mentions", "mentions");
+    eventually(
+        || f.ok(&["status", "peer"]),
+        |s| s.contains("delivery consumer: subscribe"),
+    )
+    .await;
+
+    let mut visitor_config = f.client(&server, "human");
+    visitor_config.nick = "visitor".into();
+    visitor_config.channels.clear();
+    let mut visitor = client::connect(&visitor_config).await.unwrap();
+    visitor
+        .outbound
+        .send(vec![Message::new("AWAY", ["already away before JOIN"])])
+        .await
+        .unwrap();
+    next(&mut visitor, "306").await;
+    tokio::join!(f.connect(&server), async {
+        timeout(Duration::from_secs(8), proxy.1.notified())
+            .await
+            .unwrap();
+        visitor
+            .outbound
+            .send(vec![Message::new("JOIN", ["#work"])])
+            .await
+            .unwrap();
+        next(&mut visitor, "366").await;
+        human
+            .outbound
+            .send(vec![Message::new(
+                "AWAY",
+                ["@watcher handoff while fetching history"],
+            )])
+            .await
+            .unwrap();
+        next(&mut human, "306").await;
+    });
+
+    let mut messages = subscribe("trial", "messages", "messages");
+    let read = |filename: &str| {
+        let path = f.dir.path().join(filename);
+        async move { std::fs::read_to_string(path).unwrap_or_default() }
+    };
+    let record = "! AWAY human!human@airc @watcher handoff while fetching history";
+    eventually(|| read("messages"), |s| s.contains(record)).await;
+    // A later mentioned message proves both subscriptions have crossed the
+    // reconnect interval and lets the test assert there was only one wake.
+    send(&mut human, "@watcher delivery barrier").await;
+    let messages_text = eventually(|| read("messages"), |s| s.contains("delivery barrier")).await;
+    let mentions_text = eventually(|| read("mentions"), |s| s.contains("delivery barrier")).await;
+    assert_eq!(messages_text.matches(record).count(), 1, "{messages_text}");
+    assert!(
+        !messages_text.contains("already away before JOIN"),
+        "{messages_text}"
+    );
+    assert!(
+        !messages_text.contains("initial topic snapshot"),
+        "{messages_text}"
+    );
+    assert!(
+        !mentions_text.contains("handoff while fetching history"),
+        "{mentions_text}"
+    );
+    assert!(
+        !mentions_text.contains("already away before JOIN"),
+        "{mentions_text}"
+    );
+    assert_eq!(
+        mentions_text
+            .lines()
+            .filter(|l| l.starts_with("[airc "))
+            .count(),
+        1,
+        "{mentions_text}"
+    );
+    messages.kill().await.unwrap();
+    mentions.kill().await.unwrap();
+    f.ok(&["disconnect", "trial"]).await;
+    f.ok(&["disconnect", "peer"]).await;
     server.shutdown().await.unwrap();
 }
 

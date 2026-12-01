@@ -3,7 +3,7 @@ use crate::{
     attachments::{self, Published},
     config::Config,
     pins as pin_protocol,
-    protocol::{MAX_TAGS, Message, NICK_REGAIN, fold, valid_channel, valid_nick},
+    protocol::{MAX_TAGS, Message, NICK_REGAIN, STATE_CHANGE_TAG, fold, valid_channel, valid_nick},
     store::{Ban, Entry, StageRefusal, Store},
 };
 use anyhow::{Result, bail, ensure};
@@ -1139,7 +1139,7 @@ impl State {
         m.prefix = Some(self.prefix(id));
         self.broadcast(peers.clone(), m);
         if self.clients[&id].away.is_some() {
-            self.notify_away(id, peers.iter().copied());
+            self.notify_away(id, peers.iter().copied(), false);
         }
         if op {
             let mut m = Message::new("MODE", [&name, "+o", &self.clients[&id].nick]);
@@ -1995,11 +1995,15 @@ impl State {
             self.numeric(id, "417", &["Topic exceeds 200 bytes"]);
             return Ok(());
         }
+        let changed = self.channels[&key].topic != p[1];
         self.store
             .set_channel(&key, self.channels[&key].moderated, &p[1])?;
         self.channels.get_mut(&key).unwrap().topic = p[1].clone();
         let mut m = Message::new("TOPIC", [&name, &p[1]]);
         m.prefix = Some(self.prefix(id));
+        if changed {
+            m.tags.insert(STATE_CHANGE_TAG.into(), String::new());
+        }
         self.broadcast(
             self.channels[&key]
                 .members
@@ -2069,13 +2073,16 @@ impl State {
             self.numeric(id, "305", &["You are no longer marked as being away"]);
         }
         if changed {
-            self.notify_away(id, self.peers(id));
+            self.notify_away(id, self.peers(id), true);
         }
     }
 
-    fn notify_away(&mut self, id: u64, peers: impl IntoIterator<Item = u64>) {
+    fn notify_away(&mut self, id: u64, peers: impl IntoIterator<Item = u64>, changed: bool) {
         let mut message = Message::new("AWAY", self.clients[&id].away.iter().cloned());
         message.prefix = Some(self.prefix(id));
+        if changed {
+            message.tags.insert(STATE_CHANGE_TAG.into(), String::new());
+        }
         let recipients = peers
             .into_iter()
             .filter(|peer| *peer != id && self.clients[peer].caps.contains("away-notify"))

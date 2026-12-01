@@ -226,6 +226,8 @@ responses, proxied SASL and artifact round trips, and process shutdown with stdi
 still open. Named-client tests additionally cover persistent process lifetime,
 private state, stale sockets, read replay/serialization, typing waits, echo
 correlation, history recovery and faults before send/after commit/on timeout.
+Presence wake checks cover a live AWAY during reconnect history recovery
+beside an already-away JOIN snapshot, with messages and mentions subscribers.
 Channel tests cover idempotent join/part, refused and all-refused startup, KICK
 quarantine, a lost control reply followed by an identical invocation, an
 unconfirmed PART, delayed JOIN setup with a newer topic, sequential reload

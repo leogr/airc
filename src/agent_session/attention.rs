@@ -18,7 +18,7 @@
 //! connection error. A snapshot
 //! error must likewise become a visible error, never an idle/timeout response.
 
-use crate::protocol::{Message, valid_channel};
+use crate::protocol::{Message, STATE_CHANGE_TAG, valid_channel, valid_nick};
 use serde::{Deserialize, Serialize};
 use std::{fmt, time::Duration};
 
@@ -40,6 +40,12 @@ pub(super) enum Classification {
     Message { channel: bool, addressed: bool },
     Critical,
 }
+
+/// Reuse the existing saved class for non-addressed, non-channel-text records.
+pub(super) const PEER_STATE_CHANGE: Classification = Classification::Message {
+    channel: false,
+    addressed: false,
+};
 
 impl WakeMode {
     pub(super) fn name(self) -> &'static str {
@@ -89,6 +95,9 @@ pub(super) fn classify(
     {
         return Classification::Critical;
     }
+    if peer_state_change(message, identity) {
+        return PEER_STATE_CHANGE;
+    }
     if !matches!(message.command.as_str(), "PRIVMSG" | "NOTICE") || message.params.len() < 2 {
         return Classification::Context;
     }
@@ -107,6 +116,36 @@ pub(super) fn classify(
         channel: valid_channel(target),
         addressed,
     }
+}
+
+/// The server creates this tag on committed topic changes or actual AWAY
+/// transitions. JOIN snapshots and own acknowledgements are context.
+fn peer_state_change(message: &Message, identity: Identity<'_>) -> bool {
+    if !message
+        .tags
+        .get(STATE_CHANGE_TAG)
+        .is_some_and(String::is_empty)
+    {
+        return false;
+    }
+    let valid_shape = match (message.command.as_str(), message.params.as_slice()) {
+        ("AWAY", []) => true,
+        ("AWAY", [reason]) => !reason.is_empty() && reason.len() <= 200,
+        ("TOPIC", [channel, topic]) => valid_channel(channel) && topic.len() <= 200,
+        _ => false,
+    };
+    let Some((nick, account)) = message
+        .prefix
+        .as_deref()
+        .and_then(|prefix| prefix.split_once('!'))
+        .and_then(|(nick, host)| Some((nick, host.strip_suffix("@airc")?)))
+    else {
+        return false;
+    };
+    valid_shape
+        && valid_nick(nick)
+        && valid_nick(account)
+        && !(same_name(nick, identity.nick) && account == identity.account)
 }
 
 fn folded(c: char) -> char {
@@ -411,6 +450,45 @@ mod tests {
 
     fn message(command: &str, target: &str, body: &str) -> Message {
         Message::new(command, [target, body])
+    }
+
+    #[test]
+    fn presence_wake_classifies_only_marked_peer_changes() {
+        for line in [
+            "@airc.dev/state-change :Human!human@airc AWAY :@worker somebody is away",
+            "@airc.dev/state-change :Human!human@airc AWAY",
+            "@airc.dev/state-change :Human!human@airc TOPIC #work :",
+            "@airc.dev/state-change :Second!worker@airc TOPIC #work :second session",
+        ] {
+            let frame = Message::parse(line).unwrap();
+            let class = classify(&frame, IDENTITY, false);
+            assert!(
+                class.relevant(WakeMode::Messages) && class.relevant(WakeMode::All),
+                "{line}"
+            );
+            assert!(
+                !class.relevant(WakeMode::Mentions) && !class.channel_text(),
+                "{line}"
+            );
+        }
+        for line in [
+            ":Human!human@airc AWAY :JOIN snapshot",
+            ":Human!human@airc TOPIC #work :same value",
+            "@+airc.dev/state-change :Human!human@airc AWAY :lookalike",
+            "@airc.dev/state-change :test.airc AWAY :not a member prefix",
+            "@airc.dev/state-change :Human!human@elsewhere AWAY :wrong origin",
+            "@airc.dev/state-change :W1!worker@airc TOPIC #work :own echo",
+            "@airc.dev/state-change :test.airc 332 w1 #work :initial topic",
+            "@airc.dev/state-change :Human!human@airc AWAY :",
+            "@airc.dev/state-change :Human!human@airc TOPIC not-a-channel :topic",
+        ] {
+            let frame = Message::parse(line).unwrap();
+            assert_eq!(
+                classify(&frame, IDENTITY, false),
+                Classification::Context,
+                "{line}"
+            );
+        }
     }
 
     fn addressed(body: &str, identity: Identity<'_>) -> bool {

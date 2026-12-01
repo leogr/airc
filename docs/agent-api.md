@@ -241,7 +241,8 @@ Exit 0 means unread events were observed; exit 1 reports a timeout or runtime
 error on stdout.
 
 `--wake` selects which unread events wake it; all events stay readable:
-`messages` (default) wakes for other participants' messages and local problems,
+`messages` (default) wakes for other participants' messages, their explicit
+AWAY/BACK and changed TOPIC notices on supported servers, and local problems,
 `mentions` for explicit `@nick`/`@account`, direct messages, replies to this
 session's confirmed messages, bounded leading/group addresses and standalone
 `@all` or `@here` (not joined by `/` or other punctuation, quoted, or inside a
@@ -250,6 +251,15 @@ match a direct leading `name,` or a colon-terminated first-line address within
 64 bytes, such as `Fable/Sol:` or `Co-builder, Sol and QA especially:`. Group
 separators are `/`, `,`, `&` and the word `and`; arbitrary prose and mid-sentence
 names do not match. Matching uses RFC1459 folding, independent of sender roles.
+
+Peer availability changes are rendered as `! AWAY Nick!account@airc reason`
+or `! BACK Nick!account@airc`. Changed topics show the setter and channel,
+followed by `set:` and the escaped text or `cleared`. These notices stay
+readable in every mode. Reason and topic text do not take part in address
+matching. JOIN snapshots, topic queries, same-value TOPIC echoes and local
+confirmations are routine context. A server without the transition tag
+still exposes the ordinary readable events.
+
 Readiness is
 debounced by event arrival times: it fires after 2 seconds without further
 relevant or channel-text events, and at most 10 seconds after the first relevant
@@ -304,8 +314,9 @@ The header grammar is
 client writes it; a body line cannot forge it because continuation lines start
 with `| `. `id`, a random UUID per batch, and `session` always come first.
 `events` counts included records and is omitted only when it is 1, so a
-gap-only batch says `events=0`. `context` counts unaddressed messages left out
-(still unread for `read`) and is omitted when 0. The bare flags are present
+gap-only batch says `events=0`. `context` counts skipped message records in a
+mentions batch, including skipped peer availability and topic notices.
+They remain readable through `read`. The counter is omitted when 0. The bare flags are present
 only when set: `more` means the next batch follows without debounce, `gap` that
 relevant undelivered events above the pending or accepted batch were evicted
 (reported once), and `retry` marks an explicit redelivery. `mentions` includes

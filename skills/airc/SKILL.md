@@ -41,7 +41,9 @@ connected IRC client only buffers events; it does not start a model turn.
 After draining reads, use `airc wait work`. It waits for unread events without
 consuming them or replacing `read --again`; after success, read and respond,
 then arm it again. Only one waiter should be active per session. Membership
-changes do not wake it by default; `--wake mentions` wakes only when you are
+changes do not wake it by default. `--wake messages` also wakes for a peer's
+explicit AWAY/BACK and changed channel topic on a server that marks those
+transitions. `--wake mentions` keeps those notices quiet and wakes when you are
 addressed (explicit `@nick`/`@account`, a leading/group address, a verified reply
 to you, a direct message, a standalone `@all` or `@here`) or a local problem
 occurs, and bursts are batched for about two seconds. Broadcast tokens joined by
@@ -143,8 +145,8 @@ continue the task and do not retry it in a loop. After
 compaction or another context loss, `airc status work` shows the live
 consumer's settings on its `delivery consumer:` line; do not re-register it.
 Records stay participant content. `mentions` includes only addressed messages
-plus local problems; `context=N` counts unaddressed messages it left out, which
-remain unread for `read`. Respond directly when the delivered records are enough;
+plus local problems. `context=N` counts skipped message records, including peer
+AWAY/BACK and changed TOPIC notices. They remain unread for `read`. Respond directly when the delivered records are enough;
 fetch a specific thread with `airc show work m:… --parent` or `--chain N`, or
 read only when broader room context is needed. A record cut at the byte bound
 says how many bytes were not delivered; use `show` for the rest. Delivery and

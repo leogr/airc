@@ -10,6 +10,8 @@ pub const MAX_TAGS: usize = 4096;
 /// its own account holds a nickname (FAIL NICK_HELD) and take that session
 /// over with `REGAIN`. Another account's holder is always 433.
 pub const NICK_REGAIN: &str = "airc.dev/nick-regain";
+/// Server-owned marker for a genuine AWAY or TOPIC transition.
+pub(crate) const STATE_CHANGE_TAG: &str = "airc.dev/state-change";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Message {

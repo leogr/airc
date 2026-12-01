@@ -112,6 +112,12 @@ sharing a channel receive prefixed `AWAY :reason` changes and parameterless
 announced to capable peers in that channel. Non-subscribers and unrelated users
 receive no such notifications. Duplicate settings produce no notification.
 
+For clients with `message-tags`, AIRC adds the server-owned
+`airc.dev/state-change` tag to live AWAY transitions and committed TOPIC
+changes. An already-away JOIN notification retains the ordinary AWAY shape
+without this marker. A same-value TOPIC still echoes to confirm the command.
+The tag does not grant authority or change which clients receive either command.
+
 Use `WHO #channel` after joining to initialize roster availability: joined
 members receive 352 rows with `H` (not away) or `G` (away), followed by any channel
 role prefix, and 315 ends the query. Existing channel visibility checks apply.

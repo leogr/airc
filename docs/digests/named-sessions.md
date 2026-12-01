@@ -1,6 +1,6 @@
 # Named agent sessions
 
-Verification: `a9d1d9bbf24858c64e1ce2c398ee7a2ec1e0c5a9` and accompanying changes; `src/agent_session/mod.rs` and `tests/named_sessions.rs` anchors re-located by symbol at `f5b539c057a9ab62763dbef4166f0a4a41218a3e` and accompanying changes; re-read cited symbols when behavior changes.
+Verification: `a9d1d9bbf24858c64e1ce2c398ee7a2ec1e0c5a9` and accompanying changes; `src/agent_session/mod.rs` and `tests/named_sessions.rs` anchors re-located by symbol at `f5b539c057a9ab62763dbef4166f0a4a41218a3e` and accompanying changes; presence wake checked at `7554c061154ae475d7847feb813bd9add1b6a2a8` and accompanying changes.
 
 [FACT] The existing Rust binary supports explicit connect/read/wait/send/status/
 disconnect commands alongside unchanged JSONL version 1. A spawned local Unix
@@ -22,9 +22,13 @@ changing the cursor or last-read cache. Each event carries a persisted class
 observation time; restored events have no time and an absent class counts as
 critical. Membership notices and routine connection/history labels are context,
 local problems critical, chat classified against the session's nick and account
-plus a bounded set of its confirmed msgids. A pending reader is served before
+plus a bounded set of its confirmed msgids. Server-marked peer AWAY/BACK and
+changed TOPIC events reuse the unaddressed, non-channel-text class. The same
+connection's confirmation, JOIN snapshots and unmarked notices stay context.
+Replayed history cannot create a presence wake, and buffered live transitions
+keep their classification after recovery. A pending reader is served before
 the waiter in each loop pass.
-[11](#source-11) [12](#source-12) [4](#source-4) [2](#source-2)
+[11](#source-11) [12](#source-12) [4](#source-4) [2](#source-2) [15](#source-15)
 The waiter keeps the IPC contract below: One readiness waiter can coexist with a reader; readiness is
 not a reservation. No timeout means renewing successful idle IPC waits of at
 most sixty seconds; errors/disconnects end the command. Optional timeout zero
@@ -98,15 +102,16 @@ read cursors. [11](#source-11) [13](#source-13) [14](#source-14)
 1. <a id="source-1"></a> [src/bin/airc.rs](../../src/bin/airc.rs#L1-L488) — CLI dispatch, JSONL preservation and shutdown.
 2. <a id="source-2"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L519-L1904) — process lifecycle, bounded IPC, readiness/reads/sends and failure reporting.
 3. <a id="source-3"></a> [src/agent_session/storage.rs](../../src/agent_session/storage.rs#L18-L136) — ownership, native lock, bounded decode and durable publication.
-4. <a id="source-4"></a> [src/agent_session/state.rs](../../src/agent_session/state.rs#L30-L1142) — events with attention stamps, framing, confirmation matching, references, cursor, receipts and `readiness`.
+4. <a id="source-4"></a> [src/agent_session/state.rs](../../src/agent_session/state.rs#L30-L1149) — events with attention stamps, framing, confirmation matching, references, cursor, receipts and `readiness`.
 5. <a id="source-5"></a> [src/agent_session/history.rs](../../src/agent_session/history.rs#L465-L694) — `recover`, bounded paging, live staging and overlap regression.
-6. <a id="source-6"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L188-L802) — named CLI, non-consuming wait/cancellation and network-fault scenarios.
-7. <a id="source-7"></a> [src/agent_session/state.rs](../../src/agent_session/state.rs#L1143-L1704) — state, identity, control escaping, framing, version and fixed-transcript tests.
+6. <a id="source-6"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L188-L843) — named CLI, non-consuming wait/cancellation and network-fault scenarios.
+7. <a id="source-7"></a> [src/agent_session/state.rs](../../src/agent_session/state.rs#L1150-L1711) — state, identity, control escaping, framing, version and fixed-transcript tests.
 8. <a id="source-8"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L1906-L2003) — idle renewal, error termination, malformed readiness and request strictness tests.
 9. <a id="source-9"></a> [src/multiline.rs](../../src/multiline.rs#L147-L179) — `outbound` single-line versus batch preparation; `src/bin/airc.rs` `read_stdin_text` at L473–488.
-10. <a id="source-10"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L805-L1035) — multiline fallback recovery, multiline send/read/recovery and wake-class regressions.
-11. <a id="source-11"></a> [src/agent_session/attention.rs](../../src/agent_session/attention.rs#L1-L1129) — `classify`, `readiness`, debounce/high-water/gap rules and unit tests.
+10. <a id="source-10"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L846-L1076) — multiline fallback recovery, multiline send/read/recovery and wake-class regressions.
+11. <a id="source-11"></a> [src/agent_session/attention.rs](../../src/agent_session/attention.rs#L1-L1221) — `classify`, `readiness`, debounce/high-water/gap rules and unit tests.
 12. <a id="source-12"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L45-L54) — `Wake` modes; reader-before-waiter evaluation in `serve` at L1606–1635.
 
-13. <a id="source-13"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L496) — `WaitingAvailability`, `validate`, `call`, confirmed availability and timeout; `state.rs` `ingest` records peer AWAY as context.
-14. <a id="source-14"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L1038-L1149) — explicit claims, unchanged waits, rejected input, dropped/timed-out acknowledgment and reconnect without replay.
+13. <a id="source-13"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L496) — `WaitingAvailability`, `validate`, `call`, confirmed availability and timeout; `state.rs` `ingest` distinguishes marked peer state changes from ordinary context.
+14. <a id="source-14"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L1082-L1162) — explicit claims, self-confirmation and peer wakes; lost or timed-out acknowledgment at L1373–1420.
+15. <a id="source-15"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L1165-L1370) — topic wake and a buffered live transition during reconnect; server marker in `src/server/core.rs:1975–2089`.
