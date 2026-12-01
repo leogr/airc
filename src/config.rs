@@ -105,6 +105,8 @@ impl Default for Limits {
 pub struct Account {
     pub name: String,
     pub token_sha256: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub system_publish: Vec<String>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -307,6 +309,19 @@ impl Config {
             !channels.is_empty() && channels.len() <= 128,
             "configure 1 to 128 channels"
         );
+        for account in &self.accounts {
+            if account.system_publish.as_slice() == ["*"] {
+                continue;
+            }
+            let mut granted = BTreeSet::new();
+            for name in &account.system_publish {
+                ensure!(
+                    channels.contains(name) && granted.insert(name),
+                    "system_publish for {} must list distinct canonical active channels or only '*'",
+                    account.name
+                );
+            }
+        }
         ensure!(
             self.removed_channels.len() <= MAX_REMOVED_CHANNELS,
             "removed_channels lists at most {MAX_REMOVED_CHANNELS} channels"
@@ -411,6 +426,13 @@ impl Config {
         self.channels
             .iter()
             .any(|c| fold(&c.name) == fold(channel) && c.members.iter().any(|a| a == account))
+    }
+
+    pub(crate) fn system_publish_grant(&self, account: &str) -> &[String] {
+        self.accounts
+            .iter()
+            .find(|entry| entry.name == account)
+            .map_or(&[], |entry| entry.system_publish.as_slice())
     }
 }
 

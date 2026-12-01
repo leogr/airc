@@ -22,11 +22,13 @@ page. [2](#source-2) [3](#source-3) [1](#source-1)
 FULL synchronization. The schema-2 migration adds bans; schema 3 marks multiline
 storage. Schema 5 adds pins with cascading foreign keys to original messages
 and channels. Schema 6 adds persisted channel incarnations and protection of
-messages and published artifacts. An append sets the UUID and timestamp, applies
+messages and published artifacts. Schema 7 distinguishes member and SYSTEM
+records, with separate count limits and member-only history indexes.
+An append sets the UUID and timestamp, applies
 count and age pruning to unprotected rows and commits before broadcast. Expired
 unprotected rows count toward the count limit until pruning. Artifact bytes
 commit with their announcement. Freed pages remain available to SQLite.
-[4](#source-4) [21](#source-21) [24](#source-24) [25](#source-25)
+[4](#source-4) [21](#source-21) [24](#source-24) [25](#source-25) [27](#source-27)
 
 [FACT] CHATHISTORY filters expired unprotected rows and decodes only the selected page.
 LATEST with `*` walks the sequence index backwards, selects up to its row
@@ -108,9 +110,10 @@ continues receiving. [8](#source-8) [9](#source-9) [10](#source-10)
 18. <a id="source-18"></a> [src/attachments.rs](../../src/attachments.rs#L1-L210) — tag grammar, bounded offsets, marker positions, reserved encoding, record summary and detail.
 19. <a id="source-19"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L1944-L2370) — publication, refusals, multiline offsets, worst-case tag size, CLI staging, typed-refusal and old-server staging.
 20. <a id="source-20"></a> [src/store.rs](../../src/store.rs#L489-L498) — `purge`, called by `open` and `change_channels`.
-21. <a id="source-21"></a> [src/store.rs](../../src/store.rs#L784-L851) — reopening schema 5 and count-before-age retention regression.
-22. <a id="source-22"></a> [src/store/history.rs](../../src/store/history.rs#L6-L319) — ordinal backfill, insert trigger, `history_page`, reference resolution and indexed selection.
+21. <a id="source-21"></a> [src/store.rs](../../src/store.rs#L996-L1064) — reopening schema 5 and count-before-age retention regression.
+22. <a id="source-22"></a> [src/store/history.rs](../../src/store/history.rs#L6-L353) — ordinal backfill, insert trigger, `history_page`, reference resolution and indexed selection.
 23. <a id="source-23"></a> [src/server/core.rs](../../src/server/core.rs#L2182-L2368) — `history` and `history_targets` dispatch.
 24. <a id="source-24"></a> [src/store/pins.rs](../../src/store/pins.rs#L6-L27) — `install` and pin foreign keys.
 25. <a id="source-25"></a> [src/store/channel_lifecycle.rs](../../src/store/channel_lifecycle.rs#L9-L152) — `migrate`, `archive` and `apply` implement lifecycle and protected row retention.
-26. <a id="source-26"></a> [src/store.rs](../../src/store.rs#L668-L741) — schema-6 reopen and interleaved ordinals regression.
+26. <a id="source-26"></a> [src/store.rs](../../src/store.rs#L686-L772) — schema-6 reopen and interleaved ordinals regression.
+27. <a id="source-27"></a> [src/store/system.rs](../../src/store/system.rs#L11-L74) — schema-7 migration and independent retained kinds.

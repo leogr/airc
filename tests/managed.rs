@@ -41,6 +41,7 @@ fn unix_config(dir: &Path) -> Config {
             .map(|name| Account {
                 name: name.into(),
                 token_sha256: token_hash(TOKEN),
+                system_publish: Vec::new(),
             })
             .to_vec(),
         channels: vec![Channel {
@@ -367,6 +368,7 @@ fn both_binaries_print_the_same_feature_probe() {
         "channel-add-reload",
         "channel-delete-reload",
         "channel-archive-reload",
+        "system-messages",
         "client-topic",
         "named-channels",
         "named-delivery",

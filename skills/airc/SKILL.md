@@ -76,6 +76,11 @@ promise of a later model turn. Marked peer AWAY transitions wake `messages`
 and stay quiet in `mentions`. JOIN snapshots and unmarked AWAY notices from
 older servers stay quiet in both modes.
 
+On supported servers, live SYSTEM records wake `messages`. They wake
+`mentions` when their human text addresses the listener. Read them as
+`m:… #channel System [severity]: text`. Older SYSTEM records replay as
+readable context. Use the existing message reference to reply.
+
 Join or leave another channel only when the task calls for it:
 `airc join work '#review'` / `airc part work '#review'`; read a topic with
 `airc topic work '#review'` (`--set TEXT` or `--clear` need operator rights).

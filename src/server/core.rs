@@ -4,7 +4,8 @@ use crate::{
     config::Config,
     pins as pin_protocol,
     protocol::{MAX_TAGS, Message, NICK_REGAIN, STATE_CHANGE_TAG, fold, valid_channel, valid_nick},
-    store::{Ban, StageRefusal, Store, Trim, timestamp},
+    store::{Ban, HistoryVisibility, StageRefusal, Store, Trim, timestamp},
+    system as system_protocol,
 };
 use anyhow::{Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -19,6 +20,7 @@ use std::{
 use tokio::sync::{mpsc, watch};
 
 mod pins;
+mod system;
 
 const CAPS: &[&str] = &[
     "sasl",
@@ -33,6 +35,7 @@ const CAPS: &[&str] = &[
     MULTILINE,
     NICK_REGAIN,
     pin_protocol::CAP,
+    system_protocol::CAP,
 ];
 const AWAY_LEN: usize = 200;
 const MULTILINE: &str = "draft/multiline";
@@ -162,6 +165,7 @@ pub(super) struct State {
     store: Store,
     clients: BTreeMap<u64, Client>,
     channels: BTreeMap<String, Channel>,
+    system_rates: system::Rates,
     batch: u64,
     /// Random per process, so a status from a replaced server never matches.
     incarnation: String,
@@ -203,6 +207,7 @@ impl State {
             store,
             clients: BTreeMap::new(),
             channels,
+            system_rates: system::Rates::new(),
             batch: 0,
             incarnation: uuid::Uuid::new_v4().to_string(),
             digest: None,
@@ -386,6 +391,7 @@ impl State {
             .collect::<Vec<_>>();
         self.channels.extend(prepared);
         self.config = next.clone();
+        self.system_rates.retain_accounts(&next);
         *self
             .shared
             .write()
@@ -772,7 +778,7 @@ impl State {
     }
 
     fn command(&mut self, id: u64, m: Message) -> Result<()> {
-        if m.command == "BATCH" || m.tags.contains_key("batch") {
+        if m.command == "BATCH" || (m.command != "SYSTEM" && m.tags.contains_key("batch")) {
             if !self.clients[&id].registered {
                 self.numeric(id, "451", &["Register first"]);
                 return Ok(());
@@ -858,6 +864,7 @@ impl State {
             "KICK" => self.kick(id, p),
             "CHATHISTORY" => self.history(id, p)?,
             "PINS" => self.pins(id, &m),
+            "SYSTEM" => self.system_publish(id, &m),
             "WHO" => self.who(id, &p[0]),
             "WHOIS" => self.whois(id, &p[0]),
             "USERHOST" => self.userhost(id, p),
@@ -1053,7 +1060,9 @@ impl State {
                             caps.insert(cap.into());
                         }
                     }
-                    if caps.contains(pin_protocol::CAP) && !pin_protocol::enabled(&caps) {
+                    if (caps.contains(pin_protocol::CAP) && !pin_protocol::enabled(&caps))
+                        || (caps.contains(system_protocol::CAP) && !system_protocol::enabled(&caps))
+                    {
                         self.reply(id, "CAP", &[&nick, "NAK", &p[1]]);
                     } else {
                         c.caps = caps;
@@ -2271,9 +2280,14 @@ impl State {
             self.fail(id, "CHATHISTORY", "INVALID_PARAMS", &p[1], "Invalid limit");
             return Ok(());
         };
-        let selected =
-            self.store
-                .history_page(&channel, sub, &p[2], p.get(3).map(String::as_str), limit);
+        let selected = self.store.history_page(
+            &channel,
+            sub,
+            &p[2],
+            p.get(3).map(String::as_str),
+            limit,
+            self.history_visibility(id),
+        );
         let (selected, trim) = match selected {
             Ok(rows) => rows,
             Err(e) if e.is::<rusqlite::Error>() => return Err(e),
@@ -2303,6 +2317,9 @@ impl State {
         // Selection uses the index; only the bounded page is decoded.
         let mut selected = self.store.messages(&selected)?;
         for (message, state) in selected.iter_mut().zip(states) {
+            if message.command == "SYSTEM" {
+                continue;
+            }
             let pinned = u8::from(state == "pinned");
             message.tags.insert(
                 pin_protocol::HISTORY_TAG.into(),
@@ -2313,10 +2330,15 @@ impl State {
         let batch = self.begin_batch(id, "chathistory", &name);
         let multiline = self.multiline(id);
         let mut pages = Vec::new();
-        for message in &selected {
+        for mut message in selected {
+            if message.command == "SYSTEM" {
+                // A restored database may be served under a new server name.
+                // The authenticated publisher, msgid and time stay as stored.
+                message.prefix = Some(self.config.server_name.clone());
+            }
             // Stored multiline messages are re-split into relay-sized lines.
-            let lines = message.encode().is_err().then(|| split_lines(message));
-            let frames = self.chat_frames(message, lines.as_deref(), multiline, batch.as_deref());
+            let lines = message.encode().is_err().then(|| split_lines(&message));
+            let frames = self.chat_frames(&message, lines.as_deref(), multiline, batch.as_deref());
             let size: usize = frames
                 .iter()
                 .map(|m| m.encode().map_or(0, |line| line.len()))
@@ -2379,7 +2401,10 @@ impl State {
             self.config
                 .may_read(self.clients[&id].account.as_deref().unwrap(), &c.name)
         }) {
-            if let Some(row) = self.store.latest_history(&fold(&c.name), 1)?.pop()
+            if let Some(row) = self
+                .store
+                .latest_history(&fold(&c.name), 1, self.history_visibility(id))?
+                .pop()
                 && row.time > std::cmp::min(from.clone(), to.clone())
                 && row.time < std::cmp::max(from.clone(), to.clone())
             {
@@ -2404,6 +2429,14 @@ impl State {
             self.reply(id, "BATCH", &[&format!("-{batch}")]);
         }
         Ok(())
+    }
+
+    fn history_visibility(&self, id: u64) -> HistoryVisibility {
+        if system_protocol::enabled(&self.clients[&id].caps) {
+            HistoryVisibility::All
+        } else {
+            HistoryVisibility::Members
+        }
     }
 
     fn artifact(
@@ -2679,6 +2712,7 @@ mod tests {
             accounts: vec![Account {
                 name: "alice".into(),
                 token_sha256: token_hash("test"),
+                system_publish: Vec::new(),
             }],
             channels: vec![ChannelConfig {
                 name: "#work".into(),
@@ -2742,6 +2776,7 @@ mod tests {
             accounts: vec![Account {
                 name: "alice".into(),
                 token_sha256: token_hash("test"),
+                system_publish: Vec::new(),
             }],
             channels: vec![ChannelConfig {
                 name: "#work".into(),
@@ -2838,6 +2873,7 @@ mod tests {
         let account = |name: &str| Account {
             name: name.into(),
             token_sha256: token_hash("test"),
+            system_publish: Vec::new(),
         };
         let mut config = Config {
             server_name: "test.airc".into(),
@@ -2927,6 +2963,7 @@ mod tests {
             accounts: vec![Account {
                 name: "alice".into(),
                 token_sha256: token_hash("test"),
+                system_publish: Vec::new(),
             }],
             channels: vec![channel("#Mixed")],
             artifacts: None,
@@ -3009,6 +3046,7 @@ mod tests {
         let account = |name: &str| Account {
             name: name.into(),
             token_sha256: token_hash("test"),
+            system_publish: Vec::new(),
         };
         let channel = |name: &str| ChannelConfig {
             name: name.into(),

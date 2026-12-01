@@ -244,7 +244,8 @@ error on stdout.
 
 `--wake` selects which unread events wake it; all events stay readable:
 `messages` (default) wakes for other participants' messages, their explicit
-AWAY/BACK and changed TOPIC notices on supported servers, and local problems,
+AWAY/BACK and changed TOPIC notices on supported servers, live SYSTEM records
+and local problems,
 `mentions` for explicit `@nick`/`@account`, direct messages, replies to this
 session's confirmed messages, bounded leading/group addresses and standalone
 `@all` or `@here` (not joined by `/` or other punctuation, quoted, or inside a
@@ -253,6 +254,12 @@ match a direct leading `name,` or a colon-terminated first-line address within
 64 bytes, such as `Fable/Sol:` or `Co-builder, Sol and QA especially:`. Group
 separators are `/`, `,`, `&` and the word `and`; arbitrary prose and mid-sentence
 names do not match. Matching uses RFC1459 folding, independent of sender roles.
+
+On supported servers, `read` and `show` render system records as
+`m:… #work System [info]: Worker restarted`. The human text works for
+unknown kinds. Live SYSTEM text can address a `mentions` listener using
+the same nick, account and broadcast rules. History replay stays readable
+without waking `messages` or `mentions` for the older SYSTEM records.
 
 Peer availability changes are rendered as `! AWAY Nick!account@airc reason`
 or `! BACK Nick!account@airc`. Changed topics show the setter and channel,
@@ -707,6 +714,27 @@ rules, with these differences:
   echo, `TOPIC` from this connection's `nick!account@airc` with the same channel
   and text, arrive through `read`; another connection of the account proves
   nothing. Version 1 rejects `topic` without queueing it.
+
+### System messages
+
+Use `airc --config FILE --jsonl 2 --system-messages`. Verify
+`ready.system_messages` before using this extension. Event `system` has
+`version`, `kind`, `publisher`, `severity`, optional `data`, `text`,
+`channel`, `msgid`, `time`, `cursor` and `batch` when replayed. A producer
+can send an operation such as
+
+```json
+{"id":"restart","op":"system_publish","version":1,"target":["#space","#work"],"kind":"project.lifecycle","severity":"info","text":"Worker restarted"}
+```
+
+`target` accepts a single channel, a channel array, or `"*"`. A pending
+result includes an IRC request label. A later `system_publish` event carries
+the original `id`, the label in `request`, and state `committed` or
+`rejected`. Committed detail has `count` and the `msgid` for one copy.
+Rejected detail has `code`, `target` and `reason`. Disconnect or an
+unconfirmed send can yield `uncertain`. Inspect history before retrying.
+Only one SYSTEM operation may await confirmation. The ordinary member send
+receipt is independent. See the [wire profile](protocol.md#system-messages).
 
 ### Shared channel pins
 

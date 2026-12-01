@@ -68,6 +68,7 @@ impl Fixture {
                 .map(|name| Account {
                     name: name.into(),
                     token_sha256: token_hash(TOKEN),
+                    system_publish: Vec::new(),
                 })
                 .to_vec(),
             channels: vec![Channel {
@@ -1077,6 +1078,81 @@ async fn wake_classes_keep_routine_events_quiet_and_reads_win_over_waiters() {
         "stale wake: {}",
         String::from_utf8_lossy(&wait.stdout)
     );
+    f.ok(&["disconnect", "trial"]).await;
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn system_named_wakes_messages_and_explicit_mentions() {
+    use tokio::io::DuplexStream;
+
+    async fn publish(input: &mut DuplexStream, output: &mut BufReader<DuplexStream>, text: &str) {
+        let request = json!({
+            "id": 1, "op": "system_publish", "version": 1, "target":"#work",
+            "kind": "test.lifecycle", "severity": "info", "text": text,
+        });
+        input
+            .write_all(format!("{request}\n").as_bytes())
+            .await
+            .unwrap();
+        let line = timeout(Duration::from_secs(5), read_line(output, 65_536))
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let reply: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(reply["result"]["state"], "pending", "{reply}");
+    }
+
+    let mut f = Fixture::new();
+    f.config.accounts[1].system_publish = vec!["#work".into()];
+    let server = f.start().await;
+    f.connect(&server).await;
+    f.ok(&["read", "trial"]).await;
+    let (mut input, requests) = tokio::io::duplex(65_536);
+    let (responses, output) = tokio::io::duplex(65_536);
+    let mut output = BufReader::new(output);
+    let publisher = tokio::spawn(client::frontend_with_system(
+        f.client(&server, "human"),
+        2,
+        true,
+        BufReader::new(requests),
+        responses,
+    ));
+    let ready = timeout(Duration::from_secs(5), read_line(&mut output, 65_536))
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(ready.contains("\"system_messages\":true"), "{ready}");
+    publish(&mut input, &mut output, "Worker restarted").await;
+    let wake = f.ok(&["wait", "trial", "--timeout", "8"]).await;
+    assert!(wake.contains("Unread events"), "{wake}");
+    let quiet = f
+        .cli(&["wait", "trial", "--wake", "mentions", "--timeout", "0"])
+        .await;
+    assert!(
+        stdout(&quiet).contains("wait timed out"),
+        "{}",
+        stdout(&quiet)
+    );
+    let read = f.ok(&["read", "trial"]).await;
+    assert!(
+        read.contains("#work System [info]: Worker restarted"),
+        "{read}"
+    );
+
+    publish(&mut input, &mut output, "@alice Please inspect").await;
+    let wake = f
+        .ok(&["wait", "trial", "--wake", "mentions", "--timeout", "8"])
+        .await;
+    assert!(wake.contains("Unread events"), "{wake}");
+    let read = f.ok(&["read", "trial"]).await;
+    assert!(
+        read.contains("#work System [info]: @alice Please inspect"),
+        "{read}"
+    );
+    publisher.abort();
     f.ok(&["disconnect", "trial"]).await;
     server.shutdown().await.unwrap();
 }
@@ -2184,6 +2260,7 @@ async fn two_clients_name_the_same_messages_with_the_same_shared_references() {
     f.config.accounts.push(Account {
         name: "bob".into(),
         token_sha256: token_hash(TOKEN),
+        system_publish: Vec::new(),
     });
     f.config.channels[0].members.push("bob".into());
     let server = f.start().await;

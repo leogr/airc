@@ -98,6 +98,9 @@ pub(super) fn classify(
     if peer_state_change(message, identity) {
         return PEER_STATE_CHANGE;
     }
+    if let Some(record) = crate::system::record(message) {
+        return system_class(&record.envelope.text, identity);
+    }
     if !matches!(message.command.as_str(), "PRIVMSG" | "NOTICE") || message.params.len() < 2 {
         return Classification::Context;
     }
@@ -106,16 +109,26 @@ pub(super) fn classify(
     let body = &message.params[1];
     let addressed = same_name(target, identity.nick)
         || (reply_to_own && message.tags.get("+reply").is_some_and(|id| !id.is_empty()))
-        || [identity.nick, identity.account].into_iter().any(|name| {
-            !name.is_empty() && (explicit_mention(body, name) || leading_address(body, name))
-        })
-        || ["all", "here"]
-            .into_iter()
-            .any(|token| broadcast(body, token));
+        || body_addressed(body, identity);
     Classification::Message {
         channel: valid_channel(target),
         addressed,
     }
+}
+
+pub(super) fn system_class(text: &str, identity: Identity<'_>) -> Classification {
+    Classification::Message {
+        channel: false,
+        addressed: body_addressed(text, identity),
+    }
+}
+
+fn body_addressed(body: &str, identity: Identity<'_>) -> bool {
+    [identity.nick, identity.account].into_iter().any(|name| {
+        !name.is_empty() && (explicit_mention(body, name) || leading_address(body, name))
+    }) || ["all", "here"]
+        .into_iter()
+        .any(|token| broadcast(body, token))
 }
 
 /// The server creates this tag on committed topic changes or actual AWAY
@@ -489,6 +502,24 @@ mod tests {
                 "{line}"
             );
         }
+    }
+
+    #[test]
+    fn live_system_wakes_messages_and_wakes_mentions_when_addressed() {
+        let frame = |text| {
+            Message::parse(&format!(
+                "@airc.dev/system-publisher=controller;msgid=bc5da8e2-e3dd-4126-b325-57305cc9c0ba;time=2026-12-01T10:42:00.000Z :test.airc SYSTEM #work 1 yoloctl.lifecycle warning :{text}"
+            ))
+            .unwrap()
+        };
+        let class = classify(&frame("Box restarted"), IDENTITY, false);
+        assert!(class.relevant(WakeMode::Messages));
+        assert!(class.relevant(WakeMode::All));
+        assert!(!class.relevant(WakeMode::Mentions));
+        assert!(!class.channel_text());
+        assert!(
+            classify(&frame("@worker check the box"), IDENTITY, false).relevant(WakeMode::Mentions)
+        );
     }
 
     fn addressed(body: &str, identity: Identity<'_>) -> bool {

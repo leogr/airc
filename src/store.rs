@@ -5,8 +5,9 @@ use rusqlite::{Connection, params};
 mod channel_lifecycle;
 mod history;
 mod pins;
+mod system;
 
-pub(crate) use history::{Trim, timestamp};
+pub(crate) use history::{HistoryVisibility, Trim, timestamp};
 pub(crate) use pins::PinChange;
 
 pub struct Store {
@@ -93,7 +94,7 @@ impl Store {
         // Version 3 adds no columns: it marks rows that may hold multiline text,
         // which older binaries cannot replay, so they refuse the database.
         // Version 4 adds staged artifacts and artifact owner/message columns.
-        ensure!(version <= 6, "database schema is newer than this binary");
+        ensure!(version <= 7, "database schema is newer than this binary");
         db.execute_batch("PRAGMA locking_mode=EXCLUSIVE; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;")?;
         let tx = db.transaction()?;
         tx.execute_batch("CREATE TABLE IF NOT EXISTS messages (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, channel TEXT NOT NULL, time TEXT NOT NULL, message TEXT NOT NULL);
@@ -116,7 +117,10 @@ impl Store {
             channel_lifecycle::migrate(&tx)?;
         }
         history::install(&tx)?;
-        tx.execute_batch("PRAGMA user_version=6;")?;
+        if version < 7 {
+            system::migrate(&tx)?;
+        }
+        tx.execute_batch("PRAGMA user_version=7;")?;
         // Expired staged rows never become visible; drop them with their bytes.
         tx.execute("DELETE FROM staged WHERE expires < ?1", [now()])?;
         // Startup honors the same explicit deletion intent as reload, so a
@@ -263,19 +267,7 @@ impl Store {
             "INSERT INTO messages(id,channel,time,message) VALUES (?1,?2,?3,?4)",
             params![id, channel, time, serde_json::to_string(message)?],
         )?;
-        // The count limit applies to the pre-prune rows, including expired
-        // ones. A missing Nth row is NULL and deletes nothing by count.
-        tx.execute(
-            "DELETE FROM messages WHERE channel=?1 AND protected=0 AND seq < (
-                SELECT seq FROM messages WHERE channel=?1 AND protected=0 ORDER BY seq DESC LIMIT 1 OFFSET ?2
-            )",
-            params![channel, self.retention as i64 - 1],
-        )?;
-        tx.execute(
-            "DELETE FROM messages INDEXED BY messages_live_channel_time
-             WHERE channel=?1 AND protected=0 AND time < ?2",
-            params![channel, cutoff],
-        )?;
+        system::prune_kind(&tx, channel, false, self.retention, &cutoff)?;
         let mut keep = None;
         if let Some((artifact, filename, data, limit)) = artifact {
             tx.execute(
@@ -404,10 +396,19 @@ impl Store {
 
     /// The newest retained rows, in the same sequence order as `history`.
     /// The sequence index supplies the order so LIMIT can stop the scan early.
-    pub fn latest_history(&self, channel: &str, limit: usize) -> Result<Vec<Entry>> {
+    pub(crate) fn latest_history(
+        &self,
+        channel: &str,
+        limit: usize,
+        visibility: HistoryVisibility,
+    ) -> Result<Vec<Entry>> {
+        let index = visibility.sequence_index();
+        let filter = visibility.filter();
         let mut rows = self.history_rows(
-            "SELECT seq,id,time FROM messages INDEXED BY messages_channel
-             WHERE channel=?1 AND (protected=1 OR time>=?2) ORDER BY seq DESC LIMIT ?3",
+            &format!(
+                "SELECT seq,id,time FROM messages INDEXED BY {index}
+             WHERE channel=?1 AND (protected=1 OR time>=?2){filter} ORDER BY seq DESC LIMIT ?3"
+            ),
             params![channel, self.cutoff(), limit as i64],
         )?;
         rows.reverse();
@@ -633,7 +634,14 @@ mod tests {
             ),
         ] {
             let (rows, actual_trim) = store
-                .history_page("#work", sub, reference, second, limit)
+                .history_page(
+                    "#work",
+                    sub,
+                    reference,
+                    second,
+                    limit,
+                    HistoryVisibility::Members,
+                )
                 .unwrap();
             assert_eq!(
                 rows.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(),
@@ -643,7 +651,14 @@ mod tests {
         }
         assert!(
             store
-                .history_page("#work", "AFTER", "msgid=expired", None, 3)
+                .history_page(
+                    "#work",
+                    "AFTER",
+                    "msgid=expired",
+                    None,
+                    3,
+                    HistoryVisibility::Members
+                )
                 .is_err()
         );
         // A broad time range still returns d before the later-inserted bulk
@@ -657,7 +672,9 @@ mod tests {
                 [],
             )
             .unwrap();
-        let (rows, trim) = store.history_page("#work", "AFTER", time, None, 2).unwrap();
+        let (rows, trim) = store
+            .history_page("#work", "AFTER", time, None, 2, HistoryVisibility::Members)
+            .unwrap();
         assert_eq!(
             rows.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(),
             ["a", "d"]
@@ -669,6 +686,7 @@ mod tests {
     fn timestamp_catchup_backfills_channel_ordinals_and_keeps_sequence_order() {
         let directory = tempfile::tempdir().unwrap();
         let store = open(directory.path());
+        schema_six(&store);
         // Recreate the previous schema-6 query index before seeding history.
         store
             .db
@@ -736,6 +754,7 @@ mod tests {
                 "timestamp=2020-01-01T00:00:01.000Z",
                 None,
                 2,
+                HistoryVisibility::Members,
             )
             .unwrap();
         assert_eq!(
@@ -764,10 +783,203 @@ mod tests {
             accounts: vec![crate::config::Account {
                 name: "alice".into(),
                 token_sha256: token_hash("test"),
+                system_publish: Vec::new(),
             }],
             channels: vec![],
             artifacts: None,
         }
+    }
+
+    fn schema_six(store: &Store) {
+        store
+            .db
+            .execute_batch(
+                "DROP INDEX messages_member_channel;
+             DROP INDEX messages_member_time;
+             DROP INDEX messages_member_block_time;
+             DROP INDEX messages_live_channel;
+             DROP INDEX messages_live_kind_time;
+             ALTER TABLE messages DROP COLUMN is_system;
+             CREATE INDEX messages_live_channel ON messages(channel,seq) WHERE protected=0;
+             PRAGMA user_version=6;",
+            )
+            .unwrap();
+    }
+
+    fn system_frame(channel: &str, body: &str) -> Message {
+        let mut frame = Message::new("SYSTEM", [channel, "1", "test.lifecycle", "info", body]);
+        frame.prefix = Some("test.airc".into());
+        frame
+    }
+
+    #[test]
+    fn system_upgrade_leaves_schema_six_intact_if_the_migration_fails() {
+        let directory = tempfile::tempdir().unwrap();
+        let config = config(directory.path());
+        let mut store = Store::open(&config).unwrap();
+        let mut existing = message("alice");
+        store.append("#work", &mut existing, None).unwrap();
+        schema_six(&store);
+        // Force failure after the new column was added.
+        store
+            .db
+            .execute_batch("CREATE INDEX messages_member_channel ON messages(id)")
+            .unwrap();
+        drop(store);
+        assert!(Store::open(&config).is_err());
+        let db = Connection::open(&config.database).unwrap();
+        let version: i64 = db
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 6);
+        let count: i64 = db
+            .query_row(
+                "SELECT count(*) FROM pragma_table_info('messages') WHERE name='is_system'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 0);
+        db.execute_batch("DROP INDEX messages_member_channel")
+            .unwrap();
+        drop(db);
+        let store = Store::open(&config).unwrap();
+        assert_eq!(
+            store.history("#work").unwrap()[0].id,
+            existing.tags["msgid"]
+        );
+    }
+
+    #[test]
+    fn system_fanout_rolls_back_every_destination_on_storage_failure() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut store = open(directory.path());
+        store
+            .db
+            .execute_batch(
+                "CREATE TRIGGER refuse_second_system BEFORE INSERT ON messages
+             WHEN NEW.is_system=1 AND NEW.channel='#other'
+             BEGIN SELECT RAISE(FAIL,'test storage failure'); END;",
+            )
+            .unwrap();
+        let mut copies = [
+            system_frame("#work", "same event"),
+            system_frame("#other", "same event"),
+        ];
+        assert!(store.publish_system("alice", &mut copies).is_err());
+        assert!(store.history("#work").unwrap().is_empty());
+        assert!(store.history("#other").unwrap().is_empty());
+        store
+            .db
+            .execute_batch("DROP TRIGGER refuse_second_system")
+            .unwrap();
+        store.publish_system("alice", &mut copies).unwrap();
+        assert_ne!(copies[0].tags["msgid"], copies[1].tags["msgid"]);
+        assert_eq!(copies[0].tags["time"], copies[1].tags["time"]);
+        assert_eq!(store.history("#work").unwrap().len(), 1);
+        assert_eq!(store.history("#other").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn archive_retains_mixed_rows_and_applies_independent_live_quotas_after_restore() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut config = config(directory.path());
+        config.limits.history_per_channel = 2;
+        config.channels = ["#work", "#other"]
+            .into_iter()
+            .map(|name| crate::config::Channel {
+                name: name.into(),
+                members: vec!["alice".into()],
+                operators: vec!["alice".into()],
+                moderated: false,
+            })
+            .collect();
+        let mut store = Store::open(&config).unwrap();
+        let mut member = message("alice");
+        store
+            .append(
+                "#work",
+                &mut member,
+                Some(("file", "note.txt", b"preserved", 2)),
+            )
+            .unwrap();
+        let member_id = &member.tags["msgid"];
+        assert!(matches!(
+            store.add_pin("#work", member_id, "alice").unwrap(),
+            PinChange::Changed
+        ));
+        let mut copies = [
+            system_frame("#work", "first"),
+            system_frame("#work", "second"),
+            system_frame("#work", "third"),
+        ];
+        // Separate publish operations share one channel's system quota.
+        for frame in &mut copies {
+            store
+                .publish_system("alice", std::slice::from_mut(frame))
+                .unwrap();
+        }
+        let system_id = &copies[2].tags["msgid"];
+        assert!(matches!(
+            store.add_pin("#work", system_id, "alice").unwrap(),
+            PinChange::Unavailable
+        ));
+        assert_eq!(store.history("#work").unwrap().len(), 3);
+        let channel = crate::config::ChannelIdentity {
+            name: "#work".into(),
+            id: store.channel_status("#work").unwrap().unwrap().0,
+        };
+        let mut archived = config.clone();
+        archived.channels.remove(0);
+        archived.archived_channels.push(channel.clone());
+        store
+            .change_channels(&archived, &[], 10, |_, _, _| Ok(()))
+            .unwrap();
+        let aged = (chrono::Utc::now() - chrono::Duration::days(60))
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        store
+            .db
+            .execute("UPDATE messages SET time=?1 WHERE channel='#work'", [&aged])
+            .unwrap();
+        store
+            .db
+            .execute(
+                "UPDATE artifacts SET time=?1 WHERE channel='#work'",
+                [&aged],
+            )
+            .unwrap();
+        assert!(store.prune().unwrap().is_empty());
+        drop(store);
+
+        config.restore_channels.push(channel.clone());
+        let mut store = Store::open(&config).unwrap();
+        assert_eq!(
+            store.channel_status("#work").unwrap().unwrap().0,
+            channel.id
+        );
+        for i in 0..3 {
+            store.append("#work", &mut message("alice"), None).unwrap();
+            store
+                .publish_system("alice", &mut [system_frame("#work", &i.to_string())])
+                .unwrap();
+        }
+        let mixed = store
+            .latest_history("#work", 10, HistoryVisibility::All)
+            .unwrap();
+        let legacy = store
+            .latest_history("#work", 10, HistoryVisibility::Members)
+            .unwrap();
+        assert_eq!((mixed.len(), legacy.len()), (7, 3));
+        assert_eq!(legacy[0].id, *member_id);
+        let replay = store.messages(&mixed).unwrap();
+        assert_eq!(replay[2].tags["msgid"], *system_id);
+        assert_eq!(replay[2].tags[crate::system::PUBLISHER], "alice");
+        assert_eq!(replay[2].tags["time"], copies[2].tags["time"]);
+        assert_eq!(store.artifact("file").unwrap().unwrap().data, b"preserved");
+        assert_eq!(
+            store.pin_page("#work", None, 2).unwrap().unwrap()[0].msgid,
+            *member_id
+        );
     }
 
     fn id(n: usize) -> String {
@@ -801,11 +1013,14 @@ mod tests {
                 .unwrap();
             // Even when the highest sequence is expired, a one-row page
             // must still contain the newest live row.
-            let rows = store.latest_history("#work", 1).unwrap();
+            let rows = store
+                .latest_history("#work", 1, HistoryVisibility::Members)
+                .unwrap();
             assert_eq!(rows.len(), 1);
             assert_eq!(rows[0].id, oldest.tags["msgid"]);
             // Recreate the schema-5 layout used by v0.3.0, including its
             // channel/time index, then open it through the real migration.
+            schema_six(&store);
             store
                 .db
                 .execute_batch(
@@ -842,7 +1057,7 @@ mod tests {
             .db
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 6);
+        assert_eq!(version, 7);
     }
 
     #[test]
@@ -1031,7 +1246,7 @@ mod tests {
             .db
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 6);
+        assert_eq!(version, 7);
         drop(store);
         // Opening the migrated database again leaves the schema intact.
         let store = open(dir.path());

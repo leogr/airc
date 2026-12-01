@@ -98,6 +98,7 @@ impl Fixture {
                 .map(|name| Account {
                     name: name.into(),
                     token_sha256: token_hash(TOKEN),
+                    system_publish: Vec::new(),
                 })
                 .to_vec(),
             channels: vec![Channel {
@@ -228,6 +229,261 @@ impl Peer {
         }
         messages
     }
+}
+
+#[tokio::test]
+async fn system_cap_requires_tags_time_and_batch_on_the_resulting_set() {
+    let fixture = Fixture::new();
+    let server = fixture.start().await;
+    let mut peer = Peer::open(&server).await;
+    peer.send("CAP LS 302").await;
+    assert!(
+        peer.until("CAP").await.params[2]
+            .split_ascii_whitespace()
+            .any(|cap| cap == "airc.dev/system-messages")
+    );
+    for (request, expected) in [
+        ("airc.dev/system-messages", "NAK"),
+        (
+            "message-tags server-time batch airc.dev/system-messages",
+            "ACK",
+        ),
+        ("-batch", "NAK"),
+        ("-airc.dev/system-messages -batch", "ACK"),
+    ] {
+        peer.send(&format!("CAP REQ :{request}")).await;
+        assert_eq!(peer.until("CAP").await.params[1], expected, "{request}");
+    }
+}
+
+#[tokio::test]
+async fn system_publisher_is_server_verified_and_legacy_history_excludes_system_rows() {
+    const CAPS: &str = "message-tags server-time batch echo-message account-tag draft/chathistory airc.dev/system-messages";
+    const LABEL: &str = "0123456789abcdef0123456789abcdef";
+    const PUBLISHER: &str = "airc.dev/system-publisher";
+    const REQUEST: &str = "airc.dev/system-request";
+    let mut fixture = Fixture::new();
+    let mut config = toml::Value::try_from(&fixture.config).unwrap();
+    for account in config
+        .get_mut("accounts")
+        .and_then(toml::Value::as_array_mut)
+        .unwrap()
+    {
+        if matches!(account["name"].as_str(), Some("outsider" | "bob")) {
+            account.as_table_mut().unwrap().insert(
+                "system_publish".into(),
+                toml::Value::Array(vec![toml::Value::String("#work".into())]),
+            );
+        }
+    }
+    fixture.config = config.try_into().unwrap();
+    let server = fixture.start().await;
+    let mut operator = Peer::login_caps(&server, "human", Some(CAPS)).await;
+    let mut legacy = Peer::login(&server, "alice", true).await;
+    let mut controller = Peer::login_caps(&server, "outsider", Some(CAPS)).await;
+    let mut second = Peer::login_caps(&server, "bob", Some(CAPS)).await;
+    operator.join().await;
+    legacy.join().await;
+    operator
+        .send(&format!(
+            "@+{REQUEST}={LABEL} SYSTEM #work 1 yoloctl.call.box info :Denied"
+        ))
+        .await;
+    let failure = operator.until("FAIL").await;
+    assert_eq!(failure.params[0], "SYSTEM");
+    assert_eq!(failure.tags[REQUEST], LABEL);
+    for (targets, code) in [
+        ("#work,#unknown", "INVALID_TARGET"),
+        ("#WORK,#work", "INVALID_PARAMS"),
+        ("*", "INVALID_TARGET"),
+    ] {
+        controller
+            .send(&format!(
+                "@+{REQUEST}={LABEL} SYSTEM {targets} 1 yoloctl.call.box info :Denied"
+            ))
+            .await;
+        let failure = controller.until("FAIL").await;
+        assert_eq!(failure.params[..3], ["SYSTEM", code, "*"]);
+        assert_eq!(failure.tags[REQUEST], LABEL);
+    }
+    operator.send("PRIVMSG #work :member message").await;
+    let member = legacy.until("PRIVMSG").await;
+
+    let mut system_ids = Vec::new();
+    for (publisher, peer) in [("outsider", &mut controller), ("bob", &mut second)] {
+        peer.send(&format!(
+            "@+{REQUEST}={LABEL};{PUBLISHER}=human;+airc.dev/system-data={{\"publisher\":\"human\"}} SYSTEM #WORK 1 yoloctl.call.box info :Box changed"
+        )).await;
+        let ack = peer.until("SYSTEM").await;
+        assert_eq!(ack.params[..2], ["ACK", "1"]);
+        assert_eq!(ack.tags[REQUEST], LABEL);
+        let event = operator.until("SYSTEM").await;
+        assert_eq!(
+            event.params,
+            ["#work", "1", "yoloctl.call.box", "info", "Box changed"]
+        );
+        assert_eq!(event.prefix.as_deref(), Some("test.airc"));
+        assert_eq!(event.tags[PUBLISHER], publisher);
+        assert!(!event.tags.contains_key("account"));
+        assert_eq!(event.tags["msgid"], ack.params[2]);
+        assert!(!event.tags.contains_key(REQUEST));
+        system_ids.push(event.tags["msgid"].clone());
+    }
+    assert_ne!(system_ids[0], system_ids[1]);
+    legacy.send("PING :visibility").await;
+    loop {
+        let event = legacy.next().await;
+        assert_ne!(event.command, "SYSTEM");
+        if event.command == "PONG" {
+            break;
+        }
+    }
+    let visible = legacy.history("CHATHISTORY LATEST #work * 1").await;
+    assert_eq!(visible.len(), 1);
+    assert_eq!(visible[0].tags["msgid"], member.tags["msgid"]);
+    legacy
+        .send(&format!(
+            "CHATHISTORY AFTER #work msgid={} 1",
+            system_ids[0]
+        ))
+        .await;
+    assert_eq!(legacy.until("FAIL").await.params[1], "HISTORY_LOST");
+
+    server.shutdown().await.unwrap();
+    fixture.config.server_name = "reopened.airc".into();
+    let server = fixture.start().await;
+    let mut reader = Peer::login_caps(&server, "human", Some(CAPS)).await;
+    reader.join().await;
+    let page = reader.history("CHATHISTORY LATEST #work * 3").await;
+    assert_eq!(
+        page.iter()
+            .map(|message| message.command.as_str())
+            .collect::<Vec<_>>(),
+        ["PRIVMSG", "SYSTEM", "SYSTEM"]
+    );
+    for (index, publisher) in ["outsider", "bob"].into_iter().enumerate() {
+        assert_eq!(page[index + 1].prefix.as_deref(), Some("reopened.airc"));
+        assert_eq!(page[index + 1].tags[PUBLISHER], publisher);
+        assert_eq!(page[index + 1].tags["msgid"], system_ids[index]);
+    }
+    reader
+        .send(&format!(
+            "@+reply={} PRIVMSG #work :I saw it",
+            system_ids[0]
+        ))
+        .await;
+    let reply = reader.until("PRIVMSG").await;
+    assert_eq!(reply.tags["+reply"], system_ids[0]);
+    assert_eq!(reply.tags["account"], "human");
+    assert!(!reply.tags.contains_key(PUBLISHER));
+}
+
+#[tokio::test]
+async fn system_jsonl_publish_correlates_committed_fanout_and_types_the_visible_copy() {
+    use serde_json::{Value, json};
+    use tokio::io::DuplexStream;
+
+    async fn read_json(reader: &mut BufReader<DuplexStream>) -> Value {
+        let line = tokio::time::timeout(Duration::from_secs(5), read_line(reader, 65_536))
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        serde_json::from_str(&line).unwrap()
+    }
+
+    async fn send_json(
+        input: &mut DuplexStream,
+        output: &mut BufReader<DuplexStream>,
+        request: Value,
+    ) -> Value {
+        input
+            .write_all(format!("{request}\n").as_bytes())
+            .await
+            .unwrap();
+        read_json(output).await
+    }
+
+    let mut fixture = Fixture::new();
+    fixture.config.accounts[0].system_publish = vec!["*".into()];
+    fixture.config.channels.push(Channel {
+        name: "#other".into(),
+        members: vec!["bob".into()],
+        operators: Vec::new(),
+        moderated: false,
+    });
+    let server = fixture.start().await;
+    let (mut input, requests) = tokio::io::duplex(65_536);
+    let (responses, output) = tokio::io::duplex(65_536);
+    let mut output = BufReader::new(output);
+    let task = tokio::spawn(client::frontend_with_system(
+        fixture.client_config(&server, "human"),
+        2,
+        true,
+        BufReader::new(requests),
+        responses,
+    ));
+    assert_eq!(read_json(&mut output).await["system_messages"], true);
+    let publish = send_json(
+        &mut input,
+        &mut output,
+        json!({"id":"fanout","op":"system_publish","version":1,"target":"*",
+               "kind":"test.release","severity":"warning","text":"Maintenance",
+               "data":{"when":"now"}}),
+    )
+    .await;
+    assert_eq!(publish["result"]["state"], "pending", "{publish}");
+    let label = &publish["result"]["request"];
+    let mut cursor = 0;
+    let mut result = None;
+    let mut live = None;
+    for id in 0..8 {
+        let page = send_json(
+            &mut input,
+            &mut output,
+            json!({"id":id,"op":"read","after":cursor,"limit":100,"wait_ms":500}),
+        )
+        .await;
+        cursor = page["result"]["next"].as_u64().unwrap();
+        for event in page["result"]["events"].as_array().unwrap() {
+            if event["event"] == "system_publish" {
+                assert!(result.replace(event.clone()).is_none());
+            } else if event["event"] == "system" {
+                assert!(live.replace(event.clone()).is_none());
+            }
+        }
+        if result.is_some() && live.is_some() {
+            break;
+        }
+    }
+    let result = result.unwrap();
+    assert_eq!(result["id"], "fanout");
+    assert_eq!(&result["request"], label);
+    assert_eq!(result["state"], "committed");
+    assert_eq!(result["detail"], json!({"count":2}));
+    let live = live.unwrap();
+    assert_eq!(live["publisher"], "human");
+    assert_eq!(live["kind"], "test.release");
+    assert_eq!(live["severity"], "warning");
+    assert_eq!(live["channel"], "#work");
+    assert_eq!(live["text"], "Maintenance");
+    assert_eq!(live["data"], json!({"when":"now"}));
+    assert!(live.get("batch").is_none());
+    let mut other = Peer::login_caps(
+        &server,
+        "bob",
+        Some("message-tags server-time batch draft/chathistory airc.dev/system-messages"),
+    )
+    .await;
+    other.send("JOIN #other").await;
+    other.until("366").await;
+    let replay = other.history("CHATHISTORY LATEST #other * 1").await;
+    assert_eq!(replay.len(), 1);
+    assert_eq!(replay[0].command, "SYSTEM");
+    assert_eq!(replay[0].tags["time"], live["time"].as_str().unwrap());
+    assert_ne!(replay[0].tags["msgid"], live["msgid"].as_str().unwrap());
+    send_json(&mut input, &mut output, json!({"id":"stop","op":"quit"})).await;
+    task.await.unwrap().unwrap();
 }
 
 #[tokio::test]
@@ -1161,9 +1417,9 @@ async fn schema_one_migrates_without_losing_state_and_newer_versions_are_refused
         assert_eq!(
             db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
                 .unwrap(),
-            6
+            7
         );
-        db.execute_batch("PRAGMA user_version=7;").unwrap();
+        db.execute_batch("PRAGMA user_version=8;").unwrap();
     }
     let error = server::start(fixture.config.clone())
         .await
@@ -1174,7 +1430,7 @@ async fn schema_one_migrates_without_losing_state_and_newer_versions_are_refused
     assert_eq!(
         db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
             .unwrap(),
-        7
+        8
     );
     assert_eq!(
         db.query_row("SELECT COUNT(*) FROM messages", [], |r| r.get::<_, i64>(0))
@@ -2968,7 +3224,7 @@ async fn channel_pins_migrate_a_schema_four_store_with_retained_messages() {
     let version: i64 = db
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 6);
+    assert_eq!(version, 7);
     let actor: String = db
         .query_row(
             "SELECT actor FROM pins WHERE msgid = 'before-upgrade'",

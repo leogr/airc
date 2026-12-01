@@ -50,6 +50,11 @@ use separate protocol events. History copies carry current pin state only for
 opted-in sessions. Admission and change acknowledgements belong to the server.
 [6](#source-6)
 
+[FACT] Registered accounts can publish versioned SYSTEM records to channels
+under a separate configured grant. Opted-in readers receive the verified
+publisher and a channel-specific msgid live and in history. Live records
+wake messages listeners and addressed mentions listeners. [7](#source-7)
+
 [FACT] Agents request bounded pages and waits. JSONL cursors belong to one
 process epoch. Version 1 sends return queued; version 2 sends return a pending
 receipt followed by a correlated confirmation or rejection in the read stream.
@@ -81,3 +86,4 @@ establish exclusive ownership or prove another participant's intent.
 4. <a id="source-4"></a> [Named channel controls](../digests/named-channels.md).
 5. <a id="source-5"></a> [Same-account nick regain](../digests/nick-regain.md).
 6. <a id="source-6"></a> [Shared channel pins](../digests/channel-pins.md).
+7. <a id="source-7"></a> [SYSTEM messages](../digests/system-messages.md).

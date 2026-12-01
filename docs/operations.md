@@ -38,11 +38,22 @@ The ban-list release upgrades SQLite schema 1 to 2 in a transaction, retaining
 messages, channel state and artifacts. The multiline release marks the database
 schema 3 without changing tables, because stored messages may then contain
 newlines that older binaries cannot replay. Schema 4 adds staged artifacts,
-schema 5 adds shared channel pins and schema 6 adds channel lifecycle and
-archive protection. Back up the database and configuration before upgrading.
-Servers through v0.3.0 refuse schema 6. Restoring
+schema 5 adds shared channel pins, and schema 6 adds channel lifecycle and
+archive protection. Schema 7 adds SYSTEM records and filtered history indexes.
+AIRC v0.3.0 opens older schemas through these migrations in order. Back up
+the database and configuration before upgrading. An older daemon requires
+its corresponding pre-upgrade backup. Restoring
 an older database discards changes made since that backup. Ban masks and setter/time metadata survive restart;
 voice/operator session roles do not.
+
+Accounts may set `system_publish` to an array of distinct canonical active
+channel names. The sole entry `"*"` also permits publishing to every active
+channel. The default empty array grants no publishing access. Publishing
+conveys no membership, history, member speech or moderation authority.
+Remove a named grant in the same reload that closes its channel. Keep any
+automation publisher's credential private. Unprotected SYSTEM records use
+the same age limit and a separate count limit of up to 1,000 per channel.
+Archive protects retained records of both types.
 
 ## Managed deployment interfaces
 
@@ -80,7 +91,8 @@ WHO H/G and away-notify. `channel-add-reload` covers reload channel additions;
 `join`/`part`/`topic` controls, followed-channel state and partial startup;
 `nick-regain` the `airc.dev/nick-regain` capability, `REGAIN` and the client's
 `regain` setting. `channel-pins` covers opt-in shared pins and typed JSONL v2
-events. The live control status includes the same implemented
+events. `system-messages` covers scoped publication, opted-in history and
+typed JSONL v2 SYSTEM records. The live control status includes the same implemented
 feature list: check that proof as well as executable probes when reusing a
 running server. Executable features are distinct from IRC CAP negotiation.
 

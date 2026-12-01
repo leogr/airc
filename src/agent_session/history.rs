@@ -405,7 +405,7 @@ impl JoinHistory {
                 }),
             );
         }
-        if matches!(m.command.as_str(), "PRIVMSG" | "NOTICE")
+        if history_text(m).is_some()
             && let Some(target) = m.params.first().map(|t| fold(t))
         {
             // Live traffic after JOIN is newer than the page; keep its anchor.
@@ -424,39 +424,46 @@ impl JoinHistory {
         if active.canceled || !active.complete {
             return Disposition::Consumed;
         }
-        let correlated = matches!(m.command.as_str(), "PRIVMSG" | "NOTICE")
-            && m.params.len() == 2
-            && fold(&m.params[0]) == fold(&active.channel);
+        let body = history_text(m).filter(|_| fold(&m.params[0]) == fold(&active.channel));
         if let Some(msgid) = &active.lookup {
             // Exactly the requested message. Without multiline, its later
             // fallback lines carry no msgid and continue the same message.
-            match (&mut active.found, m.tags.get("msgid")) {
-                (None, Some(id)) if correlated && id == msgid => {
-                    active.bytes = m.params[1].len();
+            match (&mut active.found, m.tags.get("msgid"), body) {
+                (None, Some(id), Some(body)) if id == msgid => {
+                    active.bytes = body.len();
                     active.found = Some(m.clone());
                 }
-                (Some(found), None)
-                    if correlated && active.bytes + 1 + m.params[1].len() <= JOIN_BYTES =>
+                (Some(found), None, Some(body))
+                    if found.command != "SYSTEM"
+                        && m.command != "SYSTEM"
+                        && active.bytes + 1 + body.len() <= JOIN_BYTES =>
                 {
-                    active.bytes += 1 + m.params[1].len();
+                    active.bytes += 1 + body.len();
                     found.params[1].push('\n');
-                    found.params[1].push_str(&m.params[1]);
+                    found.params[1].push_str(body);
                 }
                 _ => active.complete = false,
             }
             return Disposition::Consumed;
         }
-        if correlated {
+        if let Some(body) = body {
             active.messages += usize::from(m.tags.contains_key("msgid"));
-            active.bytes += m.params[1].len();
+            active.bytes += body.len();
         }
-        if !correlated || active.messages > JOIN_PAGE || active.bytes > JOIN_BYTES {
+        if body.is_none() || active.messages > JOIN_PAGE || active.bytes > JOIN_BYTES {
             active.complete = false;
             return Disposition::Consumed;
         }
         Disposition::Replay {
             anchor: !active.live,
         }
+    }
+}
+
+fn history_text(message: &Message) -> Option<&str> {
+    match (message.command.as_str(), message.params.as_slice()) {
+        ("PRIVMSG" | "NOTICE", [_, text]) | ("SYSTEM", [_, _, _, _, text]) => Some(text),
+        _ => None,
     }
 }
 
@@ -486,6 +493,7 @@ async fn recover_inner(
     // Bounded by configured channels (128) * pages (6) * page size (20) + 512.
     let mut seen = state.remembered_ids();
     let mut live = Vec::new();
+    let mut live_system = HashSet::new();
     // Startup JOIN responses are already in the connection's bounded queue.
     // Membership evidence is tracked as each live event is buffered, so a
     // KICK stops that channel's recovery at once.
@@ -495,6 +503,11 @@ async fn recover_inner(
             "live events exceeded recovery buffer; reconnect explicitly"
         );
         state.track(&message);
+        if message.command == "SYSTEM"
+            && let Some(id) = message.tags.get("msgid")
+        {
+            live_system.insert(id.clone());
+        }
         live.push(message);
     }
     for channel in channels {
@@ -565,7 +578,7 @@ async fn recover_inner(
                 }
                 if batch.is_some() && m.tags.get("batch") == batch.as_ref() {
                     ensure!(
-                        !matches!(m.command.as_str(), "PRIVMSG" | "NOTICE")
+                        history_text(&m).is_none()
                             || m.params.first().is_some_and(|v| fold(v) == fold(channel)),
                         "history batch contained another target; reconnect explicitly"
                     );
@@ -575,19 +588,29 @@ async fn recover_inner(
                     }
                     // Multiline fallback lines after the first carry no msgid;
                     // only identified lines count as messages or move the anchor.
+                    let mut observed_live = false;
                     if let Some(id) = m.tags.get("msgid") {
                         count += 1;
                         ensure!(count <= 20, "server exceeded requested history bound");
                         last = Some(id.clone());
-                        seen.insert(id.clone());
+                        // The live frame can have arrived before its copy in
+                        // the fetched page. Keep one record with the live wake.
+                        observed_live = seen.insert(id.clone())
+                            && m.command == "SYSTEM"
+                            && live_system.contains(id);
                     }
-                    state.ingest(&m, true);
+                    state.ingest(&m, !observed_live);
                 } else {
                     ensure!(
                         live.len() < 512,
                         "live events exceeded recovery buffer; reconnect explicitly"
                     );
                     state.track(&m);
+                    if m.command == "SYSTEM"
+                        && let Some(id) = m.tags.get("msgid")
+                    {
+                        live_system.insert(id.clone());
+                    }
                     live.push(m);
                 }
             }

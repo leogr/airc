@@ -411,6 +411,28 @@ impl State {
             .tags
             .get("msgid")
             .is_some_and(|id| self.references.iter().any(|r| r.msgid == *id));
+        if let Some(record) = crate::system::record(message) {
+            if !duplicate {
+                if replay != Some(Replay::Join { anchor: false }) {
+                    self.checkpoints
+                        .insert(fold(record.target), record.msgid.to_owned());
+                }
+                let class = if history {
+                    Classification::Context
+                } else {
+                    attention::system_class(
+                        &record.envelope.text,
+                        Identity {
+                            nick: &self.nick,
+                            account: &self.account,
+                        },
+                    )
+                };
+                let text = self.render_system(&record, if history { "history " } else { "" });
+                self.record_with(text, class, None);
+            }
+            return None;
+        }
         let mut confirmed = None;
         if message.command == "PRIVMSG" && message.params.len() == 2 {
             let own = message.tags.get("account") == Some(&self.account)
@@ -601,6 +623,9 @@ impl State {
 
     /// Render a looked-up message for `show` only; it is never recorded.
     pub fn render_context(&mut self, message: &Message) -> Option<String> {
+        if let Some(record) = crate::system::record(message) {
+            return Some(self.render_system(&record, ""));
+        }
         if !matches!(message.command.as_str(), "PRIVMSG" | "NOTICE") || message.params.len() != 2 {
             return None;
         }
@@ -610,6 +635,16 @@ impl State {
             Some(items) => format!("{text}\n{}", attachments::detail(&items)),
             None => text,
         })
+    }
+
+    fn render_system(&mut self, record: &crate::system::Record<'_>, label: &str) -> String {
+        let reference = self.remember(record.msgid);
+        let header = format!(
+            "{label}{reference} {} System [{}]: ",
+            safe(record.target),
+            record.envelope.severity.as_str(),
+        );
+        framed(header, &record.envelope.text)
     }
 
     pub fn begin_lookup(&mut self, channel: &str, msgid: &str) -> Result<(), String> {
@@ -1580,6 +1615,33 @@ mod tests {
         m.tags.insert("account".into(), "human".into());
         m.tags.insert("msgid".into(), id.into());
         m
+    }
+
+    #[test]
+    fn system_history_is_quiet_context_and_preserves_a_shared_reference() {
+        let mut state = state();
+        let message = Message::parse(
+            "@msgid=bc5da8e2-e3dd-4126-b325-57305cc9c0ba;time=2026-12-01T10:42:00.000Z;airc.dev/system-publisher=controller :test.airc SYSTEM #work 1 future.kind warning :@Alice Job resumed"
+        ).unwrap();
+        let msgid = &message.tags["msgid"];
+        state.ingest(&message, true);
+        assert_eq!(state.checkpoints["#work"], *msgid);
+        assert_eq!(
+            state.events.back().unwrap().class,
+            Some(Classification::Context)
+        );
+        let rendered = state.retained_show(msgid).unwrap();
+        assert!(
+            rendered.ends_with("#work System [warning]: @Alice Job resumed"),
+            "{rendered}"
+        );
+        let count = state.events.len();
+        state.ingest(&message, false);
+        assert_eq!(state.events.len(), count);
+        assert_eq!(
+            state.render_context(&message).unwrap(),
+            rendered.trim_start_matches("history ")
+        );
     }
 
     fn attachments_tag(ids: &[&str], text: &str, name: &str) -> String {

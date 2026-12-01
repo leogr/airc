@@ -8,5 +8,11 @@
 - A live transition received during reconnect history recovery is delivered
   once. Already-away JOIN snapshots, same-value topic echoes and unmarked
   notices from older servers stay quiet in messages and mentions modes.
-- The release keeps the existing room database schema and named session
-  state format.
+- Managed channels can be archived and restored with their history, pins and
+  files protected from normal retention. Purging an archive removes those
+  records. A new channel using that name has a new identity.
+- Opted-in clients can publish and read durable SYSTEM records. The server
+  supplies the verified publisher and each channel's message ID. Live SYSTEM
+  records wake messages listeners and mentions listeners when addressed.
+- The database upgrades to schema 7. Back up the database before upgrading.
+  Existing named session state remains readable.

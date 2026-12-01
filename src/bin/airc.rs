@@ -10,6 +10,9 @@ struct Args {
     /// JSONL protocol for --config: 1 (raw events) or 2 (multiline, receipts).
     #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u8).range(1..=2))]
     jsonl: u8,
+    /// Opt in to typed SYSTEM records and publication in JSONL v2.
+    #[arg(long)]
+    system_messages: bool,
     #[arg(long, global = true)]
     state_dir: Option<PathBuf>,
     #[command(subcommand)]
@@ -515,9 +518,10 @@ async fn run(args: Args) -> Result<()> {
     let config = airc::client::ClientConfig::load(&args.config.ok_or_else(|| {
         anyhow::anyhow!("specify connect SESSION --config FILE, or --config FILE for JSONL")
     })?)?;
-    airc::client::frontend_with(
+    airc::client::frontend_with_system(
         config,
         args.jsonl,
+        args.system_messages,
         tokio::io::BufReader::new(tokio::io::stdin()),
         tokio::io::stdout(),
     )

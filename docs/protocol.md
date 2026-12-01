@@ -44,7 +44,8 @@ See the [USERHOST wire definition](https://modern.ircdocs.horse/#userhost-messag
 Capabilities: `sasl=PLAIN` (CAP 302), `message-tags`, `server-time`, `account-tag`,
 `echo-message`, `batch`, `draft/chathistory`, `cap-notify`, `away-notify`, and
 `draft/multiline=max-bytes=65536,max-lines=1024` (values from configuration;
-CAP 302 only), `airc.dev/nick-regain` and `airc.dev/channel-pins`. Capabilities are static;
+CAP 302 only), `airc.dev/nick-regain`, `airc.dev/channel-pins` and
+`airc.dev/system-messages`. Capabilities are static;
 REQ is atomic, and CAP 302 implicitly enables cap-notify. Tags are filtered per
 recipient's negotiated capabilities. The server replaces client-provided account,
 time and msgid tags; only `+` client-only tags are relayed. `+typing` is advisory;
@@ -245,6 +246,54 @@ An optional client-only `+airc.dev/pins-request` tag with 32 hexadecimal
 characters is echoed as `airc.dev/pins-request` on the direct ACK, FAIL or
 opening BATCH. Use that tag and the channel to match replies. On an uncertain
 mutation, query current state before deciding whether to send again.
+
+## System messages
+
+`airc.dev/system-messages` requires `message-tags`, `server-time` and `batch`
+on the resulting CAP set. Negotiate `draft/chathistory` separately to read
+stored records. Clients without the SYSTEM capability receive no SYSTEM
+frames. Their history page limits, timestamps and reference lookups apply
+only to member messages.
+
+A registered account publishes with
+`SYSTEM <channel[,channel...]|*> <version> <kind> <severity> :<text>`. A
+32-hex `+airc.dev/system-request` tag is required. Version 1 accepts
+dot-separated lowercase ASCII kind segments starting with a letter and
+containing letters, digits or hyphens, up to 64 bytes total. Severity is
+`info`, `warning` or `error`. Human text is nonblank, at most 300 UTF-8 bytes
+and contains no controls or Unicode line or paragraph separators. Optional
+`+airc.dev/system-data` is a JSON object up to 1,024 UTF-8 bytes with at
+most eight nested containers. Normal IRC tag escaping and line budgets apply.
+
+```irc
+@+airc.dev/system-request=0123456789abcdef0123456789abcdef SYSTEM #work 1 project.lifecycle info :Worker restarted
+@airc.dev/system-request=0123456789abcdef0123456789abcdef :irc.example SYSTEM ACK 1 36fe8e95-7c56-4839-a171-346108af3967
+@airc.dev/system-publisher=controller;msgid=36fe8e95-7c56-4839-a171-346108af3967;time=2026-12-01T10:42:00.000Z :irc.example SYSTEM #work 1 project.lifecycle info :Worker restarted
+```
+
+The server checks the account's current `system_publish` grant for every
+destination. A wildcard grant permits `*` across all active channels.
+Otherwise the request uses distinct, explicitly granted channels. A bad or
+unavailable destination rejects the whole request. Each copy gets a unique
+server msgid. All copies share a server timestamp and an authenticated
+`airc.dev/system-publisher` tag. The server sends a copy to opted-in sessions
+joined to that channel. It also stores that copy for authorized later readers,
+including on an empty channel. The optional JSON is stored under
+`airc.dev/system-data`. Its contents carry no publisher authority.
+
+`SYSTEM ACK <count> [<msgid>]` confirms the atomic commit. It includes a
+msgid when exactly one copy was committed. Refusals use
+`FAIL SYSTEM <code> * :<reason>`. Both return the direct request label
+when message tags are available. Rate limits charge by destination copy
+at two rows per second per account and four server-wide, each bursting to
+128 rows. A refused operation writes no rows. After disconnect or timeout
+without an acknowledgement, inspect history before retrying.
+
+A historical SYSTEM carries the same msgid, time, publisher, envelope and
+human text, with the current server prefix and a history batch tag. SYSTEM
+messages cannot be pinned or hold attachments. An ordinary member reply can
+target their msgid. Consumers may check the authenticated publisher before
+interpreting a known kind. Unknown kinds use the human text.
 
 ## History and artifacts
 

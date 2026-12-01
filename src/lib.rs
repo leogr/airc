@@ -8,6 +8,7 @@ mod pins;
 pub mod protocol;
 pub mod server;
 mod store;
+mod system;
 pub mod transport;
 
 /// Implemented deployment features of this build. A deployer must refuse a
@@ -41,6 +42,7 @@ pub const FEATURES: &[&str] = &[
     "message-attachments",
     "nick-regain",
     "channel-pins",
+    "system-messages",
 ];
 
 /// The `features` probe printed by both binaries.

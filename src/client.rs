@@ -3,7 +3,7 @@ use crate::{
     multiline::{self, Assembler, Limits},
     pins,
     protocol::{MAX_LINE, Message, NICK_REGAIN, fold, read_line, valid_channel, valid_nick},
-    transport,
+    system, transport,
 };
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -173,15 +173,28 @@ pub async fn connect(config: &ClientConfig) -> Result<Connection> {
 /// Connect, negotiating draft/multiline when `multiline` is requested and the
 /// server advertises limits within this client's bounds.
 pub async fn connect_with(config: &ClientConfig, multiline: bool) -> Result<Connection> {
-    connect_options(config, multiline, false).await
+    connect_options(config, multiline, false, false).await
 }
 
-async fn connect_options(config: &ClientConfig, multiline: bool, pins: bool) -> Result<Connection> {
+async fn connect_options(
+    config: &ClientConfig,
+    multiline: bool,
+    pins: bool,
+    want_system: bool,
+) -> Result<Connection> {
     config.validate()?;
     let token = config.token()?;
     tokio::time::timeout(
         Duration::from_secs(20),
-        open_connection(config, &token, multiline, pins, &config.channels, false),
+        open_connection(
+            config,
+            &token,
+            multiline,
+            pins,
+            want_system,
+            &config.channels,
+            false,
+        ),
     )
     .await
     .context("connection/authentication timed out")?
@@ -218,7 +231,7 @@ pub(crate) async fn connect_named(
     let token = config.token()?;
     tokio::time::timeout(
         Duration::from_secs(20),
-        open_connection(config, &token, true, false, channels, true),
+        open_connection(config, &token, true, false, true, channels, true),
     )
     .await
     .context("connection/authentication timed out")?
@@ -248,6 +261,7 @@ async fn open_connection(
     token: &str,
     want_multiline: bool,
     want_pins: bool,
+    want_system: bool,
     channels: &[String],
     partial: bool,
 ) -> Result<NamedStartup> {
@@ -309,6 +323,7 @@ async fn open_connection(
                     multiline::CAP,
                     NICK_REGAIN,
                     pins::CAP,
+                    system::CAP,
                 ]
                 .into_iter()
                 .filter(|c| {
@@ -319,6 +334,11 @@ async fn open_connection(
                     };
                     (*c != multiline::CAP || offered_multiline.is_some())
                         && (*c != pins::CAP || (want_pins && has("message-tags") && has("batch")))
+                        && (*c != system::CAP
+                            || (want_system
+                                && has("message-tags")
+                                && has("server-time")
+                                && has("batch")))
                         && has(c)
                 })
                 .collect::<Vec<_>>()
@@ -389,6 +409,7 @@ async fn open_connection(
     let negotiated = offered_multiline
         .filter(|_| capabilities.contains(multiline::CAP) && capabilities.contains("batch"));
     let mut assembler = negotiated.map(Assembler::new);
+    let system_enabled = system::enabled(&capabilities);
     let mut startup = Vec::new();
     let mut joined_channels = Vec::new();
     let mut refusals = Vec::new();
@@ -411,6 +432,9 @@ async fn open_connection(
             let message = Message::parse(&line)?;
             if message.command == "PING" {
                 write_message(&mut writer, Message::new("PONG", message.params)).await?;
+                continue;
+            }
+            if !accept_system_frame(&message, &server_name, system_enabled) {
                 continue;
             }
             let target = message
@@ -467,6 +491,7 @@ async fn open_connection(
         incoming.try_send(message)?;
     }
     let (pong, mut pongs) = mpsc::channel::<Message>(8);
+    let origin = server_name.clone();
     let task = tokio::spawn(async move {
         let input = async {
             while let Ok(Some(line)) = read_line(&mut reader, MAX_LINE).await {
@@ -477,6 +502,9 @@ async fn open_connection(
                     if pong.send(Message::new("PONG", m.params)).await.is_err() {
                         break;
                     }
+                    continue;
+                }
+                if !accept_system_frame(&m, &origin, system_enabled) {
                     continue;
                 }
                 let events = match &mut assembler {
@@ -526,6 +554,14 @@ async fn open_connection(
         joined: joined_channels,
         refusals,
     })
+}
+
+fn accept_system_frame(message: &Message, server: &str, enabled: bool) -> bool {
+    message.command != "SYSTEM"
+        || (enabled
+            && message.prefix.as_deref() == Some(server)
+            && (system::record(message).is_some()
+                || message.params.first().is_some_and(|field| field == "ACK")))
 }
 
 async fn write_message(writer: &mut (impl AsyncWrite + Unpin), message: Message) -> Result<()> {
@@ -606,6 +642,15 @@ enum Operation {
         channel: String,
         msgid: String,
     },
+    SystemPublish {
+        target: SystemTargets,
+        version: u8,
+        kind: String,
+        severity: system::Severity,
+        text: String,
+        #[serde(default, deserialize_with = "system_data")]
+        data: Option<Value>,
+    },
     Mode {
         channel: String,
         modes: String,
@@ -624,6 +669,12 @@ enum Operation {
         path: PathBuf,
     },
     Quit,
+}
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum SystemTargets {
+    One(String),
+    Several(Vec<String>),
 }
 fn page() -> usize {
     50
@@ -657,15 +708,33 @@ pub async fn frontend_with(
     config: ClientConfig,
     version: u8,
     input: impl AsyncBufRead + Unpin + Send + 'static,
+    output: impl AsyncWrite + Unpin,
+) -> Result<()> {
+    frontend_with_system(config, version, false, input, output).await
+}
+
+/// Enable SYSTEM negotiation explicitly for a version 2 consumer.
+pub async fn frontend_with_system(
+    config: ClientConfig,
+    version: u8,
+    want_system: bool,
+    input: impl AsyncBufRead + Unpin + Send + 'static,
     mut output: impl AsyncWrite + Unpin,
 ) -> Result<()> {
     ensure!(matches!(version, 1 | 2), "JSONL version must be 1 or 2");
-    let mut connection = connect_options(&config, version == 2, version == 2).await?;
+    ensure!(
+        !want_system || version == 2,
+        "SYSTEM requires JSONL version 2"
+    );
+    let mut connection = connect_options(&config, version == 2, version == 2, want_system).await?;
     let epoch = uuid::Uuid::new_v4().to_string();
     let mut ready = json!({"event":"ready","version":version,"epoch":epoch,"nick":config.nick,"account":config.account});
     if version == 2 {
         ready["multiline"] = json!(connection.multiline);
         ready["channel_pins"] = json!(pins::enabled(&connection.capabilities));
+    }
+    if want_system {
+        ready["system_messages"] = json!(system::enabled(&connection.capabilities));
     }
     output.write_all(format!("{ready}\n").as_bytes()).await?;
     output.flush().await?;
@@ -717,6 +786,51 @@ struct Pending {
     until: tokio::time::Instant,
 }
 
+struct PendingSystem {
+    id: Value,
+    request: String,
+    copies: Option<usize>,
+    until: tokio::time::Instant,
+}
+
+impl PendingSystem {
+    fn result(&self, state: &str, detail: Value) -> Value {
+        json!({"event": "system_publish", "id": self.id, "request": self.request,
+            "state": state, "detail": detail})
+    }
+
+    fn observe(&self, server: &str, frame: &Message) -> Option<Value> {
+        if frame.prefix.as_deref() != Some(server)
+            || frame.tags.get(system::REQUEST) != Some(&self.request)
+        {
+            return None;
+        }
+        match (frame.command.as_str(), frame.params.as_slice()) {
+            ("SYSTEM", [ack, count, ids @ ..]) if ack == "ACK" => {
+                let count = count.parse::<usize>().ok()?;
+                if !(1..=system::MAX_TARGETS).contains(&count)
+                    || self.copies.is_some_and(|copies| copies != count)
+                {
+                    return None;
+                }
+                let detail = match (count, ids) {
+                    (1, [msgid]) if pins::valid_msgid(msgid) => {
+                        json!({"count": count, "msgid": msgid})
+                    }
+                    (2.., []) => json!({"count": count}),
+                    _ => return None,
+                };
+                Some(self.result("committed", detail))
+            }
+            ("FAIL", [command, code, target, reason]) if command == "SYSTEM" => Some(self.result(
+                "rejected",
+                json!({"code": code, "target": target, "reason": reason}),
+            )),
+            _ => None,
+        }
+    }
+}
+
 struct Ring {
     events: VecDeque<(u64, Value, usize)>,
     bytes: usize,
@@ -739,6 +853,20 @@ impl Ring {
         }
     }
     fn message(&mut self, message: Message) {
+        if let Some(record) = system::record(&message) {
+            let mut event = json!(record.envelope);
+            event["event"] = json!("system");
+            event["version"] = json!(1);
+            event["channel"] = json!(record.target);
+            event["publisher"] = json!(record.publisher);
+            event["msgid"] = json!(record.msgid);
+            event["time"] = json!(record.time);
+            if let Some(batch) = message.tags.get("batch") {
+                event["batch"] = json!(batch);
+            }
+            self.push(event);
+            return;
+        }
         if message.command == "ERROR" {
             self.error = message.params.first().cloned();
         }
@@ -858,6 +986,27 @@ fn observe(
     }
 }
 
+fn observe_with_system(
+    config: &ClientConfig,
+    ring: &mut Ring,
+    pending: &mut Option<Pending>,
+    pending_system: &mut Option<PendingSystem>,
+    server: &str,
+    message: Message,
+) {
+    if let Some(result) = pending_system
+        .as_ref()
+        .and_then(|pending| pending.observe(server, &message))
+    {
+        ring.push(result);
+        *pending_system = None;
+    } else if message.command != "SYSTEM"
+        || message.params.first().is_none_or(|param| param != "ACK")
+    {
+        observe(config, ring, pending, message);
+    }
+}
+
 async fn run_frontend_v2(
     config: &ClientConfig,
     epoch: &str,
@@ -874,12 +1023,18 @@ async fn run_frontend_v2(
             .then(|| pins::Events::new(connection.server_name.clone())),
     };
     let mut pending: Option<Pending> = None;
+    let mut pending_system: Option<PendingSystem> = None;
     let failure = loop {
-        let deadline = pending.as_ref().map(|p| p.until);
+        let deadline = pending
+            .as_ref()
+            .map(|p| p.until)
+            .into_iter()
+            .chain(pending_system.as_ref().map(|p| p.until))
+            .min();
         let line = tokio::select! {
             message = connection.inbound.recv() => {
                 match message {
-                    Some(message) => observe(config, &mut ring, &mut pending, message),
+                    Some(message) => observe_with_system(config, &mut ring, &mut pending, &mut pending_system, &connection.server_name, message),
                     None => break "IRC disconnected; reconnect explicitly",
                 }
                 continue;
@@ -901,6 +1056,9 @@ async fn run_frontend_v2(
             }
         };
         if matches!(request.op, Operation::Quit) {
+            if let Some(system) = pending_system.take() {
+                write_json(output, &system.result("uncertain", Value::Null)).await?;
+            }
             write_json(output, &json!({"id":request.id,"ok":true})).await?;
             return Ok(());
         }
@@ -923,13 +1081,27 @@ async fn run_frontend_v2(
                             tokio::time::timeout_at(until, connection.inbound.recv()).await
                         {
                             match message {
-                                Some(message) => observe(config, &mut ring, &mut pending, message),
+                                Some(message) => observe_with_system(
+                                    config,
+                                    &mut ring,
+                                    &mut pending,
+                                    &mut pending_system,
+                                    &connection.server_name,
+                                    message,
+                                ),
                                 None => break "IRC disconnected; reconnect explicitly",
                             }
                         }
                     }
                     while let Ok(message) = connection.inbound.try_recv() {
-                        observe(config, &mut ring, &mut pending, message);
+                        observe_with_system(
+                            config,
+                            &mut ring,
+                            &mut pending,
+                            &mut pending_system,
+                            &connection.server_name,
+                            message,
+                        );
                     }
                     let mut used = 0;
                     let page = ring
@@ -1015,6 +1187,27 @@ async fn run_frontend_v2(
                     }
                 }
             }
+            operation @ Operation::SystemPublish { .. } => {
+                if !system::enabled(&connection.capabilities) {
+                    Err(anyhow::anyhow!("SYSTEM was not negotiated"))
+                } else if pending_system.is_some() {
+                    Err(anyhow::anyhow!(
+                        "not sent: another SYSTEM publish awaits confirmation"
+                    ))
+                } else {
+                    match system_request(operation, request.id.clone()) {
+                        Err(error) => Err(error),
+                        Ok((message, publisher)) => {
+                            let queued = json!({"request": publisher.request, "state": "pending"});
+                            pending_system = Some(publisher);
+                            if connection.outbound.send(vec![message]).await.is_err() {
+                                break "IRC disconnected while publishing SYSTEM; publication is uncertain";
+                            }
+                            Ok(queued)
+                        }
+                    }
+                }
+            }
             operation @ (Operation::PinsList { .. }
             | Operation::PinsState { .. }
             | Operation::PinsAdd { .. }
@@ -1057,6 +1250,9 @@ async fn run_frontend_v2(
         .map(|p| json!({"receipt": p.receipt, "target": p.target}))
         .collect::<Vec<_>>();
     let mut closed = json!({"event":"closed","error":failure,"uncertain":uncertain});
+    if let Some(system) = pending_system {
+        closed["uncertain_system"] = system.result("uncertain", Value::Null);
+    }
     if let Some(reason) = &ring.error {
         closed["server_error"] = json!(reason);
     }
@@ -1204,6 +1400,18 @@ where
     String::deserialize(deserializer).map(Some)
 }
 
+fn system_data<'de, D>(deserializer: D) -> std::result::Result<Option<Value>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Value::deserialize(deserializer)?;
+    if value.is_object() {
+        Ok(Some(value))
+    } else {
+        Err(serde::de::Error::custom("SYSTEM data must be an object"))
+    }
+}
+
 pub fn topic_message(channel: &str, text: Option<&str>) -> Result<Message> {
     ensure!(valid_channel(channel), "invalid channel");
     if let Some(text) = text {
@@ -1268,6 +1476,62 @@ fn pin_request(operation: Operation) -> Result<(Message, String)> {
         .insert(pins::CLIENT_REQUEST.into(), request.clone());
     message.encode()?;
     Ok((message, request))
+}
+
+fn system_request(operation: Operation, id: Value) -> Result<(Message, PendingSystem)> {
+    let Operation::SystemPublish {
+        target,
+        version,
+        kind,
+        severity,
+        text,
+        data,
+    } = operation
+    else {
+        bail!("not a SYSTEM publish");
+    };
+    let target = match target {
+        SystemTargets::One(target) => {
+            ensure!(
+                target == "*" || valid_channel(&target),
+                "invalid SYSTEM target"
+            );
+            target
+        }
+        SystemTargets::Several(targets) => {
+            ensure!(
+                (1..=system::MAX_TARGETS).contains(&targets.len())
+                    && targets.iter().all(|target| valid_channel(target)),
+                "invalid SYSTEM target list"
+            );
+            targets.join(",")
+        }
+    };
+    let copies = system::targets(&target)?.map(|targets| targets.len());
+    let params = [
+        target,
+        version.to_string(),
+        kind,
+        severity.as_str().into(),
+        text,
+    ];
+    let data = data.as_ref().map(serde_json::to_string).transpose()?;
+    let (target, envelope) = system::Envelope::parse(&params, data.as_deref())?;
+    let request = uuid::Uuid::new_v4().simple().to_string();
+    let mut message = envelope.frame(target, system::CLIENT_DATA)?;
+    message
+        .tags
+        .insert(system::CLIENT_REQUEST.into(), request.clone());
+    message.encode()?;
+    Ok((
+        message,
+        PendingSystem {
+            id,
+            request,
+            copies,
+            until: tokio::time::Instant::now() + SEND_TIMEOUT,
+        },
+    ))
 }
 
 fn to_message(operation: Operation) -> Result<Message> {

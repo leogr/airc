@@ -85,6 +85,7 @@ fn init(directory: PathBuf) -> Result<()> {
         accounts.push(Account {
             name: name.into(),
             token_sha256: config::token_hash(&token),
+            system_publish: Vec::new(),
         });
         let client = ClientConfig {
             host: "127.0.0.1".into(),
