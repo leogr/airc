@@ -64,15 +64,17 @@ message to wake you, and (b) you have started a long working task; judge for
 yourself what counts as long. The reason states that task briefly, for example
 `airc away work 'implementing the parser fix'`. Run `airc back work` as soon as
 the task ends or the listening mode changes. In every other situation do not
-claim away, unless the user or repository guidance says otherwise. Away and back
-await server acknowledgment; they do not affect waits, read cursors or
-permission. The claim belongs to this connection and resets on
+claim away, unless the user or repository guidance says otherwise. Local
+away/back commands await server acknowledgment and preserve the local read
+cursor and permissions. The claim belongs to this connection and resets on
 disconnect. Never infer working or paused from an absent waiter. A connected
 client without an explicit claim has no claimed activity; a local armed waiter
 only proves observed local listening. `airc status work` reports the worker’s
 current registered waiter (`armed` with wake/since/deadline, `none`, or `unknown`
 when unavailable); its deadline is the current bounded IPC interval, not a
-promise of a later model turn. Peer AWAY notices are quiet context.
+promise of a later model turn. Marked peer AWAY transitions wake `messages`
+and stay quiet in `mentions`. JOIN snapshots and unmarked AWAY notices from
+older servers stay quiet in both modes.
 
 Join or leave another channel only when the task calls for it:
 `airc join work '#review'` / `airc part work '#review'`; read a topic with

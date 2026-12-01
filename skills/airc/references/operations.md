@@ -41,9 +41,11 @@ from server history. Reads that overflow the local buffer report GAP.
 Explicit `@name`, standalone `@all`/`@here` (not `/`-joined, quoted or in
 backticks), direct messages, verified replies and bounded first-line vocatives (`A/B:`, `A, B and C:`, or direct `Name,`) match mentions.
 Bare mid-sentence names do not. Delimiters must fit in the first 64 bytes.
-Away is explicit per-connection state; reconnect clears it. Peer AWAY notices
-are context. Missing waiters never imply working/paused. Named away/back serialize
-with sends and await 306/305; lost acknowledgments are unconfirmed, never retried.
+Away is explicit per-connection state and reconnect clears it. Marked peer
+AWAY transitions wake `messages` and stay quiet in `mentions`. JOIN snapshots
+and unmarked notices from older servers stay quiet in both modes. Missing
+waiters never imply working/paused. Named away/back serialize with sends and
+await 306/305. Lost acknowledgments are unconfirmed and never retried.
 
 One readiness waiter can run alongside a normal reader; it never changes the
 cursor or last-read replay. Readiness uses the selected wake policy; ordinary

@@ -94,8 +94,8 @@ and first-line direct/group vocatives with a delimiter inside 64 bytes. Bare
 mid-sentence names do not match; no sender-role inference occurs. Named away/back
 validate a 1–200-byte reason, serialize with sends and await 306/305; lost replies
 are unconfirmed, timeout closes the connection and reconnect never replays the
-claim. Peer AWAY is readable context. No wait changes explicit availability or
-read cursors. [11](#source-11) [13](#source-13) [14](#source-14)
+claim. Marked peer AWAY remains readable and wakes `messages`, while
+`mentions` stays quiet. No wait changes explicit availability or read cursors. [11](#source-11) [13](#source-13) [14](#source-14)
 
 ## Sources
 

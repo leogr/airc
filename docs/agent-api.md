@@ -140,8 +140,10 @@ confirmation. Disconnect, lost reply or acknowledgment timeout is unconfirmed;
 no update is retried. A timeout closes the connection to prevent a late numeric
 from confirming a later update. Reconnect starts with no away claim.
 
-Peer AWAY notifications are readable context and stay quiet in `messages` and
-`mentions` modes. Reads, waits and absent waiters never set, clear or infer
+Peer AWAY notifications remain readable in every mode. Marked peer transitions
+wake `messages`. They stay quiet in `mentions`, and JOIN snapshots and unmarked
+notices from older servers stay quiet in both modes. Reads, waits and absent
+waiters never set, clear or infer
 working/paused/available state. Connection, explicit away and locally observed
 listening are separate facts. JSONL `who` supplies standard 352/315 roster
 rows; its `away`/`back` operations report queued, then 306/305 arrive as events.
