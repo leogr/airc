@@ -27,8 +27,9 @@ at most 100 commands per second per connection, registration expires after 30
 seconds, and idle connections are pinged after 60 seconds and expire after 120.
 These bounds do not replace an Internet-facing proxy's connection/rate limits.
 
-Age retention is checked on reads and pruned periodically; count retention is
-applied on append. SQLite reuses freed pages but does not automatically shrink the
+Age retention is checked on reads and pruned periodically. Count retention is
+applied on append. Retained data protected by a channel archive stays outside
+both limits after restoration. SQLite reuses freed pages but does not automatically shrink the
 database file. Back up while stopped, or use SQLite's supported online backup
 tools. Do not copy only a live `.sqlite3` file while WAL is active. Unknown newer
 schema versions are rejected. SIGINT/SIGTERM closes listeners and connections.
@@ -36,9 +37,10 @@ schema versions are rejected. SIGINT/SIGTERM closes listeners and connections.
 The ban-list release upgrades SQLite schema 1 to 2 in a transaction, retaining
 messages, channel state and artifacts. The multiline release marks the database
 schema 3 without changing tables, because stored messages may then contain
-newlines that older binaries cannot replay. Schema 4 adds staged artifacts and
-schema 5 adds shared channel pins. Back up before upgrading to schema 5 if
-rollback is needed. Servers through v0.1.3 refuse the newer schema. Restoring
+newlines that older binaries cannot replay. Schema 4 adds staged artifacts,
+schema 5 adds shared channel pins and schema 6 adds channel lifecycle and
+archive protection. Back up the database and configuration before upgrading.
+Servers through v0.3.0 refuse schema 6. Restoring
 an older database discards changes made since that backup. Ban masks and setter/time metadata survive restart;
 voice/operator session roles do not.
 
@@ -73,6 +75,7 @@ rather than fall back. `client-presence` covers JSONL `who`/`away`/`back` and
 away-notify negotiation/events; `server-presence` covers connection-scoped AWAY,
 WHO H/G and away-notify. `channel-add-reload` covers reload channel additions;
 `channel-delete-reload` explicit channel deletion through `removed_channels`;
+`channel-archive-reload` managed archive, restore, purge and `channel_status`;
 `client-topic` the JSONL version 2 `topic` operation; `named-channels` the named
 `join`/`part`/`topic` controls, followed-channel state and partial startup;
 `nick-regain` the `airc.dev/nick-regain` capability, `REGAIN` and the client's
@@ -94,10 +97,10 @@ one line capped at 1 MiB and then closed, with a ten-second connection deadline:
   count) and `accounts`, which lists connected accounts only, with connection
   counts. It is bounded by `limits.connections`, never truncated.
 - `{"op":"reload"}` re-reads the file the server started from. Only accounts,
-  channel additions and deletions, channel members/operators, `removed_channels`
+  channel lifecycle, channel members/operators, `removed_channels`
   and `membership_generation` may change; anything else fails with
   `RESTART_REQUIRED`. Every channel currently applied must remain with its exact
-  spelling unless `removed_channels` lists it, so an unlisted removal or a rename
+  spelling unless `removed_channels` or `archived_channels` lists it, so an unlisted removal or a rename
   is refused even after earlier additions (A, then A+B, then A+C fails). One
   SQLite transaction deletes each listed channel's messages, published and
   staged artifacts, bans, topic and moderation, inserts new channel rows and
@@ -141,7 +144,7 @@ requires a server started from a file (`aircd serve`); deleting a token file is
 not revocation. Prove an apply by matching generation, `config_sha256` and
 `incarnation`, and a later status that no longer lists revoked accounts.
 
-**Channel deletion.** `removed_channels = ["#name", …]` is explicit deletion
+**Active channel deletion.** `removed_channels = ["#name", …]` is explicit deletion
 intent: at most 1024 unique canonical (lowercase-folded) channel names, none of
 them configured in `channels`. A channel is deleted only when it is listed there
 and absent from `channels`; merely omitting a channel never deletes it. Startup
@@ -151,6 +154,37 @@ harmless. To create a channel with a deleted name again, drop the name from
 `removed_channels` in the same configuration that adds it; it starts with no
 history, artifacts, bans or topic. Deletion is logical: it neither erases
 database pages securely nor edits backups.
+
+**Channel archive and restore.** Ask the private control socket for
+`{"op":"channel_status","channel":"#build"}`. The result gives `channel`,
+`id`, `state`, `applied_generation`, `config_sha256` and the process
+`incarnation`. State is `active`, `archived`, `purged` or `absent`. The last
+state has a null ID. The channel ID is stable across archive, restore and
+restart. Query it on the verified server before composing a transition.
+
+To archive, remove the active `channels` entry and add its `{ name, id }`
+to `archived_channels` in a new generation. Names in the lifecycle arrays
+use canonical IRC folding. The server closes channel admission, kicks its
+joined sessions and protects the messages and published files that would
+still be readable at that point. Their original IDs and dates stay intact.
+The server discards staged files at closure. While archived, history and downloads are
+unavailable through participant endpoints.
+
+To restore, move the identity to `restore_channels` and include the channel
+in `channels` with the exact current ACL. Members join again using that ACL.
+Pins, topic, bans and protected content survive. New messages and published
+files use normal retention. A later archive protects that interval's
+surviving content as well.
+
+To purge an archive, move the identity to `purge_archived_channels`. The
+server commits logical deletion with a receipt under that identity. A
+future channel of the same name receives a fresh ID. Clear completed
+restore or purge directives in a later generation. Different channel
+names can carry different operations in one reload. A restore or purge list
+holds up to 1024 entries. `archived_channels` carries the retained inventory
+and grows with it. A failed operation rolls back the transaction.
+Startup applies the same intents. After a lost reply, compare the status
+ID, state and applied proof with the intended change before retrying.
 
 ## Remote access
 

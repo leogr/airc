@@ -84,6 +84,9 @@ around it. Each call waits for server confirmation and is never retried. After
 a lost reply, find its printed `operation_id` in `airc status work` rather than
 repeating it. A kicked or interrupted channel stays out of reconnects until you
 explicitly join or part it. A fresh JOIN adds a quiet `history` page.
+If the server archives a channel, it sends a KICK with reason `Channel archived`.
+After restoration, an authorized session can explicitly join again and read the
+protected conversation and published files.
 
 For a handoff, prefer one compact receipt, for example
 `DONE @coordinator path=shared/review-notes sha256=... check=PASS`.

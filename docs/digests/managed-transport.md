@@ -1,6 +1,6 @@
 # Managed transport and membership control
 
-Verification: `746c56ea0381d96ebec93f9660011236794b2d40` and accompanying changes. Re-read cited symbols when behavior changes.
+Verification: `63a1c94dc1c9fb77beb5b51408ebb8c7523bc9be` and accompanying changes. Re-read cited symbols when behavior changes.
 
 [FACT] Server configuration takes exactly one of `listen` and `listen_unix`, and
 for artifacts exactly one of `listen` and `listen_unix`. Unix IRC refuses TLS,
@@ -28,24 +28,18 @@ most 16 KiB with a ten-second deadline, re-reads the source file for reload and
 passes the operation to the state actor. Replies are capped at 1 MiB.
 [2](#source-2) [4](#source-4) [1](#source-1)
 
-[FACT] Status reports protocol 1, the feature list, a per-process random
-incarnation, applied generation, applied digest, listener kinds, the configured
-account count and connected accounts with connection counts. Reload compares
-the baseline (all fields except accounts, channels, `removed_channels` and
-generation) and returns `RESTART_REQUIRED` on difference or when a currently
-applied channel name is absent with its exact spelling and not listed in
-`removed_channels`, so a rename or an unlisted removal fails after earlier
-additions. Then `GENERATION_STALE` covers a lower generation and
-`GENERATION_CONFLICT` the same generation with a different digest; the same
-digest is idempotent. One store transaction deletes every row of each listed
-channel, inserts new channels (`INSERT OR IGNORE` keeps a surviving row's
-topic/moderation) and loads them with validated topics and bans; any failure
-returns `STORAGE_ERROR`, commits nothing and changes no configuration, ACL,
-digest or actor channel. Applying then drops deleted channels from the actor
-and swaps accounts, channels, deletion intent and generation into the actor
-and the shared handle read by artifact HTTP. Store opening purges the listed
-names too, idempotently; unlisted absent channels keep their rows.
-[5](#source-5) [10](#source-10)
+[FACT] Status reports protocol 1, the feature list, a process incarnation,
+applied generation and digest, listener kinds, configured account count and
+connected accounts with connection counts. `channel_status` reports one
+channel's persisted ID, lifecycle state and applied proof. Reload excludes
+accounts, channels, lifecycle arrays and generation from the invariant baseline.
+A changed baseline or unlisted live channel removal returns `RESTART_REQUIRED`.
+Lower generations fail, and the same generation requires the same digest.
+One store transaction applies deletions, archives, restores and purges, then
+loads additions and restored channels with their topics and bans. Storage
+failure prevents any ACL or lifecycle change. After commit the actor applies
+its catalog, digest and shared HTTP ACL before accepting more channel traffic.
+Startup applies the same lifecycle intent. [5](#source-5) [10](#source-10)
 
 [FACT] After applying, sessions whose account is absent or whose token hash
 changed lose authority. The actor queues QUIT to peers and `ERROR :Membership
@@ -53,11 +47,11 @@ revoked` plus a close sentinel to the session; queue/socket failure or the write
 deadline can prevent notification delivery.
 Members no longer listed for a channel are KICKed by the server; configured
 operator additions/removals change `+o`, leaving dynamic grants. Sessions in a
-deleted channel get a server KICK `Channel deleted`; the reply's `deleted`
-names those channels. An open batch for it is aborted by any other command,
-the rejoin of a successor included. Uploads carry the
+deleted or archived channel get a server KICK naming its closure. The
+reply lists active deletions in `deleted`. Another command, including a
+rejoin, aborts an open batch for a closed channel. Uploads carry the
 generation of the snapshot that authenticated and admitted them; the actor
-refuses one whose channel became live later (`since`). The reply lists
+refuses one whose destination became live or was restored later (`since`). The reply lists
 disconnected accounts and up to 1024 kick details, with exact `kicked_count` and
 `kicked_truncated`; applied state proof is never truncated. [5](#source-5) [2](#source-2)
 
@@ -68,9 +62,9 @@ fallback; artifact HTTP uses reqwest's Unix socket support with origin
 `http://airc.local`. `FEATURES` lists implemented features; both binaries print
 it through `features`. `client-presence` covers JSONL WHO/away/back and
 away-notify negotiation; `server-presence` covers explicit AWAY, WHO and
-away-notify; `channel-add-reload`, `channel-delete-reload`, `client-topic` and
-`named-channels` cover reload additions, explicit deletion, JSONL version 2
-`topic` and named channel controls. Live
+away-notify. `channel-add-reload`, `channel-delete-reload` and
+`channel-archive-reload` cover managed lifecycle. `client-topic` and
+`named-channels` cover JSONL version 2 topic and named channel controls. Live
 control status uses the same build's list. [6](#source-6) [7](#source-7) [8](#source-8)
 
 [FACT] Tests run a Unix-only server with no TCP address, check 0600 sockets,
@@ -101,4 +95,4 @@ successor, and startup purges only listed names.
 7. <a id="source-7"></a> [src/transport.rs](../../src/transport.rs#L42-L59) — `connect_unix`.
 8. <a id="source-8"></a> [src/lib.rs](../../src/lib.rs#L11-L48) — `FEATURES` and `feature_probe`; `features` commands in `src/bin/aircd.rs` and `src/bin/airc.rs`.
 9. <a id="source-9"></a> [tests/managed.rs](../../tests/managed.rs#L90-L1254) — transport, sockets, configuration, probe, control, channel addition, ACL removal and deletion tests.
-10. <a id="source-10"></a> [src/store.rs](../../src/store.rs#L64-L150) — `open`, `change_channels`; `purge` at L476–485; startup test at L666–712.
+10. <a id="source-10"></a> [src/store.rs](../../src/store.rs#L64-L150) — `open`, `change_channels`, and `channel_status`. `src/store/channel_lifecycle.rs` implements the schema migration and transitions.

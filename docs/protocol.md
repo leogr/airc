@@ -260,6 +260,13 @@ BETWEEN, and the anchor with alternating neighbors for AROUND. A short page is
 therefore not the end: continue until an empty batch.
 Results are in ascending sequence order. JOIN/PART/MODE/typing events are not stored.
 
+The private deployment controller can archive and later restore a channel.
+An archive closes admission and sends ordinary IRC KICK messages with the
+reason `Channel archived`. Current participants can keep using their other
+channels. Restored channels use their current ACL and require a new JOIN.
+Their retained messages, pins and published files keep the original IDs and
+can outlive ordinary retention. [Controller interface](operations.md#managed-deployment-interfaces)
+
 The local extension `FAIL CHATHISTORY HISTORY_LOST` reports a missing msgid,
 including expired references. It does not silently return a partial catch-up.
 Timestamp queries cannot prove completeness across retention loss; use message

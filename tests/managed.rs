@@ -4,8 +4,8 @@
 use airc::{
     client::{self, ClientConfig},
     config::{
-        Account, Artifacts, Channel, Config, Limits, MAX_REMOVED_CHANNELS, token_hash,
-        write_private,
+        Account, Artifacts, Channel, ChannelIdentity, Config, Limits, MAX_REMOVED_CHANNELS,
+        token_hash, write_private,
     },
     protocol::{Message, read_line},
     server,
@@ -32,6 +32,9 @@ fn unix_config(dir: &Path) -> Config {
         allow_insecure: false,
         allow_private_messages: false,
         removed_channels: Vec::new(),
+        archived_channels: Vec::new(),
+        restore_channels: Vec::new(),
+        purge_archived_channels: Vec::new(),
         tls: None,
         limits: Limits::default(),
         accounts: ["alice", "bob"]
@@ -363,6 +366,7 @@ fn both_binaries_print_the_same_feature_probe() {
         "client-artifact-unix",
         "channel-add-reload",
         "channel-delete-reload",
+        "channel-archive-reload",
         "client-topic",
         "named-channels",
         "named-delivery",
@@ -1219,14 +1223,272 @@ async fn reload_deletes_a_listed_channel_that_stays_deleted_after_restart() {
     server.shutdown().await.unwrap();
 }
 
+#[tokio::test]
+async fn channel_archive_restores_the_original_history_and_purges_by_identity() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = unix_config(dir.path());
+    let control_dir = dir.path().join("control");
+    std::fs::create_dir(&control_dir).unwrap();
+    let socket = control_dir.join("control.sock");
+    config.control_unix = Some(socket.clone());
+    config.membership_generation = Some(1);
+    config.limits.history_per_channel = 3;
+    config.artifacts.as_mut().unwrap().per_channel = 1;
+    config.channels.push(Channel {
+        name: "#ops".into(),
+        members: vec!["alice".into(), "bob".into()],
+        operators: vec!["bob".into()],
+        moderated: false,
+    });
+    let file = dir.path().join("server.toml");
+    render(&file, &config);
+    let load_status = r##"{"op":"channel_status","channel":"#ops"}"##;
+    let reload = r#"{"op":"reload"}"#;
+    let server = server::start_file(&file).await.unwrap();
+    let status = control(&socket, load_status).await;
+    assert_eq!(status["result"]["state"], "active", "{status}");
+    let id = status["result"]["id"].as_str().unwrap().to_owned();
+    assert!(uuid::Uuid::parse_str(&id).is_ok());
+    let mut bob = client::connect(&member(dir.path(), &config, "bob"))
+        .await
+        .unwrap();
+    bob.outbound
+        .send(vec![Message::new("JOIN", ["#ops"])])
+        .await
+        .unwrap();
+    while command_on(&mut bob, "JOIN").await.params[0] != "#ops" {}
+    bob.outbound
+        .send(vec![Message::new("CAP", ["REQ", "airc.dev/channel-pins"])])
+        .await
+        .unwrap();
+    assert_eq!(command_on(&mut bob, "CAP").await.params[1], "ACK");
+    bob.outbound
+        .send(vec![Message::new("PRIVMSG", ["#ops", "sealed history"])])
+        .await
+        .unwrap();
+    let original = command_on(&mut bob, "PRIVMSG").await;
+    let msgid = &original.tags["msgid"];
+    let mut reply = Message::new("PRIVMSG", ["#ops", "sealed reply"]);
+    reply.tags.insert("+reply".into(), msgid.clone());
+    bob.outbound
+        .send(vec![
+            reply,
+            Message::new("PINS", ["ADD", "#ops", msgid]),
+            Message::new("TOPIC", ["#ops", "sealed topic"]),
+        ])
+        .await
+        .unwrap();
+    let original_reply = command_on(&mut bob, "PRIVMSG").await;
+    assert_eq!(command_on(&mut bob, "PINS").await.params[0], "ACK");
+    assert_eq!(command_on(&mut bob, "PINS").await.params[0], "UPDATE");
+    assert_eq!(
+        command_on(&mut bob, "TOPIC").await.params[1],
+        "sealed topic"
+    );
+    let bob_config = member(dir.path(), &config, "bob");
+    let uploaded = client::upload_bytes(&bob_config, "#ops", "kept.txt", b"sealed bytes".to_vec())
+        .await
+        .unwrap();
+    let artifact_id = uploaded["id"].as_str().unwrap();
+    let announcement = command_on(&mut bob, "PRIVMSG").await;
+    assert!(announcement.params[1].contains(uploaded["url"].as_str().unwrap()));
+    let mut archive = config.clone();
+    archive.membership_generation = Some(2);
+    archive.channels.retain(|channel| channel.name != "#ops");
+    let identity = ChannelIdentity {
+        name: "#ops".into(),
+        id: id.clone(),
+    };
+    archive.archived_channels = vec![identity.clone()];
+    let archive_bytes = render(&file, &archive);
+    let result = control(&socket, reload).await;
+    assert_eq!(result["ok"], true, "{result}");
+    assert_eq!(
+        command_on(&mut bob, "KICK").await.params,
+        ["#ops", "bob", "Channel archived"]
+    );
+    let archived = control(&socket, load_status).await;
+    assert_eq!(archived["result"]["state"], "archived", "{archived}");
+    assert_eq!(archived["result"]["id"], id);
+    assert_eq!(archived["result"]["applied_generation"], 2);
+    assert_eq!(archived["result"]["config_sha256"], sha256(&archive_bytes));
+    assert!(
+        client::download(&bob_config, artifact_id, &dir.path().join("closed.txt"))
+            .await
+            .is_err()
+    );
+    drop(bob);
+    server.shutdown().await.unwrap();
+    let db = rusqlite::Connection::open(&config.database).unwrap();
+    // Simulate 60 elapsed days at the retention predicates without changing
+    // the machine clock or rewriting the original wire frames in storage.
+    let aged = (chrono::Utc::now() - chrono::Duration::days(60))
+        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    db.execute("UPDATE messages SET time=?1 WHERE channel='#ops'", [&aged])
+        .unwrap();
+    db.execute("UPDATE artifacts SET time=?1 WHERE channel='#ops'", [&aged])
+        .unwrap();
+    drop(db);
+
+    let server = server::start_file(&file).await.unwrap();
+    let archived = control(&socket, load_status).await;
+    assert_eq!(archived["result"]["state"], "archived");
+    assert_eq!(archived["result"]["id"], id);
+    let mut restore = config.clone();
+    let ops = restore.channels.last_mut().unwrap();
+    ops.members = vec!["alice".into()];
+    ops.operators.clear();
+    restore.membership_generation = Some(3);
+    restore.restore_channels = vec![identity.clone()];
+    render(&file, &restore);
+    let result = control(&socket, reload).await;
+    assert_eq!(result["ok"], true, "{result}");
+    let alice_config = member(dir.path(), &config, "alice");
+    let mut alice = client::connect(&alice_config).await.unwrap();
+    alice
+        .outbound
+        .send(vec![Message::new("JOIN", ["#ops"])])
+        .await
+        .unwrap();
+    while command_on(&mut alice, "JOIN").await.params[0] != "#ops" {}
+    assert_eq!(
+        command_on(&mut alice, "332").await.params[2],
+        "sealed topic"
+    );
+    alice
+        .outbound
+        .send(vec![Message::new("CAP", ["REQ", "airc.dev/channel-pins"])])
+        .await
+        .unwrap();
+    assert_eq!(command_on(&mut alice, "CAP").await.params[1], "ACK");
+    let rows = history_page(&mut alice, "#ops").await;
+    assert_eq!(rows.len(), 3);
+    for (row, original) in rows.iter().zip([original, original_reply, announcement]) {
+        assert_eq!(row.tags["msgid"], original.tags["msgid"]);
+        assert_eq!(row.tags["time"], original.tags["time"]);
+        assert_eq!(row.params, original.params);
+    }
+    assert_eq!(&rows[1].tags["+reply"], &rows[0].tags["msgid"]);
+    assert!(rows[0].tags["airc.dev/pin"].ends_with(":1"));
+    let mut bob = client::connect(&member(dir.path(), &config, "bob"))
+        .await
+        .unwrap();
+    bob.outbound
+        .send(vec![Message::new("JOIN", ["#ops"])])
+        .await
+        .unwrap();
+    assert_eq!(command_on(&mut bob, "403").await.params[1], "#ops");
+    assert!(
+        client::download(&bob_config, artifact_id, &dir.path().join("revoked.txt"))
+            .await
+            .is_err()
+    );
+    // Four live messages and two new artifacts cross both count limits.
+    for text in ["new one", "new two"] {
+        alice
+            .outbound
+            .send(vec![Message::new("PRIVMSG", ["#ops", text])])
+            .await
+            .unwrap();
+        assert_eq!(command_on(&mut alice, "PRIVMSG").await.params[1], text);
+    }
+    for name in ["new-one.txt", "new-two.txt"] {
+        client::upload_bytes(&alice_config, "#ops", name, name.as_bytes().to_vec())
+            .await
+            .unwrap();
+        assert!(command_on(&mut alice, "PRIVMSG").await.params[1].contains(name));
+    }
+    let replayed = history_page(&mut alice, "#ops").await;
+    assert_eq!(replayed.len(), 6);
+    assert_eq!(replayed[0].tags["msgid"], rows[0].tags["msgid"]);
+    assert!(replayed[0].tags["airc.dev/pin"].ends_with(":1"));
+    assert_eq!(replayed[3].params[1], "new two");
+    let destination = dir.path().join("restored.txt");
+    client::download(&alice_config, artifact_id, &destination)
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read(destination).unwrap(), b"sealed bytes");
+
+    let artifacts = config
+        .artifacts
+        .as_ref()
+        .unwrap()
+        .listen_unix
+        .as_ref()
+        .unwrap();
+    let held = held_upload(artifacts, "artifacts", "#ops", "alice").await;
+    archive.membership_generation = Some(4);
+    render(&file, &archive);
+    assert_eq!(control(&socket, reload).await["ok"], true);
+    assert_eq!(
+        command_on(&mut alice, "KICK").await.params[2],
+        "Channel archived"
+    );
+    restore.membership_generation = Some(5);
+    render(&file, &restore);
+    assert_eq!(control(&socket, reload).await["ok"], true);
+    alice
+        .outbound
+        .send(vec![Message::new("JOIN", ["#ops"])])
+        .await
+        .unwrap();
+    while command_on(&mut alice, "JOIN").await.params[0] != "#ops" {}
+    let (status, _, _) = finish_upload(held).await;
+    assert_eq!(status, 404);
+    assert_eq!(history_page(&mut alice, "#ops").await.len(), 6);
+
+    archive.membership_generation = Some(6);
+    render(&file, &archive);
+    assert_eq!(control(&socket, reload).await["ok"], true);
+    archive.membership_generation = Some(7);
+    archive.archived_channels.clear();
+    archive.purge_archived_channels = vec![ChannelIdentity {
+        name: "#ops".into(),
+        id: uuid::Uuid::new_v4().to_string(),
+    }];
+    render(&file, &archive);
+    assert_eq!(control(&socket, reload).await["ok"], false);
+    assert_eq!(
+        control(&socket, load_status).await["result"]["state"],
+        "archived"
+    );
+    archive.purge_archived_channels = vec![identity];
+    render(&file, &archive);
+    assert_eq!(control(&socket, reload).await["ok"], true);
+    let purged = control(&socket, load_status).await;
+    assert_eq!(purged["result"]["state"], "purged");
+    assert_eq!(purged["result"]["id"], id);
+    drop(alice);
+    drop(bob);
+    server.shutdown().await.unwrap();
+
+    let server = server::start_file(&file).await.unwrap();
+    assert_eq!(
+        control(&socket, load_status).await["result"]["state"],
+        "purged"
+    );
+    config.membership_generation = Some(8);
+    render(&file, &config);
+    assert_eq!(control(&socket, reload).await["ok"], true);
+    let recreated = control(&socket, load_status).await;
+    assert_eq!(recreated["result"]["state"], "active");
+    assert_ne!(recreated["result"]["id"], id);
+    server.shutdown().await.unwrap();
+}
+
 /// Open one artifact request with `Expect: 100-continue` and wait for the
 /// server's `100 Continue`: hyper sends it only once the handler starts
 /// reading the body, after authentication, admission and the upload permit.
-async fn held_upload(socket: &Path, route: &str, channel: &str) -> tokio::net::UnixStream {
+async fn held_upload(
+    socket: &Path,
+    route: &str,
+    channel: &str,
+    account: &str,
+) -> tokio::net::UnixStream {
     use tokio::io::AsyncReadExt;
     let mut http = tokio::net::UnixStream::connect(socket).await.unwrap();
     let head = format!(
-        "POST /v1/channels/{}/{route} HTTP/1.1\r\nHost: airc.local\r\nAuthorization: Bearer bob:{TOKEN}\r\nX-AIRC-Filename: late.png\r\nContent-Length: 8\r\nExpect: 100-continue\r\nConnection: close\r\n\r\n",
+        "POST /v1/channels/{}/{route} HTTP/1.1\r\nHost: airc.local\r\nAuthorization: Bearer {account}:{TOKEN}\r\nX-AIRC-Filename: late.png\r\nContent-Length: 8\r\nExpect: 100-continue\r\nConnection: close\r\n\r\n",
         channel.replace('#', "%23")
     );
     http.write_all(head.as_bytes()).await.unwrap();
@@ -1301,9 +1563,9 @@ async fn an_upload_admitted_before_deletion_never_lands_in_a_recreated_channel()
     while command_on(&mut bob, "JOIN").await.params[0] != "#ops" {}
     // Staged and published uploads to #ops, and one to the unrelated #space,
     // are each admitted at generation 1 and wait for their bodies.
-    let staged = held_upload(&artifacts, "staged", "#ops").await;
-    let published = held_upload(&artifacts, "artifacts", "#ops").await;
-    let unrelated = held_upload(&artifacts, "artifacts", "#space").await;
+    let staged = held_upload(&artifacts, "staged", "#ops", "bob").await;
+    let published = held_upload(&artifacts, "artifacts", "#ops", "bob").await;
+    let unrelated = held_upload(&artifacts, "artifacts", "#space", "bob").await;
     // Delete #ops, recreate the name, and rejoin it.
     let mut deleted = config.clone();
     deleted.channels.retain(|c| c.name != "#ops");
@@ -1333,7 +1595,7 @@ async fn an_upload_admitted_before_deletion_never_lands_in_a_recreated_channel()
         assert!(body.contains("deleted or replaced"), "{body}");
     }
     assert_eq!(finish_upload(unrelated).await.0, 201);
-    let fresh = held_upload(&artifacts, "staged", "#ops").await;
+    let fresh = held_upload(&artifacts, "staged", "#ops", "bob").await;
     assert_eq!(finish_upload(fresh).await.0, 201);
     assert!(history_page(&mut bob, "#ops").await.is_empty());
     server.shutdown().await.unwrap();

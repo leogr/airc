@@ -65,6 +65,7 @@ pub(super) enum Event {
 /// the server's own file, with the SHA-256 of exactly those bytes.
 pub(super) enum ControlOp {
     Status,
+    ChannelStatus(String),
     Reload(std::result::Result<Box<(Config, String)>, String>),
 }
 

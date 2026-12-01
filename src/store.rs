@@ -2,7 +2,11 @@ use crate::{config::Config, protocol::Message};
 use anyhow::{Result, ensure};
 use rusqlite::{Connection, params};
 
+mod channel_lifecycle;
+mod history;
 mod pins;
+
+pub(crate) use history::{Trim, timestamp};
 pub(crate) use pins::PinChange;
 
 pub struct Store {
@@ -17,6 +21,16 @@ pub struct Entry {
     pub seq: i64,
     pub id: String,
     pub time: String,
+}
+
+impl Entry {
+    fn from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            seq: row.get(0)?,
+            id: row.get(1)?,
+            time: row.get(2)?,
+        })
+    }
 }
 
 pub struct Artifact {
@@ -79,12 +93,11 @@ impl Store {
         // Version 3 adds no columns: it marks rows that may hold multiline text,
         // which older binaries cannot replay, so they refuse the database.
         // Version 4 adds staged artifacts and artifact owner/message columns.
-        ensure!(version <= 5, "database schema is newer than this binary");
+        ensure!(version <= 6, "database schema is newer than this binary");
         db.execute_batch("PRAGMA locking_mode=EXCLUSIVE; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;")?;
         let tx = db.transaction()?;
         tx.execute_batch("CREATE TABLE IF NOT EXISTS messages (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, channel TEXT NOT NULL, time TEXT NOT NULL, message TEXT NOT NULL);
             CREATE INDEX IF NOT EXISTS messages_channel ON messages(channel, seq);
-            CREATE INDEX IF NOT EXISTS messages_channel_time ON messages(channel, time);
             CREATE TABLE IF NOT EXISTS channels (name TEXT PRIMARY KEY, moderated INTEGER NOT NULL, topic TEXT NOT NULL DEFAULT '');
             CREATE TABLE IF NOT EXISTS artifacts (id TEXT PRIMARY KEY, channel TEXT NOT NULL, filename TEXT NOT NULL, data BLOB NOT NULL, time TEXT NOT NULL);
             CREATE INDEX IF NOT EXISTS artifacts_channel ON artifacts(channel, time);
@@ -99,19 +112,17 @@ impl Store {
         }
         // Version 5 adds shared pins with foreign keys to the originals.
         pins::install(&tx)?;
-        tx.execute_batch("PRAGMA user_version=5;")?;
+        if version < 6 {
+            channel_lifecycle::migrate(&tx)?;
+        }
+        history::install(&tx)?;
+        tx.execute_batch("PRAGMA user_version=6;")?;
         // Expired staged rows never become visible; drop them with their bytes.
         tx.execute("DELETE FROM staged WHERE expires < ?1", [now()])?;
         // Startup honors the same explicit deletion intent as reload, so a
         // crash before or after a reload commit converges; repeating it is
         // harmless. Configured channels are never listed (validated).
-        purge(&tx, &config.removed_channels)?;
-        for c in &config.channels {
-            tx.execute(
-                "INSERT OR IGNORE INTO channels(name, moderated) VALUES (?1, ?2)",
-                params![crate::protocol::fold(&c.name), c.moderated],
-            )?;
-        }
+        channel_lifecycle::apply(&tx, config, &history_cutoff(config.limits.history_days))?;
         pins::take_removals(&tx)?;
         tx.commit()?;
         Ok(Self {
@@ -125,6 +136,10 @@ impl Store {
         channel_row(&self.db, name)
     }
 
+    pub fn channel_status(&self, name: &str) -> Result<Option<(String, String)>> {
+        channel_lifecycle::status(&self.db, name)
+    }
+
     /// Prepare one reload's catalog change in a single transaction: purge the
     /// explicitly removed channels, add the new ones (existing rows keep their
     /// topic, moderation, bans and history) and load each addition's stored
@@ -132,25 +147,20 @@ impl Store {
     /// a purge never outlives a failed addition.
     pub fn change_channels<T>(
         &mut self,
-        removed: &[String],
+        config: &Config,
         added: &[crate::config::Channel],
         ban_limit: usize,
         mut load: impl FnMut(&crate::config::Channel, (bool, String), Vec<Ban>) -> Result<T>,
     ) -> Result<Vec<T>> {
+        let cutoff = self.cutoff();
         let tx = self.db.transaction()?;
-        purge(&tx, removed)?;
-        if !removed.is_empty() {
-            // Removed channels cease to exist in the actor. Their cascade
-            // signals do not belong to a future same-name channel.
-            pins::take_removals(&tx)?;
-        }
+        channel_lifecycle::apply(&tx, config, &cutoff)?;
+        // Closing channels cease to exist in the actor. Their cascade
+        // signals do not belong to a future live incarnation.
+        pins::take_removals(&tx)?;
         let mut loaded = Vec::with_capacity(added.len());
         for channel in added {
             let key = crate::protocol::fold(&channel.name);
-            tx.execute(
-                "INSERT OR IGNORE INTO channels(name, moderated) VALUES (?1, ?2)",
-                params![key, channel.moderated],
-            )?;
             loaded.push(load(
                 channel,
                 channel_row(&tx, &key)?,
@@ -211,8 +221,7 @@ impl Store {
     }
 
     fn cutoff(&self) -> String {
-        (chrono::Utc::now() - chrono::Duration::days(self.days.into()))
-            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+        history_cutoff(self.days)
     }
 
     pub fn append(
@@ -257,13 +266,14 @@ impl Store {
         // The count limit applies to the pre-prune rows, including expired
         // ones. A missing Nth row is NULL and deletes nothing by count.
         tx.execute(
-            "DELETE FROM messages WHERE channel=?1 AND seq < (
-                SELECT seq FROM messages WHERE channel=?1 ORDER BY seq DESC LIMIT 1 OFFSET ?2
+            "DELETE FROM messages WHERE channel=?1 AND protected=0 AND seq < (
+                SELECT seq FROM messages WHERE channel=?1 AND protected=0 ORDER BY seq DESC LIMIT 1 OFFSET ?2
             )",
             params![channel, self.retention as i64 - 1],
         )?;
         tx.execute(
-            "DELETE FROM messages WHERE channel=?1 AND time < ?2",
+            "DELETE FROM messages INDEXED BY messages_live_channel_time
+             WHERE channel=?1 AND protected=0 AND time < ?2",
             params![channel, cutoff],
         )?;
         let mut keep = None;
@@ -286,7 +296,7 @@ impl Store {
             keep = Some(limit);
         }
         if let Some(keep) = keep {
-            tx.execute("DELETE FROM artifacts WHERE channel=?1 AND (time < ?2 OR id NOT IN (SELECT id FROM artifacts WHERE channel=?1 ORDER BY rowid DESC LIMIT ?3))", params![channel,cutoff,keep as i64])?;
+            tx.execute("DELETE FROM artifacts WHERE channel=?1 AND protected=0 AND (time < ?2 OR id NOT IN (SELECT id FROM artifacts WHERE channel=?1 AND protected=0 ORDER BY rowid DESC LIMIT ?3))", params![channel,cutoff,keep as i64])?;
         }
         let pruned = pins::take_removals(&tx)?;
         tx.commit()?;
@@ -369,7 +379,7 @@ impl Store {
         Ok(self
             .db
             .query_row(
-                "SELECT account,channel,msgid FROM artifacts WHERE id=?1 AND time>=?2",
+                "SELECT account,channel,msgid FROM artifacts WHERE id=?1 AND (protected=1 OR time>=?2)",
                 params![id, self.cutoff()],
                 |r| {
                     Ok(Published {
@@ -382,11 +392,12 @@ impl Store {
             .optional()?)
     }
 
-    /// Retained history index in sequence order, without message bodies.
+    /// Full retained history index for store and actor assertions.
+    #[cfg(test)]
     pub fn history(&self, channel: &str) -> Result<Vec<Entry>> {
         self.history_rows(
             "SELECT seq,id,time FROM messages INDEXED BY messages_channel
-             WHERE channel=?1 AND time>=?2 ORDER BY seq",
+             WHERE channel=?1 AND (protected=1 OR time>=?2) ORDER BY seq",
             params![channel, self.cutoff()],
         )
     }
@@ -396,7 +407,7 @@ impl Store {
     pub fn latest_history(&self, channel: &str, limit: usize) -> Result<Vec<Entry>> {
         let mut rows = self.history_rows(
             "SELECT seq,id,time FROM messages INDEXED BY messages_channel
-             WHERE channel=?1 AND time>=?2 ORDER BY seq DESC LIMIT ?3",
+             WHERE channel=?1 AND (protected=1 OR time>=?2) ORDER BY seq DESC LIMIT ?3",
             params![channel, self.cutoff(), limit as i64],
         )?;
         rows.reverse();
@@ -405,18 +416,12 @@ impl Store {
 
     fn history_rows(&self, sql: &str, args: impl rusqlite::Params) -> Result<Vec<Entry>> {
         let mut stmt = self.db.prepare(sql)?;
-        let rows = stmt.query_map(args, |r| {
-            Ok(Entry {
-                seq: r.get(0)?,
-                id: r.get(1)?,
-                time: r.get(2)?,
-            })
-        })?;
+        let rows = stmt.query_map(args, Entry::from_row)?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
     /// Decode only the selected (page-bounded) history messages.
-    pub fn messages(&self, entries: &[&Entry]) -> Result<Vec<Message>> {
+    pub fn messages(&self, entries: &[Entry]) -> Result<Vec<Message>> {
         let mut stmt = self
             .db
             .prepare("SELECT message FROM messages WHERE seq=?1")?;
@@ -434,7 +439,7 @@ impl Store {
         Ok(self
             .db
             .query_row(
-                "SELECT channel,filename,data FROM artifacts WHERE id=?1 AND time>=?2",
+                "SELECT channel,filename,data FROM artifacts WHERE id=?1 AND (protected=1 OR time>=?2)",
                 params![id, self.cutoff()],
                 |r| {
                     Ok(Artifact {
@@ -450,13 +455,24 @@ impl Store {
     pub fn prune(&mut self) -> Result<Vec<String>> {
         let cutoff = self.cutoff();
         let tx = self.db.transaction()?;
-        tx.execute("DELETE FROM messages WHERE time < ?1", [&cutoff])?;
-        tx.execute("DELETE FROM artifacts WHERE time < ?1", [&cutoff])?;
+        tx.execute(
+            "DELETE FROM messages WHERE protected=0 AND time < ?1",
+            [&cutoff],
+        )?;
+        tx.execute(
+            "DELETE FROM artifacts WHERE protected=0 AND time < ?1",
+            [&cutoff],
+        )?;
         tx.execute("DELETE FROM staged WHERE expires < ?1", [now()])?;
         let pruned = pins::take_removals(&tx)?;
         tx.commit()?;
         Ok(pruned)
     }
+}
+
+fn history_cutoff(days: u32) -> String {
+    (chrono::Utc::now() - chrono::Duration::days(days.into()))
+        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
 
 fn channel_row(db: &Connection, name: &str) -> Result<(bool, String)> {
@@ -509,6 +525,226 @@ mod tests {
         Store::open(&config(dir)).unwrap()
     }
 
+    #[test]
+    fn archive_inventory_accepts_the_channel_after_1024_archives() {
+        use crate::config::{Channel, ChannelIdentity, MAX_REMOVED_CHANNELS};
+
+        let directory = tempfile::tempdir().unwrap();
+        let mut config = config(directory.path());
+        config.channels = ["#space", "#work"]
+            .map(|name| Channel {
+                name: name.into(),
+                members: vec!["alice".into()],
+                operators: vec![],
+                moderated: false,
+            })
+            .to_vec();
+        let mut store = Store::open(&config).unwrap();
+        let tx = store.db.transaction().unwrap();
+        for n in 0..MAX_REMOVED_CHANNELS {
+            let entry = ChannelIdentity {
+                name: format!("#closed-{n}"),
+                id: id(n),
+            };
+            tx.execute(
+                "INSERT INTO channels(name,moderated) VALUES (?1,0)",
+                [&entry.name],
+            )
+            .unwrap();
+            tx.execute(
+                "INSERT INTO channel_lifecycle(name,id,state) VALUES (?1,?2,'archived')",
+                params![&entry.name, &entry.id],
+            )
+            .unwrap();
+            config.archived_channels.push(entry);
+        }
+        tx.commit().unwrap();
+        let (work_id, state) = store.channel_status("#work").unwrap().unwrap();
+        assert_eq!(state, "active");
+        config.channels.pop();
+        config.archived_channels.push(ChannelIdentity {
+            name: "#work".into(),
+            id: work_id.clone(),
+        });
+        config.validate().unwrap();
+        let changes = store
+            .change_channels(&config, &[], 10, |_, _, _| Ok(()))
+            .unwrap();
+        assert!(changes.is_empty());
+        drop(store);
+
+        let reopened = Store::open(&config).unwrap();
+        assert_eq!(
+            reopened.channel_status("#work").unwrap().unwrap(),
+            (work_id, "archived".into())
+        );
+        for entry in &config.archived_channels[..MAX_REMOVED_CHANNELS] {
+            assert_eq!(
+                reopened.channel_status(&entry.name).unwrap().unwrap(),
+                (entry.id.clone(), "archived".into())
+            );
+        }
+    }
+
+    #[test]
+    fn bounded_history_keeps_sequence_semantics_with_protected_and_unsorted_times() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = open(directory.path());
+        for (id, second) in [("a", 3), ("b", 2), ("c", 2), ("d", 4), ("e", 1)] {
+            let time = format!("2020-01-01T00:00:0{second}.000Z");
+            store.db.execute(
+                "INSERT INTO messages(id,channel,time,message,protected) VALUES (?1,'#work',?2,'{}',1)",
+                params![id, time],
+            ).unwrap();
+        }
+        store.db.execute(
+            "INSERT INTO messages(id,channel,time,message) VALUES ('expired','#work','2020-01-01T00:00:04.000Z','{}')",
+            [],
+        ).unwrap();
+        let time = "timestamp=2020-01-01T00:00:02.000Z";
+        for (sub, reference, second, limit, ids, trim) in [
+            ("LATEST", "*", None, 2, vec!["d", "e"], Trim::Backward),
+            ("LATEST", time, None, 3, vec!["a", "d"], Trim::Backward),
+            ("BEFORE", time, None, 3, vec!["e"], Trim::Backward),
+            ("AFTER", "msgid=b", None, 2, vec!["c", "d"], Trim::Forward),
+            (
+                "AROUND",
+                time,
+                None,
+                3,
+                vec!["a", "b", "c"],
+                Trim::Around(0),
+            ),
+            (
+                "AROUND",
+                "msgid=e",
+                None,
+                3,
+                vec!["c", "d", "e"],
+                Trim::Around(2),
+            ),
+            (
+                "BETWEEN",
+                "msgid=c",
+                Some(time),
+                1,
+                vec!["e"],
+                Trim::Backward,
+            ),
+        ] {
+            let (rows, actual_trim) = store
+                .history_page("#work", sub, reference, second, limit)
+                .unwrap();
+            assert_eq!(
+                rows.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(),
+                ids
+            );
+            assert_eq!(actual_trim, trim);
+        }
+        assert!(
+            store
+                .history_page("#work", "AFTER", "msgid=expired", None, 3)
+                .is_err()
+        );
+        // A broad time range still returns d before the later-inserted bulk
+        // rows whose timestamps place them earlier in the time index.
+        store
+            .db
+            .execute(
+                "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<1100)
+             INSERT INTO messages(id,channel,time,message,protected)
+             SELECT 'bulk-' || i,'#work','2020-01-01T00:00:03.000Z','{}',1 FROM n",
+                [],
+            )
+            .unwrap();
+        let (rows, trim) = store.history_page("#work", "AFTER", time, None, 2).unwrap();
+        assert_eq!(
+            rows.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(),
+            ["a", "d"]
+        );
+        assert_eq!(trim, Trim::Forward);
+    }
+
+    #[test]
+    fn timestamp_catchup_backfills_channel_ordinals_and_keeps_sequence_order() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = open(directory.path());
+        // Recreate the previous schema-6 query index before seeding history.
+        store
+            .db
+            .execute_batch(
+                "DROP TRIGGER IF EXISTS messages_history_ordinal_insert;
+             DROP INDEX messages_history_block_time;",
+            )
+            .unwrap();
+        let has_ordinal: bool = store.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('messages') WHERE name='history_ordinal')",
+            [],
+            |row| row.get(0),
+        ).unwrap();
+        if has_ordinal {
+            store
+                .db
+                .execute_batch("ALTER TABLE messages DROP COLUMN history_ordinal")
+                .unwrap();
+        }
+        store.db.execute_batch(
+            "CREATE INDEX messages_history_block_time ON messages(channel,seq / 1024,time);
+             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<4096)
+             INSERT INTO messages(seq,id,channel,time,message,protected)
+             SELECT 16*i,'old-' || i,'#work','2020-01-01T00:00:01.000Z','{}',1 FROM n;
+             INSERT INTO messages(seq,id,channel,time,message,protected)
+             VALUES (17,'other','#other','2020-01-01T00:00:05.000Z','{}',1);
+             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<1024)
+             INSERT INTO messages(seq,id,channel,time,message,protected)
+             SELECT 1000000+16*i,'new-' || i,'#work',
+                    CASE WHEN i=1 THEN '2020-01-01T00:00:03.000Z' ELSE '2020-01-01T00:00:02.000Z' END,
+                    '{}',1 FROM n;",
+        ).unwrap();
+        drop(store);
+        let mut store = open(directory.path());
+        let ordinal = |store: &Store, id: &str| {
+            store
+                .db
+                .query_row(
+                    "SELECT history_ordinal FROM messages WHERE id=?1",
+                    [id],
+                    |row| row.get::<_, i64>(0),
+                )
+                .unwrap()
+        };
+        assert_eq!(ordinal(&store, "old-4096"), 4096);
+        assert_eq!(ordinal(&store, "new-1"), 4097);
+        assert_eq!(ordinal(&store, "other"), 1);
+        let mut work = message("alice");
+        store.append("#work", &mut work, None).unwrap();
+        let mut other = message("alice");
+        store.append("#other", &mut other, None).unwrap();
+        assert_eq!(ordinal(&store, &work.tags["msgid"]), 5121);
+        assert_eq!(ordinal(&store, &other.tags["msgid"]), 2);
+        store
+            .db
+            .execute("DELETE FROM messages WHERE id='old-20'", [])
+            .unwrap();
+        drop(store);
+        let store = open(directory.path());
+        assert_eq!(ordinal(&store, &work.tags["msgid"]), 5121);
+        let (rows, trim) = store
+            .history_page(
+                "#work",
+                "AFTER",
+                "timestamp=2020-01-01T00:00:01.000Z",
+                None,
+                2,
+            )
+            .unwrap();
+        assert_eq!(
+            rows.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(),
+            ["new-1", "new-2"]
+        );
+        assert_eq!(trim, Trim::Forward);
+    }
+
     fn config(dir: &std::path::Path) -> Config {
         Config {
             server_name: "test.airc".into(),
@@ -520,6 +756,9 @@ mod tests {
             allow_insecure: false,
             allow_private_messages: false,
             removed_channels: Vec::new(),
+            archived_channels: Vec::new(),
+            restore_channels: Vec::new(),
+            purge_archived_channels: Vec::new(),
             tls: None,
             limits: Limits::default(),
             accounts: vec![crate::config::Account {
@@ -565,10 +804,26 @@ mod tests {
             let rows = store.latest_history("#work", 1).unwrap();
             assert_eq!(rows.len(), 1);
             assert_eq!(rows[0].id, oldest.tags["msgid"]);
-            // Recreate a schema-4 database from before the additive index.
+            // Recreate the schema-5 layout used by v0.3.0, including its
+            // channel/time index, then open it through the real migration.
             store
                 .db
-                .execute_batch("DROP INDEX messages_channel_time")
+                .execute_batch(
+                    "DROP INDEX messages_live_channel;
+                     DROP INDEX messages_live_channel_time;
+                     DROP INDEX messages_live_time;
+                     DROP INDEX messages_history_time;
+                     DROP TRIGGER messages_history_ordinal_insert;
+                     DROP INDEX messages_history_block_time;
+                     ALTER TABLE messages DROP COLUMN history_ordinal;
+                     DROP INDEX artifacts_live_channel;
+                     DROP INDEX artifacts_live_time;
+                     ALTER TABLE messages DROP COLUMN protected;
+                     ALTER TABLE artifacts DROP COLUMN protected;
+                     DROP TABLE channel_lifecycle;
+                     CREATE INDEX messages_channel_time ON messages(channel,time);
+                     PRAGMA user_version=5;",
+                )
                 .unwrap();
         }
 
@@ -587,7 +842,7 @@ mod tests {
             .db
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 5);
+        assert_eq!(version, 6);
     }
 
     #[test]
@@ -729,6 +984,9 @@ mod tests {
                 })
                 .collect(),
             removed_channels: removed.iter().map(|name| (*name).into()).collect(),
+            archived_channels: Vec::new(),
+            restore_channels: Vec::new(),
+            purge_archived_channels: Vec::new(),
             ..config(dir.path())
         };
         let mut store = Store::open(&catalog(&["#a", "#b"], &[])).unwrap();
@@ -773,9 +1031,9 @@ mod tests {
             .db
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 5);
+        assert_eq!(version, 6);
         drop(store);
-        // Reopening an existing version-4 database adds nothing twice.
+        // Opening the migrated database again leaves the schema intact.
         let store = open(dir.path());
         assert!(store.published(&id(1)).unwrap().is_none());
     }

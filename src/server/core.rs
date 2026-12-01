@@ -4,9 +4,9 @@ use crate::{
     config::Config,
     pins as pin_protocol,
     protocol::{MAX_TAGS, Message, NICK_REGAIN, STATE_CHANGE_TAG, fold, valid_channel, valid_nick},
-    store::{Ban, Entry, StageRefusal, Store},
+    store::{Ban, StageRefusal, Store, Trim, timestamp},
 };
-use anyhow::{Result, bail, ensure};
+use anyhow::{Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
@@ -179,6 +179,9 @@ pub(super) fn reloadable_baseline(config: &Config) -> Result<serde_json::Value> 
             "accounts",
             "channels",
             "removed_channels",
+            "archived_channels",
+            "restore_channels",
+            "purge_archived_channels",
             "membership_generation",
         ] {
             fields.remove(reloadable);
@@ -220,6 +223,7 @@ impl State {
     fn control(&mut self, op: ControlOp) -> serde_json::Value {
         match op {
             ControlOp::Status => serde_json::json!({"ok": true, "result": self.status()}),
+            ControlOp::ChannelStatus(channel) => self.channel_status(&channel),
             ControlOp::Reload(Err(error)) => control_failure("INVALID_CONFIG", &error),
             ControlOp::Reload(Ok(loaded)) => {
                 let (config, digest) = *loaded;
@@ -259,6 +263,27 @@ impl State {
         })
     }
 
+    fn channel_status(&self, channel: &str) -> serde_json::Value {
+        if !valid_channel(channel) || channel != fold(channel) {
+            return control_failure("INVALID_REQUEST", "expected a canonical channel name");
+        }
+        let current = match self.store.channel_status(channel) {
+            Ok(current) => current,
+            Err(error) => return control_failure("STORAGE_ERROR", &error.to_string()),
+        };
+        let (id, state) = current
+            .filter(|(_, state)| state != "active" || self.channels.contains_key(channel))
+            .map_or((None, "absent".into()), |(id, state)| (Some(id), state));
+        serde_json::json!({"ok": true, "result": {
+            "channel": channel,
+            "id": id,
+            "state": state,
+            "applied_generation": self.config.membership_generation,
+            "config_sha256": self.digest,
+            "incarnation": self.incarnation,
+        }})
+    }
+
     /// Apply accounts and channel membership atomically, then revoke live
     /// authority that the new membership no longer grants.
     fn reload(&mut self, new: Config, digest: String) -> serde_json::Value {
@@ -268,16 +293,20 @@ impl State {
         if reloadable_baseline(&new).ok().as_ref() != Some(baseline) {
             return control_failure(
                 "RESTART_REQUIRED",
-                "only accounts, channel additions/deletions/members/operators and membership_generation reload",
+                "only accounts, channel lifecycle/membership and membership_generation reload",
             );
         }
         // Compare with the currently applied catalog, not the startup baseline:
         // A -> A+B -> A+C must refuse dropping B unless removed_channels lists
         // it. Exact spelling is stable even when the generic config uses
         // mixed-case names, so a rename is never a deletion.
-        let deleted = |name: &str| new.removed_channels.iter().any(|r| *r == fold(name));
+        let closing = |name: &str| {
+            let key = fold(name);
+            new.removed_channels.contains(&key)
+                || new.archived_channels.iter().any(|r| r.name == key)
+        };
         if self.config.channels.iter().any(|old| {
-            !deleted(&old.name)
+            !closing(&old.name)
                 && !new
                     .channels
                     .iter()
@@ -285,7 +314,7 @@ impl State {
         }) {
             return control_failure(
                 "RESTART_REQUIRED",
-                "reload cannot rename an applied channel or remove one not listed in removed_channels",
+                "reload cannot rename or close an applied channel without explicit intent",
             );
         }
         let applied = self.config.membership_generation.unwrap_or(0);
@@ -313,17 +342,14 @@ impl State {
             .collect::<Vec<_>>();
         // Purges and additions, with every stored-state load an addition
         // needs, commit together or not at all.
-        let prepared = self.store.change_channels(
-            &new.removed_channels,
-            &additions,
-            ban::MAX_BANS,
-            |channel, row, bans| {
-                Ok((
-                    fold(&channel.name),
-                    Channel::new(channel, row, bans, generation)?,
-                ))
-            },
-        );
+        let prepared =
+            self.store
+                .change_channels(&new, &additions, ban::MAX_BANS, |channel, row, bans| {
+                    Ok((
+                        fold(&channel.name),
+                        Channel::new(channel, row, bans, generation)?,
+                    ))
+                });
         let prepared = match prepared {
             Ok(prepared) => prepared,
             Err(error) => {
@@ -338,6 +364,9 @@ impl State {
         next.accounts = new.accounts;
         next.channels = new.channels;
         next.removed_channels = new.removed_channels;
+        next.archived_channels = new.archived_channels;
+        next.restore_channels = new.restore_channels;
+        next.purge_archived_channels = new.purge_archived_channels;
         next.membership_generation = new.membership_generation;
         let next = Arc::new(next);
         // All fallible store work is committed. Actor state and shared
@@ -347,7 +376,13 @@ impl State {
         let removed = next
             .removed_channels
             .iter()
-            .filter_map(|key| self.channels.remove(key))
+            .map(|name| (name, "Channel deleted"))
+            .chain(
+                next.archived_channels
+                    .iter()
+                    .map(|entry| (&entry.name, "Channel archived")),
+            )
+            .filter_map(|(key, reason)| self.channels.remove(key).map(|channel| (channel, reason)))
             .collect::<Vec<_>>();
         self.channels.extend(prepared);
         self.config = next.clone();
@@ -356,20 +391,20 @@ impl State {
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = next.clone();
         self.digest = Some(digest);
-        // Every joined session of a deleted channel learns of it by KICK.
+        // Every joined session of a closed channel learns of it by KICK.
         let mut deletions = Vec::with_capacity(removed.len());
-        for channel in removed {
+        for (channel, reason) in removed {
             let mut remaining = channel.members.keys().copied().collect::<Vec<_>>();
             while let Some(&id) = remaining.first() {
-                let mut kick = Message::new(
-                    "KICK",
-                    [&channel.name, &self.clients[&id].nick, "Channel deleted"],
-                );
+                let mut kick =
+                    Message::new("KICK", [&channel.name, &self.clients[&id].nick, reason]);
                 kick.prefix = Some(self.config.server_name.clone());
                 self.broadcast(remaining.clone(), kick);
                 remaining.remove(0);
             }
-            deletions.push(channel.name);
+            if reason == "Channel deleted" {
+                deletions.push(channel.name);
+            }
         }
         // A removed account or a changed token hash ends every session of it.
         let token = |config: &Config, name: &str| {
@@ -2236,14 +2271,12 @@ impl State {
             self.fail(id, "CHATHISTORY", "INVALID_PARAMS", &p[1], "Invalid limit");
             return Ok(());
         };
-        let rows = if sub == "LATEST" && p[2] == "*" {
-            self.store.latest_history(&channel, limit)?
-        } else {
-            self.store.history(&channel)?
-        };
-        let selected = select_history(&rows, sub, &p[2], p.get(3).map(String::as_str), limit);
+        let selected =
+            self.store
+                .history_page(&channel, sub, &p[2], p.get(3).map(String::as_str), limit);
         let (selected, trim) = match selected {
             Ok(rows) => rows,
+            Err(e) if e.is::<rusqlite::Error>() => return Err(e),
             Err(e) => {
                 self.fail(
                     id,
@@ -2589,53 +2622,6 @@ fn split_lines(m: &Message) -> Vec<(String, bool)> {
     lines
 }
 
-fn timestamp(reference: &str) -> Result<String> {
-    let raw = reference
-        .strip_prefix("timestamp=")
-        .ok_or_else(|| anyhow::anyhow!("invalid timestamp reference"))?;
-    Ok(chrono::DateTime::parse_from_rfc3339(raw)?
-        .with_timezone(&chrono::Utc)
-        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
-}
-
-enum Reference {
-    Sequence(i64),
-    Time(String),
-    All,
-}
-impl Reference {
-    fn parse(reference: &str, rows: &[Entry], allow_all: bool) -> Result<Self> {
-        if allow_all && reference == "*" {
-            return Ok(Self::All);
-        }
-        if let Some(id) = reference.strip_prefix("msgid=") {
-            let row = rows
-                .iter()
-                .find(|r| r.id == id)
-                .ok_or_else(|| anyhow::anyhow!("history reference no longer retained"))?;
-            Ok(Self::Sequence(row.seq))
-        } else {
-            Ok(Self::Time(timestamp(reference)?))
-        }
-    }
-    fn compare(&self, row: &Entry) -> std::cmp::Ordering {
-        match self {
-            Self::Sequence(seq) => row.seq.cmp(seq),
-            Self::Time(time) => row.time.cmp(time),
-            Self::All => std::cmp::Ordering::Greater,
-        }
-    }
-}
-
-/// Which end of a selected page stays nearest the request's reference.
-#[derive(Clone, Copy, PartialEq, Debug)]
-enum Trim {
-    Forward,
-    Backward,
-    /// Index of the first row at or after an AROUND reference.
-    Around(usize),
-}
-
 /// The contiguous `[start, end)` rows that fit `budget`, always at least one,
 /// grown outward from the end nearest the reference.
 fn page_window(sizes: &[usize], trim: Trim, budget: usize) -> (usize, usize) {
@@ -2667,98 +2653,6 @@ fn page_window(sizes: &[usize], trim: Trim, budget: usize) -> (usize, usize) {
     }
 }
 
-/// Selected rows in ascending order, and which end is nearest the reference.
-fn select_history<'a>(
-    rows: &'a [Entry],
-    sub: &str,
-    reference: &str,
-    second: Option<&str>,
-    limit: usize,
-) -> Result<(Vec<&'a Entry>, Trim)> {
-    use std::cmp::Ordering::{Equal, Greater, Less};
-    let reference = Reference::parse(reference, rows, sub == "LATEST")?;
-    let second = if sub == "BETWEEN" {
-        Some(Reference::parse(
-            second.ok_or_else(|| anyhow::anyhow!("missing second reference"))?,
-            rows,
-            false,
-        )?)
-    } else {
-        None
-    };
-    let mut out = Vec::new();
-    let mut trim = Trim::Backward;
-    match sub {
-        "LATEST" => {
-            for r in rows {
-                if reference.compare(r) == Greater {
-                    out.push(r);
-                }
-            }
-            out = out.into_iter().rev().take(limit).collect();
-            out.reverse();
-        }
-        "BEFORE" => {
-            for r in rows {
-                if reference.compare(r) == Less {
-                    out.push(r);
-                }
-            }
-            out = out.into_iter().rev().take(limit).collect();
-            out.reverse();
-        }
-        "AFTER" => {
-            for r in rows {
-                if reference.compare(r) == Greater {
-                    out.push(r);
-                    if out.len() == limit {
-                        break;
-                    }
-                }
-            }
-            trim = Trim::Forward;
-        }
-        "AROUND" => {
-            let anchor = rows
-                .iter()
-                .position(|r| reference.compare(r) != Less)
-                .unwrap_or(rows.len());
-            let start = anchor
-                .saturating_sub(limit / 2)
-                .min(rows.len().saturating_sub(limit));
-            out = rows.iter().skip(start).take(limit).collect();
-            trim = Trim::Around(anchor - start.min(anchor));
-        }
-        "BETWEEN" => {
-            let second = second.ok_or_else(|| anyhow::anyhow!("missing second reference"))?;
-            for r in rows {
-                let a = reference.compare(r);
-                let b = second.compare(r);
-                if a != Equal && b != Equal && a != b {
-                    out.push(r);
-                }
-            }
-            let reverse = rows
-                .iter()
-                .any(|r| reference.compare(r) == Less && second.compare(r) == Greater);
-            if reverse {
-                out.reverse();
-            }
-            out.truncate(limit);
-            if reverse {
-                out.reverse();
-            }
-            trim = if reverse {
-                Trim::Backward
-            } else {
-                Trim::Forward
-            };
-        }
-        _ => bail!("invalid history operation"),
-    }
-    Ok((out, trim))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2777,6 +2671,9 @@ mod tests {
             allow_insecure: false,
             allow_private_messages: false,
             removed_channels: Vec::new(),
+            archived_channels: Vec::new(),
+            restore_channels: Vec::new(),
+            purge_archived_channels: Vec::new(),
             tls: None,
             limits: Limits::default(),
             accounts: vec![Account {
@@ -2837,6 +2734,9 @@ mod tests {
             allow_insecure: false,
             allow_private_messages: false,
             removed_channels: Vec::new(),
+            archived_channels: Vec::new(),
+            restore_channels: Vec::new(),
+            purge_archived_channels: Vec::new(),
             tls: None,
             limits: Limits::default(),
             accounts: vec![Account {
@@ -2949,6 +2849,9 @@ mod tests {
             allow_insecure: false,
             allow_private_messages: false,
             removed_channels: Vec::new(),
+            archived_channels: Vec::new(),
+            restore_channels: Vec::new(),
+            purge_archived_channels: Vec::new(),
             tls: None,
             limits: Limits::default(),
             accounts: vec![account("alice"), account("bob")],
@@ -3016,6 +2919,9 @@ mod tests {
             allow_insecure: false,
             allow_private_messages: false,
             removed_channels: Vec::new(),
+            archived_channels: Vec::new(),
+            restore_channels: Vec::new(),
+            purge_archived_channels: Vec::new(),
             tls: None,
             limits: Limits::default(),
             accounts: vec![Account {
@@ -3120,6 +3026,9 @@ mod tests {
             allow_insecure: false,
             allow_private_messages: false,
             removed_channels: Vec::new(),
+            archived_channels: Vec::new(),
+            restore_channels: Vec::new(),
+            purge_archived_channels: Vec::new(),
             tls: None,
             limits: Limits::default(),
             accounts: vec![account("alice"), account("bob")],

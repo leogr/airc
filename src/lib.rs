@@ -29,6 +29,7 @@ pub const FEATURES: &[&str] = &[
     "server-presence",
     "channel-add-reload",
     "channel-delete-reload",
+    "channel-archive-reload",
     "client-topic",
     "named-channels",
     "artifact-cli",

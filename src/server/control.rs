@@ -22,6 +22,7 @@ const MAX_REPLY: usize = 1024 * 1024;
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum Request {
     Status,
+    ChannelStatus { channel: String },
     Reload,
 }
 
@@ -64,6 +65,7 @@ async fn handle(
             Ok(request) => {
                 let op = match request {
                     Request::Status => ControlOp::Status,
+                    Request::ChannelStatus { channel } => ControlOp::ChannelStatus(channel),
                     Request::Reload => ControlOp::Reload(match &source {
                         Some(path) => Config::load_with_digest(path)
                             .map(Box::new)
@@ -77,7 +79,7 @@ async fn handle(
             }
             Err(_) => failure(
                 "INVALID_REQUEST",
-                "expected {\"op\":\"status\"} or {\"op\":\"reload\"}",
+                "expected a status, channel_status, or reload request",
             ),
         },
         _ => failure("INVALID_REQUEST", "request exceeds 16 KiB or is incomplete"),

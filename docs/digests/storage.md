@@ -1,6 +1,6 @@
 # Storage, transport and server lifecycle
 
-Verification: `91b94c924aaeec53726626e8b6cb6d23c0932c92` and accompanying changes. Re-read cited symbols when behavior changes.
+Verification: `63a1c94dc1c9fb77beb5b51408ebb8c7523bc9be` and accompanying changes. Re-read cited symbols when behavior changes.
 
 [FACT] Strict TOML configuration validates identifiers, account/channel references,
 resource limits and remote plaintext opt-ins before listeners start. Relative
@@ -21,25 +21,36 @@ page. [2](#source-2) [3](#source-3) [1](#source-1)
 [FACT] SQLite rejects newer schemas and opens with exclusive locking, WAL and
 FULL synchronization. The schema-2 migration adds bans; schema 3 marks multiline
 storage. Schema 5 adds pins with cascading foreign keys to original messages
-and channels. An append sets the UUID and timestamp, prunes below the channel's Nth
-newest sequence, removes expired rows via the channel/time index, and commits
-before broadcast. Expired rows count toward N. Opening a schema-4 database adds
-the index without a version change. Artifact bytes commit with their
-announcement. Pruning does not shrink the database. [4](#source-4) [21](#source-21) [24](#source-24)
+and channels. Schema 6 adds persisted channel incarnations and protection of
+messages and published artifacts. An append sets the UUID and timestamp, applies
+count and age pruning to unprotected rows and commits before broadcast. Expired
+unprotected rows count toward the count limit until pruning. Artifact bytes
+commit with their announcement. Freed pages remain available to SQLite.
+[4](#source-4) [21](#source-21) [24](#source-24) [25](#source-25)
 
-[FACT] CHATHISTORY filters expired rows and decodes only the selected page.
+[FACT] CHATHISTORY filters expired unprotected rows and decodes only the selected page.
 LATEST with `*` walks the sequence index backwards, selects up to its row
 limit after filtering, and restores ascending order. It can inspect more
 entries than it returns when some have expired. TARGETS fetches one row per
-authorized channel. Other forms walk the sequence index forwards to load all
-retained rows. [22](#source-22) [23](#source-23)
+authorized channel. Other forms resolve msgids through the unique index and
+select bounded ranges in sequence order. On first open with ordinal indexing,
+the store numbers retained rows independently for each channel in sequence
+order. A trigger assigns each append the previous surviving ordinal plus one.
+Timestamp ranges walk nonempty blocks of channel ordinals in sequence order
+and step the time index alongside them. An expression index seeks the requested
+timestamps within each block. A full sequence page
+wins immediately. If the time range ends first, the server uses its best
+matching sequences for the requested edge. AROUND fills its window with
+bounded reads on each side of the anchor. [22](#source-22) [23](#source-23) [26](#source-26)
 
 [FACT] Moderation, topics and bans persist; session roles are ephemeral. Ban
 writes commit before state changes and broadcast. Startup rejects invalid or
 oversized persisted lists. Explicit `removed_channels` intent deletes the
 channel row, messages, published and staged artifacts, and bans in one
-transaction at reload or startup. [5](#source-5) [12](#source-12)
-[13](#source-13) [14](#source-14) [20](#source-20)
+transaction at reload or startup. Archive instead protects retrievable rows and
+discards staged files. Protection survives restore and later pruning. Purging
+an archived identity deletes its data and keeps a lifecycle receipt. [5](#source-5)
+[12](#source-12) [13](#source-13) [14](#source-14) [20](#source-20) [25](#source-25)
 
 [FACT] IRC supports server TLS and certificate-validated client TLS with an
 optional additional CA. Artifact HTTP authenticates Basic/Bearer tokens, bounds
@@ -97,7 +108,9 @@ continues receiving. [8](#source-8) [9](#source-9) [10](#source-10)
 18. <a id="source-18"></a> [src/attachments.rs](../../src/attachments.rs#L1-L210) — tag grammar, bounded offsets, marker positions, reserved encoding, record summary and detail.
 19. <a id="source-19"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L1944-L2370) — publication, refusals, multiline offsets, worst-case tag size, CLI staging, typed-refusal and old-server staging.
 20. <a id="source-20"></a> [src/store.rs](../../src/store.rs#L489-L498) — `purge`, called by `open` and `change_channels`.
-21. <a id="source-21"></a> [src/store.rs](../../src/store.rs#L545-L590) — reopening schema 4 and count-before-age retention regression.
-22. <a id="source-22"></a> [src/store.rs](../../src/store.rs#L386-L419) — `history` and `latest_history`.
+21. <a id="source-21"></a> [src/store.rs](../../src/store.rs#L784-L851) — reopening schema 5 and count-before-age retention regression.
+22. <a id="source-22"></a> [src/store/history.rs](../../src/store/history.rs#L6-L319) — ordinal backfill, insert trigger, `history_page`, reference resolution and indexed selection.
 23. <a id="source-23"></a> [src/server/core.rs](../../src/server/core.rs#L2182-L2368) — `history` and `history_targets` dispatch.
 24. <a id="source-24"></a> [src/store/pins.rs](../../src/store/pins.rs#L6-L27) — `install` and pin foreign keys.
+25. <a id="source-25"></a> [src/store/channel_lifecycle.rs](../../src/store/channel_lifecycle.rs#L9-L152) — `migrate`, `archive` and `apply` implement lifecycle and protected row retention.
+26. <a id="source-26"></a> [src/store.rs](../../src/store.rs#L668-L741) — schema-6 reopen and interleaved ordinals regression.

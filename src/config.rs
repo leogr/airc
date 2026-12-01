@@ -39,6 +39,12 @@ pub struct Config {
     /// `channels` is deleted; omission alone never deletes anything.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub removed_channels: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub archived_channels: Vec<ChannelIdentity>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub restore_channels: Vec<ChannelIdentity>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub purge_archived_channels: Vec<ChannelIdentity>,
     pub tls: Option<Tls>,
     #[serde(default)]
     pub limits: Limits,
@@ -110,6 +116,13 @@ pub struct Channel {
     pub operators: Vec<String>,
     #[serde(default)]
     pub moderated: bool,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChannelIdentity {
+    pub name: String,
+    pub id: String,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -308,6 +321,35 @@ impl Config {
                 !channels.contains(name),
                 "{name} cannot be both configured and removed"
             );
+        }
+        ensure!(
+            self.restore_channels.len() <= MAX_REMOVED_CHANNELS
+                && self.purge_archived_channels.len() <= MAX_REMOVED_CHANNELS,
+            "too many channel restore or purge requests"
+        );
+        let mut lifecycle_names = removed;
+        let mut lifecycle_ids = BTreeSet::new();
+        for (intents, active) in [
+            (&self.archived_channels, false),
+            (&self.restore_channels, true),
+            (&self.purge_archived_channels, false),
+        ] {
+            for entry in intents {
+                ensure!(
+                    valid_channel(&entry.name)
+                        && entry.name == fold(&entry.name)
+                        && lifecycle_names.insert(&entry.name)
+                        && lifecycle_ids.insert(&entry.id)
+                        && uuid::Uuid::parse_str(&entry.id)
+                            .is_ok_and(|id| id.to_string() == entry.id),
+                    "invalid or conflicting channel lifecycle identity"
+                );
+                ensure!(
+                    channels.contains(&entry.name) == active,
+                    "invalid active catalog for {}",
+                    entry.name
+                );
+            }
         }
         if let Some(a) = &self.artifacts {
             match (&a.listen, &a.listen_unix) {

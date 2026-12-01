@@ -49,7 +49,7 @@ impl Store {
         let cutoff = self.cutoff();
         let tx = self.db.transaction()?;
         let retained: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM messages WHERE id=?1 AND channel=?2 AND time>=?3)",
+            "SELECT EXISTS(SELECT 1 FROM messages WHERE id=?1 AND channel=?2 AND (protected=1 OR time>=?3))",
             params![msgid, channel, cutoff],
             |row| row.get(0),
         )?;
@@ -102,7 +102,7 @@ impl Store {
         if let Some(before) = before {
             let exists: bool = self.db.query_row(
                 "SELECT EXISTS(SELECT 1 FROM pins p JOIN messages m ON m.id=p.msgid
-                  AND m.channel=p.channel WHERE p.channel=?1 AND p.pin_order=?2 AND m.time>=?3)",
+                  AND m.channel=p.channel WHERE p.channel=?1 AND p.pin_order=?2 AND (m.protected=1 OR m.time>=?3))",
                 params![channel, before, cutoff],
                 |row| row.get(0),
             )?;
@@ -113,7 +113,7 @@ impl Store {
         let mut stmt = self.db.prepare_cached(
             "SELECT p.pin_order, m.id, m.time, m.message
              FROM pins p JOIN messages m ON m.id=p.msgid AND m.channel=p.channel
-             WHERE p.channel=?1 AND p.pin_order<=?2 AND m.time>=?3
+             WHERE p.channel=?1 AND p.pin_order<=?2 AND (m.protected=1 OR m.time>=?3)
              ORDER BY p.pin_order DESC LIMIT ?4",
         )?;
         let mut rows = stmt.query(params![
@@ -158,7 +158,7 @@ impl Store {
         let mut stmt = self.db.prepare_cached(
             "SELECT p.msgid IS NOT NULL FROM messages m
              LEFT JOIN pins p ON p.msgid=m.id AND p.channel=m.channel
-             WHERE m.id=?1 AND m.channel=?2 AND m.time>=?3",
+             WHERE m.id=?1 AND m.channel=?2 AND (m.protected=1 OR m.time>=?3)",
         )?;
         msgids
             .into_iter()

@@ -5,10 +5,10 @@ tasks use bounded channels; each client has an independent output queue and
 write deadline. A full queue disconnects that client. Partial input frames retain
 their read future across concurrent output. [1](#source-1)
 
-[FACT] SQLite schema 5 stores channel messages, topics/moderation, bans,
+[FACT] SQLite schema 6 stores channel lifecycle, protected history, topics/moderation, bans,
 shared pins, artifacts with their owner and publishing message, and unannounced
 staged artifacts that expire after 10 minutes. Older schemas upgrade
-transactionally while retaining existing data. Older binaries refuse a schema-5
+transactionally while retaining existing data. Older binaries refuse a schema-6
 database, so a rollback needs a backup taken before the upgrade. A pin is
 deleted in the same transaction as its original message or channel.
 [14](#source-14)
@@ -17,17 +17,20 @@ deleted in the same transaction as its original message or channel.
 queues and history pages are bounded by encoded bytes as well as counts.
 Exclusive database ownership and FULL-synchronized transactions precede durable
 message broadcasts. An artifact and its announcement commit together. Dynamic
-roles and live connections are ephemeral. Age/count limits bound retained data;
-a missing msgid produces an explicit history gap. [1](#source-1) [2](#source-2)
+roles and live connections are ephemeral. Age and count limits bound ordinary
+retained data. Archive protects retrievable messages and published files from
+those limits, including after restore. A missing msgid produces an explicit
+history gap. [1](#source-1) [2](#source-2)
 
 [FACT] A confined deployment can run Unix-only: IRC and artifact sockets with
 no TCP listener, and a separate control socket outside every listener
 directory. Control status and reload bind applied membership to a generation,
 the exact configuration digest and a per-process incarnation; reload revokes
-removed or rotated identities in the same actor step. Reload may add channels
-and delete those its explicit `removed_channels` list names, never rename an
-applied one or drop an unlisted one. Deletions and additions commit in one store
-transaction before any access changes; startup honors the same list.
+removed or rotated identities in the same actor step. Reload can add channels,
+explicitly delete active channels, and archive, restore or purge a specific
+channel ID. The store commits the lifecycle operation before access changes.
+Startup applies the same intent. A restore applies the exact current ACL before
+accepting a new JOIN.
 [5](#source-5)
 
 [FACT] Configuration declares accounts and channel access. Random tokens are

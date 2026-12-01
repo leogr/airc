@@ -55,6 +55,9 @@ impl Fixture {
             allow_insecure: false,
             allow_private_messages: false,
             removed_channels: Vec::new(),
+            archived_channels: Vec::new(),
+            restore_channels: Vec::new(),
+            purge_archived_channels: Vec::new(),
             tls: None,
             artifacts: None,
             limits: Limits {
