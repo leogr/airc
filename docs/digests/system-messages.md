@@ -34,8 +34,9 @@ behavior and retained mixed rows after a 60-day simulation.
 [FACT] The control socket's `system_publish` request carries a source name,
 the envelope fields and one target form. Its task checks them with the
 constructor the IRC path uses, a canonical source, a supplied `data` as an
-object, and a `to` object with exactly one key: `all` true, or a non-empty
-list of distinct canonical accounts. The actor refuses a
+object, and a `to` object with exactly one member, checked as it is read so
+a repeated name is refused: `all` true, or a non-empty list of distinct
+canonical accounts. The actor refuses a
 source that is a configured account and an unknown account. `all` means
 every active channel; an account list means the active channels whose
 configured members include one of them, each once. [10](#source-10) [11](#source-11) [12](#source-12)
@@ -63,11 +64,11 @@ wakes and replay. [13](#source-13) [14](#source-14) [15](#source-15) [16](#sourc
 7. <a id="source-7"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L234-L488) — raw wire and typed JSONL fixtures.
 8. <a id="source-8"></a> [src/store.rs](../../src/store.rs#L815-L970) — rollback and mixed retention fixtures.
 9. <a id="source-9"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L1169-L1242) — live SYSTEM and the two named wake modes.
-10. <a id="source-10"></a> [src/server/control.rs](../../src/server/control.rs#L32-L203) — the `system_publish` request, `operation` and `local_publish` checks.
+10. <a id="source-10"></a> [src/server/control.rs](../../src/server/control.rs#L32-L231) — the `system_publish` request, `operation` and `local_publish` checks.
 11. <a id="source-11"></a> [src/server/mod.rs](../../src/server/mod.rs#L66-L87) — `ControlOp::SystemPublish`, `LocalPublish` and `LocalTarget`.
 12. <a id="source-12"></a> [src/server/core/system.rs](../../src/server/core/system.rs#L41-L293) — local buckets and `charge`; `local_system_publish`, `system_frames` and `relay_system` at L186–L293.
 13. <a id="source-13"></a> [src/server/core/system.rs](../../src/server/core/system.rs#L312-L478) — actor targets, store failure and rate tests.
-14. <a id="source-14"></a> [src/server/control.rs](../../src/server/control.rs#L205-L264) — one envelope rule table run through both paths.
-15. <a id="source-15"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L3238-L3635) — wire fan-out, refusals, departed caller, origin forging, restart and JSONL `origin`.
+14. <a id="source-14"></a> [src/server/control.rs](../../src/server/control.rs#L233-L292) — one envelope rule table run through both paths.
+15. <a id="source-15"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L3238-L3654) — wire fan-out, refusals, departed caller, origin forging, restart and JSONL `origin`.
 16. <a id="source-16"></a> [tests/managed.rs](../../tests/managed.rs#L1607-L1815) — reloaded membership, the running `aircd` binary and an archived channel.
 17. <a id="source-17"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L1085-L1167) — named wakes and quiet replay of a local record.

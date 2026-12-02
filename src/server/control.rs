@@ -46,10 +46,40 @@ enum Request {
         /// an object, as in the IRC envelope.
         #[serde(default, deserialize_with = "supplied")]
         data: Option<Value>,
-        /// Read as a raw object, so a `null` or positional form is refused
-        /// instead of being taken for an absent field.
-        to: serde_json::Map<String, Value>,
+        /// Exactly one member, read as it is decoded (`Member`).
+        to: Member,
     },
+}
+
+/// An object with exactly one member. A `null`, positional or other form is
+/// refused, and so is a second member, repeated name included, as it is
+/// read: a map type would keep the last copy of a repeated name.
+struct Member(String, Value);
+
+impl<'de> Deserialize<'de> for Member {
+    fn deserialize<D: serde::Deserializer<'de>>(value: D) -> std::result::Result<Self, D::Error> {
+        struct One;
+        impl<'de> serde::de::Visitor<'de> for One {
+            type Value = Member;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("an object with exactly one member")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> std::result::Result<Member, A::Error> {
+                use serde::de::{Error, IgnoredAny};
+                let Some((name, value)) = map.next_entry::<String, Value>()? else {
+                    return Err(A::Error::custom("to has no member"));
+                };
+                if map.next_key::<IgnoredAny>()?.is_some() {
+                    return Err(A::Error::custom("to has more than one member"));
+                }
+                Ok(Member(name, value))
+            }
+        }
+        value.deserialize_map(One)
+    }
 }
 
 fn supplied<'de, D: serde::Deserializer<'de>>(
@@ -156,7 +186,7 @@ fn local_publish(
     severity: &str,
     text: &str,
     data: Option<Value>,
-    to: serde_json::Map<String, Value>,
+    Member(name, value): Member,
 ) -> std::result::Result<LocalPublish, String> {
     if version != 1 {
         return Err("unsupported SYSTEM version".into());
@@ -167,14 +197,12 @@ fn local_publish(
     let data = data.map(|data| data.to_string());
     let envelope =
         Envelope::new(kind, severity, text, data.as_deref()).map_err(|e| format!("{e:#}"))?;
-    let to = match to.iter().next() {
-        Some((key, Value::Bool(true))) if to.len() == 1 && key == "all" => LocalTarget::All,
-        Some((key, Value::Array(list)))
-            if to.len() == 1 && key == "accounts" && !list.is_empty() =>
-        {
+    let to = match (name.as_str(), value) {
+        ("all", Value::Bool(true)) => LocalTarget::All,
+        ("accounts", Value::Array(list)) if !list.is_empty() => {
             let mut seen = BTreeSet::new();
             let mut accounts = Vec::with_capacity(list.len());
-            for account in list {
+            for account in &list {
                 match account.as_str() {
                     Some(name) if canonical(name) && seen.insert(name) => {
                         accounts.push(name.to_owned())

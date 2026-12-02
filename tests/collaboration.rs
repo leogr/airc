@@ -3275,6 +3275,11 @@ mod system_local {
     }
 
     async fn control(socket: &Path, request: &Value) -> Value {
+        control_text(socket, &request.to_string()).await
+    }
+
+    /// One request as raw text, for forms a `Value` cannot hold.
+    async fn control_text(socket: &Path, request: &str) -> Value {
         let stream = tokio::net::UnixStream::connect(socket).await.unwrap();
         let mut stream = BufReader::new(stream);
         stream
@@ -3499,6 +3504,20 @@ mod system_local {
             let reply = control(&socket, &request).await;
             assert_eq!(reply["ok"], false, "{request} -> {reply}");
             assert_eq!(reply["code"], code, "{request} -> {reply}");
+        }
+        // A repeated name, as raw text: a `json!` value keeps only one copy.
+        let mut head = post(json!({"all":true}));
+        head.as_object_mut().unwrap().remove("to");
+        let head = head.to_string();
+        let head = head.strip_suffix('}').unwrap();
+        for to in [
+            r#"{"accounts":["nobody"],"accounts":["alice"]}"#,
+            r#"{"all":true,"all":true}"#,
+        ] {
+            let request = format!("{head},\"to\":{to}}}");
+            let reply = control_text(&socket, &request).await;
+            assert_eq!(reply["ok"], false, "{request} -> {reply}");
+            assert_eq!(reply["code"], "INVALID_REQUEST", "{request} -> {reply}");
         }
         no_system_until_pong(&mut human).await;
         let page = human.history("CHATHISTORY LATEST #work * 10").await;

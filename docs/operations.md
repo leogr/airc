@@ -142,7 +142,8 @@ one line capped at 1 MiB and then closed, with a ten-second connection deadline:
   must be an object. Its 1,024-byte bound applies to its compact JSON
   encoding, where the IRC path measures the tag text as sent. `source` is a
   canonical IRC name that is not a configured account; it becomes the
-  publisher tag. `to` is an object with exactly one key: `{"all":true}`,
+  publisher tag. `to` is an object with exactly one member (a repeated name is
+  refused): `{"all":true}`,
   every active channel, occupied or not, or `{"accounts":[…]}`, a non-empty
   list of distinct canonical configured accounts: every active
   channel whose configured members include one of them, once each, whether
