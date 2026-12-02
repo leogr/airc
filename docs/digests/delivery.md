@@ -109,7 +109,7 @@ environment, show gaps and wrapped stdout, with fake adapters and launchers. [6]
 7. <a id="source-7"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L2010-L2258) — delivery regressions; `subscribe` and consumer-settings tests at L2419 and following.
 8. <a id="source-8"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L2335-L2416) — show regression; `ShowWalk` and `claim_lookup` in `src/agent_session/mod.rs` at L373–487.
 9. <a id="source-9"></a> [src/agent_session/attention.rs](../../src/agent_session/attention.rs#L192-L215) — `broadcast`; test `only_explicit_bounded_all_and_here_broadcast` in the attention tests.
-10. <a id="source-10"></a> [src/bin/airc-codex.rs](../../src/bin/airc-codex.rs#L1-L419) — adapter bounds, checks, queue call, receipts.
+10. <a id="source-10"></a> [src/bin/airc-codex.rs](../../src/bin/airc-codex.rs#L1-L427) — adapter bounds, checks, queue call, receipts.
 11. <a id="source-11"></a> [tests/codex_adapter.rs](../../tests/codex_adapter.rs#L1-L319) — fake-`codex` tests; unit tests in `src/bin/airc-codex.rs` from L420.
 12. <a id="source-12"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L727-L744) — `DeliverOptions::wrap`; checked at L796–803, applied at L882–885.
 13. <a id="source-13"></a> [integrations/claude-plugin/scripts/airc-delivery](../../integrations/claude-plugin/scripts/airc-delivery#L1-L103) — launcher and its resubscribe loop, run by `monitors/monitors.json`.

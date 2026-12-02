@@ -21,6 +21,14 @@ mod app_server;
 #[path = "airc-codex/idle.rs"]
 mod idle;
 
+/// Tests start processes and reopen journal locks one at a time. From fork
+/// until exec a child holds a copy of every descriptor of the test process,
+/// close-on-exec ones included: a fake codex that another test is still
+/// writing cannot start ("Text file busy"), and a journal lock another test
+/// has just dropped is still held.
+#[cfg(test)]
+static SPAWN_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 use clap::Parser;
 use std::{
     ffi::OsString,
@@ -459,6 +467,7 @@ mod tests {
     const THREAD: &str = "0199a3b2-6c1d-7e00-8f00-123456789abc";
 
     fn sh(script: &str) -> Child {
+        let _spawning = SPAWN_LOCK.blocking_lock();
         Command::new("sh")
             .args(["-c", script])
             .stdin(Stdio::null())
@@ -634,6 +643,8 @@ esac
         }
 
         fn deliver(&self, mode: &str, idle_timeout: u64) -> u8 {
+            // Written, closed and started while no other test starts a process.
+            let _spawning = SPAWN_LOCK.blocking_lock();
             let codex = self.layout.dir.path().join(format!("codex-{mode}"));
             let script = FAKE_CODEX.replace("$FAKE_MODE", mode);
             std::fs::write(&codex, script).unwrap();

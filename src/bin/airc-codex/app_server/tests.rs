@@ -225,6 +225,7 @@ async fn idle_is_started_once_and_durable_receipt_is_not_resent() {
     assert!(matches!(flow(&f,&journal,true).await, Outcome::Accepted(id,"turn/start") if id==TURN));
     task.await.unwrap();
     assert_eq!(journal.load(BATCH).unwrap().unwrap().phase, Phase::Accepted);
+    let reopening = super::super::SPAWN_LOCK.lock().await;
     drop(journal);
     // Replay settlement uses the stored receipt, not even a socket connection.
     assert_eq!(
@@ -238,6 +239,7 @@ async fn idle_is_started_once_and_durable_receipt_is_not_resent() {
         ),
         0
     );
+    drop(reopening);
     assert_eq!(effects(&log), vec!["turn/start"]);
 }
 
@@ -424,6 +426,7 @@ async fn lost_reply_remains_inflight_and_restart_does_not_connect_or_resend() {
     ));
     task.await.unwrap();
     assert_eq!(journal.load(BATCH).unwrap().unwrap().phase, Phase::InFlight);
+    let reopening = super::super::SPAWN_LOCK.lock().await;
     drop(journal);
     assert_eq!(
         run(
@@ -436,6 +439,7 @@ async fn lost_reply_remains_inflight_and_restart_does_not_connect_or_resend() {
         ),
         super::super::UNCERTAIN
     );
+    drop(reopening);
     assert_eq!(effects(&log), vec!["turn/start"]);
 }
 
@@ -694,6 +698,7 @@ async fn timeout_and_receipt_storage_failure_keep_submission_unknown() {
             Outcome::Uncertain(_)
         ));
         task.await.unwrap();
+        let reopening = super::super::SPAWN_LOCK.lock().await;
         drop(journal);
         assert_eq!(
             run(
@@ -706,6 +711,7 @@ async fn timeout_and_receipt_storage_failure_keep_submission_unknown() {
             ),
             super::super::UNCERTAIN
         );
+        drop(reopening);
         assert_eq!(effects(&log), vec!["turn/start"]);
     }
 }
