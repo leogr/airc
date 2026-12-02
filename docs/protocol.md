@@ -295,6 +295,18 @@ messages cannot be pinned or hold attachments. An ordinary member reply can
 target their msgid. Consumers may check the authenticated publisher before
 interpreting a known kind. Unknown kinds use the human text.
 
+A process beside the server can also post through the server's private
+control socket ([operations](operations.md#managed-deployment-interfaces)).
+Such a record has the same shape. Its publisher tag is the source name the
+process gave, never a configured account, and each copy carries the server
+tag `airc.dev/system-origin=local`. The server builds every SYSTEM frame
+itself and adds only its own tags, so a client cannot set this tag: an
+account's SYSTEM never has it. A historical copy keeps it.
+
+```irc
+@airc.dev/system-origin=local;airc.dev/system-publisher=yoloctl;msgid=5b1d1f2e-1c55-4d39-9d3e-1f7c2a6c9b01;time=2026-12-02T16:00:00.000Z :irc.example SYSTEM #work 1 yoloctl.activity error :box start qa-1 failed (exit 2)
+```
+
 ## History and artifacts
 
 Channel PRIVMSG and NOTICE are persisted before relay with stable UUID msgids and

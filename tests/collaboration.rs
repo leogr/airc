@@ -3234,3 +3234,393 @@ async fn channel_pins_migrate_a_schema_four_store_with_retained_messages() {
         .unwrap();
     assert_eq!(actor, "human");
 }
+
+/// Local SYSTEM posts through the server's control socket.
+#[cfg(unix)]
+mod system_local {
+    use super::*;
+    use serde_json::{Value, json};
+    use std::path::{Path, PathBuf};
+
+    const CAPS: &str = "message-tags server-time batch echo-message account-tag draft/chathistory airc.dev/system-messages";
+    const PUBLISHER: &str = "airc.dev/system-publisher";
+    const ORIGIN: &str = "airc.dev/system-origin";
+    const DATA: &str = "airc.dev/system-data";
+
+    /// A private control directory beside the database, never a listener's.
+    fn with_control(fixture: &mut Fixture) -> PathBuf {
+        let directory = fixture.dir.path().join("control");
+        std::fs::create_dir(&directory).unwrap();
+        fixture.config.control_unix = Some(directory.join("control.sock"));
+        fixture.config.membership_generation = Some(1);
+        fixture.config.limits.history_per_channel = 100;
+        directory.join("control.sock")
+    }
+
+    fn account(name: &str) -> Account {
+        Account {
+            name: name.into(),
+            token_sha256: token_hash(TOKEN),
+            system_publish: Vec::new(),
+        }
+    }
+
+    fn channel(name: &str, members: &[&str]) -> Channel {
+        Channel {
+            name: name.into(),
+            members: members.iter().map(|m| (*m).into()).collect(),
+            operators: Vec::new(),
+            moderated: false,
+        }
+    }
+
+    async fn control(socket: &Path, request: &Value) -> Value {
+        let stream = tokio::net::UnixStream::connect(socket).await.unwrap();
+        let mut stream = BufReader::new(stream);
+        stream
+            .get_mut()
+            .write_all(format!("{request}\n").as_bytes())
+            .await
+            .unwrap();
+        let line = tokio::time::timeout(Duration::from_secs(5), read_line(&mut stream, 1 << 20))
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        serde_json::from_str(&line).unwrap()
+    }
+
+    fn post(to: Value) -> Value {
+        json!({"op":"system_publish","version":1,"source":"yoloctl",
+               "kind":"yoloctl.activity","severity":"info","text":"box start qa-1 done",
+               "data":{"operation":"op-1"},"to":to})
+    }
+
+    /// The channel and msgid of each record of a successful post.
+    fn records(reply: &Value) -> Vec<(String, String)> {
+        assert_eq!(reply["ok"], true, "{reply}");
+        reply["result"]["records"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| {
+                (
+                    r["channel"].as_str().unwrap().to_owned(),
+                    r["msgid"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect()
+    }
+
+    fn channels(reply: &Value) -> Vec<String> {
+        records(reply)
+            .into_iter()
+            .map(|(channel, _)| channel)
+            .collect()
+    }
+
+    /// No SYSTEM frame arrives before the answer to a PING.
+    async fn no_system_until_pong(peer: &mut Peer) {
+        peer.send("PING :quiet").await;
+        loop {
+            let event = peer.next().await;
+            assert_ne!(event.command, "SYSTEM", "{event:?}");
+            if event.command == "PONG" {
+                break;
+            }
+        }
+    }
+
+    fn system_rows(page: &[Message]) -> Vec<&Message> {
+        page.iter().filter(|m| m.command == "SYSTEM").collect()
+    }
+
+    #[tokio::test]
+    async fn local_posts_fan_out_to_every_or_member_channels_with_a_local_origin() {
+        let mut fixture = Fixture::new();
+        let socket = with_control(&mut fixture);
+        fixture.config.channels.push(channel("#alice", &["alice"]));
+        fixture
+            .config
+            .channels
+            .push(channel("#empty", &["outsider"]));
+        let server = fixture.start().await;
+        let mut human = Peer::login_caps(&server, "human", Some(CAPS)).await;
+        let mut alice = Peer::login_caps(&server, "alice", Some(CAPS)).await;
+        let mut legacy = Peer::login(&server, "bob", true).await;
+        human.join().await;
+        alice.join().await;
+        alice.send("JOIN #alice").await;
+        alice.until("366").await;
+        legacy.join().await;
+
+        // Every active channel, the unoccupied one included.
+        let all = control(&socket, &post(json!({"all":true}))).await;
+        let all_records = records(&all);
+        assert_eq!(channels(&all), ["#alice", "#empty", "#work"]);
+        let time = all["result"]["time"].as_str().unwrap();
+        let msgid = |channel: &str| {
+            all_records
+                .iter()
+                .find(|(c, _)| c == channel)
+                .unwrap()
+                .1
+                .clone()
+        };
+        let seen = human.until("SYSTEM").await;
+        assert_eq!(
+            seen.params,
+            [
+                "#work",
+                "1",
+                "yoloctl.activity",
+                "info",
+                "box start qa-1 done"
+            ]
+        );
+        assert_eq!(seen.prefix.as_deref(), Some("test.airc"));
+        assert_eq!(seen.tags[PUBLISHER], "yoloctl");
+        assert_eq!(seen.tags[ORIGIN], "local");
+        assert_eq!(seen.tags[DATA], r#"{"operation":"op-1"}"#);
+        assert_eq!(seen.tags["time"], time);
+        assert_eq!(seen.tags["msgid"], msgid("#work"));
+        assert!(!seen.tags.contains_key("account"));
+        for expected in ["#alice", "#work"] {
+            let seen = alice.until("SYSTEM").await;
+            assert_eq!(seen.params[0], expected);
+            assert_eq!(seen.tags["msgid"], msgid(expected));
+        }
+
+        // The channels whose configured members include a listed account, once each.
+        for (to, expected) in [
+            (json!({"accounts":["alice"]}), vec!["#alice", "#work"]),
+            (
+                json!({"accounts":["human","alice"]}),
+                vec!["#alice", "#work"],
+            ),
+            (json!({"accounts":["outsider"]}), vec!["#empty"]),
+        ] {
+            let reply = control(&socket, &post(to.clone())).await;
+            assert_eq!(channels(&reply), expected, "{to}");
+        }
+        no_system_until_pong(&mut legacy).await;
+        let visible = legacy.history("CHATHISTORY LATEST #work * 10").await;
+        assert!(system_rows(&visible).is_empty(), "{visible:?}");
+        let page = human.history("CHATHISTORY LATEST #work * 10").await;
+        assert_eq!(system_rows(&page).len(), 3);
+
+        // The origin is part of the stored record and survives a restart.
+        drop((human, alice, legacy));
+        server.shutdown().await.unwrap();
+        let server = fixture.start().await;
+        let mut reader = Peer::login_caps(&server, "human", Some(CAPS)).await;
+        reader.join().await;
+        let page = reader.history("CHATHISTORY LATEST #work * 10").await;
+        let replayed = system_rows(&page);
+        assert_eq!(replayed.len(), 3);
+        assert_eq!(replayed[0].tags["msgid"], msgid("#work"));
+        for record in replayed {
+            assert_eq!(record.tags[ORIGIN], "local");
+            assert_eq!(record.tags[PUBLISHER], "yoloctl");
+        }
+        server.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn local_posts_of_many_accounts_count_destination_channels() {
+        let mut fixture = Fixture::new();
+        let socket = with_control(&mut fixture);
+        let names = (0..129).map(|n| format!("m{n:023}")).collect::<Vec<_>>();
+        for name in &names {
+            fixture.config.accounts.push(account(name));
+        }
+        let members = names.iter().map(String::as_str).collect::<Vec<_>>();
+        fixture.config.channels.push(channel("#many", &members));
+        let server = fixture.start().await;
+        let request = post(json!({ "accounts": names }));
+        assert!(request.to_string().len() < 16 * 1024);
+        let reply = control(&socket, &request).await;
+        assert_eq!(channels(&reply), ["#many"]);
+        server.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn refused_local_posts_store_and_relay_nothing() {
+        let mut fixture = Fixture::new();
+        let socket = with_control(&mut fixture);
+        fixture.config.accounts.push(account("carol"));
+        let server = fixture.start().await;
+        let mut human = Peer::login_caps(&server, "human", Some(CAPS)).await;
+        human.join().await;
+        let with = |field: &str, value: Value| {
+            let mut request = post(json!({"all":true}));
+            request[field] = value;
+            request
+        };
+        let cases = [
+            (
+                post(json!({"all":true,"accounts":["alice"]})),
+                "INVALID_REQUEST",
+            ),
+            (post(json!({})), "INVALID_REQUEST"),
+            (post(json!({"all":false})), "INVALID_REQUEST"),
+            (post(json!({"accounts":[]})), "INVALID_REQUEST"),
+            (
+                post(json!({"accounts":["alice","alice"]})),
+                "INVALID_REQUEST",
+            ),
+            (post(json!({"accounts":["Alice"]})), "INVALID_REQUEST"),
+            (
+                post(json!({"all":true,"channels":["#work"]})),
+                "INVALID_REQUEST",
+            ),
+            (with("extra", json!(1)), "INVALID_REQUEST"),
+            (with("version", json!(2)), "INVALID_REQUEST"),
+            (with("source", json!("human")), "INVALID_REQUEST"),
+            (with("source", json!("Yoloctl")), "INVALID_REQUEST"),
+            (with("source", json!("bad name")), "INVALID_REQUEST"),
+            (with("text", json!(" ")), "INVALID_REQUEST"),
+            (with("severity", json!("fatal")), "INVALID_REQUEST"),
+            (with("kind", json!("nodot")), "INVALID_REQUEST"),
+            (with("data", json!([1])), "INVALID_REQUEST"),
+            (post(json!({"accounts":["nobody"]})), "INVALID_TARGET"),
+            (post(json!({"accounts":["carol"]})), "INVALID_TARGET"),
+        ];
+        for (request, code) in cases {
+            let reply = control(&socket, &request).await;
+            assert_eq!(reply["ok"], false, "{request} -> {reply}");
+            assert_eq!(reply["code"], code, "{request} -> {reply}");
+        }
+        no_system_until_pong(&mut human).await;
+        let page = human.history("CHATHISTORY LATEST #work * 10").await;
+        assert!(system_rows(&page).is_empty(), "{page:?}");
+        server.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_local_post_whose_caller_leaves_is_delivered_once() {
+        let mut fixture = Fixture::new();
+        let socket = with_control(&mut fixture);
+        let server = fixture.start().await;
+        let mut human = Peer::login_caps(&server, "human", Some(CAPS)).await;
+        human.join().await;
+        let mut stream = tokio::net::UnixStream::connect(&socket).await.unwrap();
+        stream
+            .write_all(format!("{}\n", post(json!({"all":true}))).as_bytes())
+            .await
+            .unwrap();
+        drop(stream);
+        let live = human.until("SYSTEM").await;
+        assert_eq!(live.tags[ORIGIN], "local");
+        no_system_until_pong(&mut human).await;
+        let page = human.history("CHATHISTORY LATEST #work * 10").await;
+        let stored = system_rows(&page);
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].tags["msgid"], live.tags["msgid"]);
+        server.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_account_cannot_mark_its_system_record_local() {
+        const REQUEST: &str = "airc.dev/system-request";
+        const LABEL: &str = "0123456789abcdef0123456789abcdef";
+        let mut fixture = Fixture::new();
+        let socket = with_control(&mut fixture);
+        fixture.config.accounts[3].system_publish = vec!["#work".into()];
+        let server = fixture.start().await;
+        let mut human = Peer::login_caps(&server, "human", Some(CAPS)).await;
+        let mut outsider = Peer::login_caps(&server, "outsider", Some(CAPS)).await;
+        human.join().await;
+        outsider
+            .send(&format!(
+                "@+{REQUEST}={LABEL};{ORIGIN}=local;+{ORIGIN}=local SYSTEM #work 1 test.status info :Forged"
+            ))
+            .await;
+        assert_eq!(outsider.until("SYSTEM").await.params[0], "ACK");
+        let seen = human.until("SYSTEM").await;
+        assert_eq!(seen.params[4], "Forged");
+        assert_eq!(seen.tags[PUBLISHER], "outsider");
+        assert!(!seen.tags.contains_key(ORIGIN), "{seen:?}");
+        assert!(!seen.tags.contains_key(&format!("+{ORIGIN}")), "{seen:?}");
+        // The same server's local path does mark its records.
+        let reply = control(&socket, &post(json!({"accounts":["human"]}))).await;
+        assert_eq!(channels(&reply), ["#work"]);
+        assert_eq!(human.until("SYSTEM").await.tags[ORIGIN], "local");
+        server.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn jsonl_v2_types_the_origin_of_each_system_record() {
+        use tokio::io::DuplexStream;
+
+        async fn read_json(reader: &mut BufReader<DuplexStream>) -> Value {
+            let line = tokio::time::timeout(Duration::from_secs(5), read_line(reader, 65_536))
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            serde_json::from_str(&line).unwrap()
+        }
+
+        let mut fixture = Fixture::new();
+        let socket = with_control(&mut fixture);
+        fixture.config.accounts[3].system_publish = vec!["#work".into()];
+        let server = fixture.start().await;
+        let (mut input, requests) = tokio::io::duplex(65_536);
+        let (responses, output) = tokio::io::duplex(65_536);
+        let mut output = BufReader::new(output);
+        let task = tokio::spawn(client::frontend_with_system(
+            fixture.client_config(&server, "human"),
+            2,
+            true,
+            BufReader::new(requests),
+            responses,
+        ));
+        assert_eq!(read_json(&mut output).await["system_messages"], true);
+        let local = control(&socket, &post(json!({"all":true}))).await;
+        let local_id = records(&local)[0].1.clone();
+        let mut outsider = Peer::login_caps(&server, "outsider", Some(CAPS)).await;
+        outsider
+            .send("@+airc.dev/system-request=0123456789abcdef0123456789abcdef SYSTEM #work 1 test.status warning :From an account")
+            .await;
+        assert_eq!(outsider.until("SYSTEM").await.params[0], "ACK");
+        let mut cursor = 0;
+        let mut seen = Vec::new();
+        for id in 0..8 {
+            input
+                .write_all(
+                    format!(
+                        "{}\n",
+                        json!({"id":id,"op":"read","after":cursor,"limit":100,"wait_ms":500})
+                    )
+                    .as_bytes(),
+                )
+                .await
+                .unwrap();
+            let page = read_json(&mut output).await;
+            cursor = page["result"]["next"].as_u64().unwrap();
+            for event in page["result"]["events"].as_array().unwrap() {
+                if event["event"] == "system" {
+                    seen.push(event.clone());
+                }
+            }
+            if seen.len() == 2 {
+                break;
+            }
+        }
+        assert_eq!(seen.len(), 2, "{seen:?}");
+        assert_eq!(seen[0]["msgid"], local_id.as_str());
+        assert_eq!(seen[0]["origin"], "local");
+        assert_eq!(seen[0]["publisher"], "yoloctl");
+        assert_eq!(seen[0]["data"], json!({"operation":"op-1"}));
+        assert_eq!(seen[1]["origin"], "account");
+        assert_eq!(seen[1]["publisher"], "outsider");
+        input
+            .write_all(format!("{}\n", json!({"id":"stop","op":"quit"})).as_bytes())
+            .await
+            .unwrap();
+        read_json(&mut output).await;
+        task.await.unwrap().unwrap();
+        server.shutdown().await.unwrap();
+    }
+}

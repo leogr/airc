@@ -55,6 +55,11 @@ under a separate configured grant. Opted-in readers receive the verified
 publisher and a channel-specific msgid live and in history. Live records
 wake messages listeners and addressed mentions listeners. [7](#source-7)
 
+[FACT] A process that can open the server's control socket can post the same
+records with no account: the server picks every active channel or the
+channels of listed accounts, and marks each copy with a local origin that no
+client can set. The request returns no chat message. [7](#source-7)
+
 [FACT] Agents request bounded pages and waits. JSONL cursors belong to one
 process epoch. Version 1 sends return queued; version 2 sends return a pending
 receipt followed by a correlated confirmation or rejection in the read stream.

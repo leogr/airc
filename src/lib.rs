@@ -43,6 +43,7 @@ pub const FEATURES: &[&str] = &[
     "nick-regain",
     "channel-pins",
     "system-messages",
+    "system-local",
 ];
 
 /// The `features` probe printed by both binaries.

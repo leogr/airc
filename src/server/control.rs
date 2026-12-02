@@ -1,13 +1,23 @@
 //! Server-only control socket: one bounded JSONL request per connection.
-//! It reports applied state and reloads membership; it never carries tokens.
-//! Replies stay under 1 MiB: status lists connected accounts only and reload
-//! caps per-channel kick details while reporting exact counts.
-use super::{ControlOp, Event, OwnedSocket};
-use crate::{config::Config, protocol::read_line};
+//! It reports applied state, reloads membership and posts local SYSTEM
+//! records; it never carries tokens and never returns chat messages.
+//! Replies stay under 1 MiB: status lists connected accounts only, reload
+//! caps per-channel kick details while reporting exact counts, and a post
+//! lists at most one record per channel.
+use super::{ControlOp, Event, LocalPublish, LocalTarget, OwnedSocket};
+use crate::{
+    config::Config,
+    protocol::{fold, read_line, valid_nick},
+    system::Envelope,
+};
 use anyhow::Result;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{path::PathBuf, time::Duration};
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 use tokio::{
     io::{AsyncWriteExt, BufReader},
     net::{UnixListener, UnixStream},
@@ -22,8 +32,27 @@ const MAX_REPLY: usize = 1024 * 1024;
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum Request {
     Status,
-    ChannelStatus { channel: String },
+    ChannelStatus {
+        channel: String,
+    },
     Reload,
+    SystemPublish {
+        version: u64,
+        source: String,
+        kind: String,
+        severity: String,
+        text: String,
+        data: Option<Value>,
+        to: Target,
+    },
+}
+
+/// Exactly one of `{"all":true}` or `{"accounts":[...]}`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Target {
+    all: Option<bool>,
+    accounts: Option<Vec<String>>,
 }
 
 pub(super) async fn serve(
@@ -62,24 +91,17 @@ async fn handle(
     let mut stream = BufReader::new(stream);
     let reply = match read_line(&mut stream, MAX_REQUEST).await {
         Ok(Some(line)) => match serde_json::from_str::<Request>(&line) {
-            Ok(request) => {
-                let op = match request {
-                    Request::Status => ControlOp::Status,
-                    Request::ChannelStatus { channel } => ControlOp::ChannelStatus(channel),
-                    Request::Reload => ControlOp::Reload(match &source {
-                        Some(path) => Config::load_with_digest(path)
-                            .map(Box::new)
-                            .map_err(|e| format!("{e:#}")),
-                        None => Err("server was not started from a configuration file".into()),
-                    }),
-                };
-                let (reply, response) = oneshot::channel();
-                tx.send(Event::Control { op, reply }).await?;
-                response.await?
-            }
+            Ok(request) => match operation(request, source.as_deref()) {
+                Ok(op) => {
+                    let (reply, response) = oneshot::channel();
+                    tx.send(Event::Control { op, reply }).await?;
+                    response.await?
+                }
+                Err(error) => failure("INVALID_REQUEST", &error),
+            },
             Err(_) => failure(
                 "INVALID_REQUEST",
-                "expected a status, channel_status, or reload request",
+                "expected a status, channel_status, reload, or system_publish request",
             ),
         },
         _ => failure("INVALID_REQUEST", "request exceeds 16 KiB or is incomplete"),
@@ -95,4 +117,126 @@ async fn handle(
 
 fn failure(code: &str, error: &str) -> Value {
     json!({"ok": false, "code": code, "error": error})
+}
+
+/// A post is refused here, before the actor, when its own fields are invalid.
+fn operation(request: Request, source: Option<&Path>) -> std::result::Result<ControlOp, String> {
+    Ok(match request {
+        Request::Status => ControlOp::Status,
+        Request::ChannelStatus { channel } => ControlOp::ChannelStatus(channel),
+        Request::Reload => ControlOp::Reload(match source {
+            Some(path) => Config::load_with_digest(path)
+                .map(Box::new)
+                .map_err(|e| format!("{e:#}")),
+            None => Err("server was not started from a configuration file".into()),
+        }),
+        Request::SystemPublish {
+            version,
+            source: publisher,
+            kind,
+            severity,
+            text,
+            data,
+            to,
+        } => ControlOp::SystemPublish(Box::new(local_publish(
+            version, publisher, &kind, &severity, &text, data, to,
+        )?)),
+    })
+}
+
+/// Check everything a post can be checked for without the live configuration:
+/// the shared envelope rules, a canonical source and exactly one target form.
+fn local_publish(
+    version: u64,
+    source: String,
+    kind: &str,
+    severity: &str,
+    text: &str,
+    data: Option<Value>,
+    to: Target,
+) -> std::result::Result<LocalPublish, String> {
+    if version != 1 {
+        return Err("unsupported SYSTEM version".into());
+    }
+    if !canonical(&source) {
+        return Err("source must be a canonical IRC name".into());
+    }
+    let data = data.map(|data| data.to_string());
+    let envelope =
+        Envelope::new(kind, severity, text, data.as_deref()).map_err(|e| format!("{e:#}"))?;
+    let to = match (to.all, to.accounts) {
+        (Some(true), None) => LocalTarget::All,
+        (None, Some(accounts)) if !accounts.is_empty() => {
+            let mut seen = BTreeSet::new();
+            if !accounts
+                .iter()
+                .all(|account| canonical(account) && seen.insert(account.as_str()))
+            {
+                return Err("accounts must be distinct canonical account names".into());
+            }
+            LocalTarget::Accounts(accounts)
+        }
+        _ => return Err("to must be {\"all\":true} or a non-empty accounts list".into()),
+    };
+    Ok(LocalPublish {
+        source,
+        envelope,
+        to,
+    })
+}
+
+fn canonical(name: &str) -> bool {
+    valid_nick(name) && name == fold(name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn local_posts_and_irc_publishers_share_one_envelope_rule_set() {
+        let all = || Target {
+            all: Some(true),
+            accounts: None,
+        };
+        let nested = |n| format!("{{\"nested\":{}0{}}}", "[".repeat(n), "]".repeat(n));
+        let (fits, long) = ("é".repeat(150), "é".repeat(151));
+        let (longest_kind, too_long_kind) = (
+            format!("{}.b", "a".repeat(62)),
+            format!("{}.b", "a".repeat(63)),
+        );
+        let big = format!("{{\"v\":\"{}\"}}", "x".repeat(1024));
+        let cases = [
+            ("test.status", "info", "ok", None, true),
+            (
+                "test.status-2",
+                "warning",
+                fits.as_str(),
+                Some(nested(7)),
+                true,
+            ),
+            (longest_kind.as_str(), "error", "ok", None, true),
+            (too_long_kind.as_str(), "info", "ok", None, false),
+            ("nodot", "info", "ok", None, false),
+            ("Test.status", "info", "ok", None, false),
+            ("test.2nd", "info", "ok", None, false),
+            ("test.status", "fatal", "ok", None, false),
+            ("test.status", "info", long.as_str(), None, false),
+            ("test.status", "info", " ", None, false),
+            ("test.status", "info", "a\u{2028}b", None, false),
+            ("test.status", "info", "a\tb", None, false),
+            ("test.status", "info", "ok", Some(nested(8)), false),
+            ("test.status", "info", "ok", Some("[]".into()), false),
+            ("test.status", "info", "ok", Some("1".into()), false),
+            ("test.status", "info", "ok", Some(big), false),
+        ];
+        for (kind, severity, text, data, valid) in cases {
+            let params = ["#work", "1", kind, severity, text].map(String::from);
+            let irc = Envelope::parse(&params, data.as_deref()).is_ok();
+            let value = data.as_deref().map(|d| serde_json::from_str(d).unwrap());
+            let local =
+                local_publish(1, "yoloctl".into(), kind, severity, text, value, all()).is_ok();
+            assert_eq!((irc, local), (valid, valid), "{kind} {severity} {text:?}");
+        }
+    }
 }

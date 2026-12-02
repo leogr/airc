@@ -51,7 +51,9 @@ channel names. The sole entry `"*"` also permits publishing to every active
 channel. The default empty array grants no publishing access. Publishing
 conveys no membership, history, member speech or moderation authority.
 Remove a named grant in the same reload that closes its channel. Keep any
-automation publisher's credential private. Unprotected SYSTEM records use
+automation publisher's credential private. A process beside the server
+posts through the control socket instead, with no account, token or grant
+(`system_publish` below). Unprotected SYSTEM records use
 the same age limit and a separate count limit of up to 1,000 per channel.
 Archive protects retained records of both types.
 
@@ -92,7 +94,9 @@ WHO H/G and away-notify. `channel-add-reload` covers reload channel additions;
 `nick-regain` the `airc.dev/nick-regain` capability, `REGAIN` and the client's
 `regain` setting. `channel-pins` covers opt-in shared pins and typed JSONL v2
 events. `system-messages` covers scoped publication, opted-in history and
-typed JSONL v2 SYSTEM records. The live control status includes the same implemented
+typed JSONL v2 SYSTEM records. `system-local` covers the control socket's
+`system_publish` request and the `origin` of typed JSONL v2 SYSTEM records.
+The live control status includes the same implemented
 feature list: check that proof as well as executable probes when reusing a
 running server. Executable features are distinct from IRC CAP negotiation.
 
@@ -131,11 +135,35 @@ one line capped at 1 MiB and then closed, with a ten-second connection deadline:
   Kick details stop at 1024 entries; `kicked_count` is the exact count and
   `kicked_truncated` says whether details were omitted. Applied state proof and
   the connection-bounded `disconnected` account list are not truncated.
+- `{"op":"system_publish","version":1,"source":"yoloctl","kind":"yoloctl.activity","severity":"error","text":"box start qa-1 failed (exit 2)","data":{"operation":"…"},"to":{"accounts":["alice"]}}`
+  posts one SYSTEM record to each destination channel. `kind`, `severity`,
+  `text` and the optional `data` object follow the [envelope rules](protocol.md#system-messages)
+  of the IRC path. `source` is a canonical IRC name that is not a configured
+  account; it becomes the publisher tag. `to` is exactly one of
+  `{"all":true}`, every active channel, occupied or not, and
+  `{"accounts":[…]}`, distinct canonical configured accounts: every active
+  channel whose configured members include one of them, once each, whether
+  or not they are connected. The list is bounded only by the request size.
+  Every copy carries `airc.dev/system-origin=local`. In one actor step the
+  server commits all copies in one transaction, queues them to joined,
+  opted-in sessions and then replies
+  `{"ok":true,"result":{"time":"…","records":[{"channel":"#…","msgid":"…"},…]}}`,
+  at most one record per channel. Nothing on this socket returns chat
+  messages. A refusal stores nothing: `INVALID_REQUEST` (a field, an unknown
+  field, a second target form, a source that is a configured account),
+  `INVALID_TARGET` (an unknown account, or no active channel has the listed
+  accounts), `RATE_LIMITED` (`Retry in N ms`) or `STORE_FAILED`. Each source
+  has its own bucket of two copies per second, bursting to 128, apart from
+  account publishers; all share the server's four per second. Each
+  destination copy costs one. A v0.3.0 server answers `INVALID_REQUEST`:
+  check `system-local` first.
 - Errors are `{"ok":false,"code":"…","error":"…"}`; invalid configuration is
   `INVALID_CONFIG` and malformed requests `INVALID_REQUEST`.
 
 If the control connection closes without a reply, inspect status before deciding
 whether the reload applied; losing the reply does not roll back an applied change.
+A post committed before its reply was lost is still delivered; treat it as
+uncertain and never send it again.
 
 Reload applies atomically in the server's state actor. Every session whose
 account was removed or whose token hash changed loses authority in that step;

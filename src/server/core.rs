@@ -234,6 +234,7 @@ impl State {
                 let (config, digest) = *loaded;
                 self.reload(config, digest)
             }
+            ControlOp::SystemPublish(request) => self.local_system_publish(*request),
         }
     }
 

@@ -369,6 +369,7 @@ fn both_binaries_print_the_same_feature_probe() {
         "channel-delete-reload",
         "channel-archive-reload",
         "system-messages",
+        "system-local",
         "client-topic",
         "named-channels",
         "named-delivery",
@@ -1600,5 +1601,215 @@ async fn an_upload_admitted_before_deletion_never_lands_in_a_recreated_channel()
     let fresh = held_upload(&artifacts, "staged", "#ops", "bob").await;
     assert_eq!(finish_upload(fresh).await.0, 201);
     assert!(history_page(&mut bob, "#ops").await.is_empty());
+    server.shutdown().await.unwrap();
+}
+
+const LOCAL_POST: &str = r#"{"op":"system_publish","version":1,"source":"yoloctl","kind":"yoloctl.activity","severity":"info","text":"box start carol done","to":{"accounts":["carol"]}}"#;
+
+#[tokio::test]
+async fn local_system_targets_follow_reloaded_membership() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = unix_config(dir.path());
+    let control_dir = dir.path().join("control");
+    std::fs::create_dir(&control_dir).unwrap();
+    let socket = control_dir.join("control.sock");
+    config.control_unix = Some(socket.clone());
+    config.membership_generation = Some(1);
+    config.accounts.push(Account {
+        name: "carol".into(),
+        token_sha256: token_hash(TOKEN),
+        system_publish: Vec::new(),
+    });
+    let file = dir.path().join("server.toml");
+    render(&file, &config);
+    let server = server::start_file(&file).await.unwrap();
+    let status = control(&socket, r#"{"op":"status"}"#).await;
+    let features = status["result"]["features"].as_array().unwrap();
+    assert!(features.iter().any(|f| f == "system-local"), "{status}");
+    let refused = control(&socket, LOCAL_POST).await;
+    assert_eq!(refused["code"], "INVALID_TARGET", "{refused}");
+    let mut joined = config.clone();
+    joined.membership_generation = Some(2);
+    joined.channels[0].members.push("carol".into());
+    render(&file, &joined);
+    let applied = control(&socket, r#"{"op":"reload"}"#).await;
+    assert_eq!(applied["ok"], true, "{applied}");
+    let posted = control(&socket, LOCAL_POST).await;
+    assert_eq!(posted["ok"], true, "{posted}");
+    assert_eq!(posted["result"]["records"][0]["channel"], "#space");
+    assert_eq!(posted["result"]["records"].as_array().unwrap().len(), 1);
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn running_aircd_delivers_local_posts_to_opted_in_sessions_only() {
+    use tokio::io::{AsyncBufReadExt, DuplexStream};
+
+    async fn json_from(reader: &mut BufReader<DuplexStream>) -> serde_json::Value {
+        let line = tokio::time::timeout(Duration::from_secs(5), read_line(reader, 65_536))
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        serde_json::from_str(&line).unwrap()
+    }
+
+    /// One JSONL v2 session; returns its input, output and task.
+    async fn session(
+        config: ClientConfig,
+        want_system: bool,
+    ) -> (
+        DuplexStream,
+        BufReader<DuplexStream>,
+        tokio::task::JoinHandle<anyhow::Result<()>>,
+    ) {
+        let (input, requests) = tokio::io::duplex(65_536);
+        let (responses, output) = tokio::io::duplex(65_536);
+        let mut output = BufReader::new(output);
+        let task = tokio::spawn(client::frontend_with_system(
+            config,
+            2,
+            want_system,
+            BufReader::new(requests),
+            responses,
+        ));
+        let ready = json_from(&mut output).await;
+        assert_eq!(ready["system_messages"] == true, want_system, "{ready}");
+        (input, output, task)
+    }
+
+    /// The typed SYSTEM events visible to one session within a few reads.
+    async fn system_events(
+        input: &mut DuplexStream,
+        output: &mut BufReader<DuplexStream>,
+        wanted: usize,
+    ) -> Vec<serde_json::Value> {
+        let (mut cursor, mut seen) = (0, Vec::new());
+        for id in 0..6 {
+            let read =
+                serde_json::json!({"id":id,"op":"read","after":cursor,"limit":100,"wait_ms":300});
+            input
+                .write_all(format!("{read}\n").as_bytes())
+                .await
+                .unwrap();
+            let page = json_from(output).await;
+            cursor = page["result"]["next"].as_u64().unwrap();
+            seen.extend(
+                page["result"]["events"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|event| event["event"] == "system")
+                    .cloned(),
+            );
+            if wanted != 0 && seen.len() >= wanted {
+                break;
+            }
+        }
+        seen
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = unix_config(dir.path());
+    let control_dir = dir.path().join("control");
+    std::fs::create_dir(&control_dir).unwrap();
+    let socket = control_dir.join("control.sock");
+    config.control_unix = Some(socket.clone());
+    config.membership_generation = Some(1);
+    config.accounts.push(Account {
+        name: "carol".into(),
+        token_sha256: token_hash(TOKEN),
+        system_publish: Vec::new(),
+    });
+    config.channels[0].members.push("carol".into());
+    let file = dir.path().join("server.toml");
+    render(&file, &config);
+    let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_aircd"))
+        .args(["serve", "--config"])
+        .arg(&file)
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let mut stderr = tokio::io::BufReader::new(child.stderr.take().unwrap()).lines();
+    let listening = tokio::time::timeout(Duration::from_secs(10), stderr.next_line())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(listening.contains("listening on unix:"), "{listening}");
+    let (mut alice_in, mut alice_out, alice) =
+        session(member(dir.path(), &config, "alice"), true).await;
+    let (mut carol_in, mut carol_out, carol) =
+        session(member(dir.path(), &config, "carol"), true).await;
+    let (mut bob_in, mut bob_out, bob) = session(member(dir.path(), &config, "bob"), false).await;
+    let everyone = LOCAL_POST.replace(r#"{"accounts":["carol"]}"#, r#"{"all":true}"#);
+    let mut posted = Vec::new();
+    for request in [everyone.as_str(), LOCAL_POST] {
+        let reply = control(&socket, request).await;
+        assert_eq!(reply["ok"], true, "{reply}");
+        posted.push(reply["result"]["records"][0]["msgid"].clone());
+    }
+    for (input, output) in [
+        (&mut alice_in, &mut alice_out),
+        (&mut carol_in, &mut carol_out),
+    ] {
+        let seen = system_events(input, output, 2).await;
+        let ids = seen.iter().map(|e| e["msgid"].clone()).collect::<Vec<_>>();
+        assert_eq!(ids, posted, "{seen:?}");
+        assert!(
+            seen.iter()
+                .all(|e| e["origin"] == "local" && e["publisher"] == "yoloctl")
+        );
+    }
+    assert!(system_events(&mut bob_in, &mut bob_out, 0).await.is_empty());
+    for (mut input, task) in [(alice_in, alice), (carol_in, carol), (bob_in, bob)] {
+        input
+            .write_all(b"{\"id\":\"stop\",\"op\":\"quit\"}\n")
+            .await
+            .unwrap();
+        drop(input);
+        task.await.unwrap().unwrap();
+    }
+    child.kill().await.unwrap();
+}
+
+#[tokio::test]
+async fn local_system_posts_never_reach_an_archived_channel() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = unix_config(dir.path());
+    let control_dir = dir.path().join("control");
+    std::fs::create_dir(&control_dir).unwrap();
+    let socket = control_dir.join("control.sock");
+    config.control_unix = Some(socket.clone());
+    config.membership_generation = Some(1);
+    config.channels.push(Channel {
+        name: "#ops".into(),
+        members: vec!["alice".into()],
+        operators: Vec::new(),
+        moderated: false,
+    });
+    let file = dir.path().join("server.toml");
+    render(&file, &config);
+    let server = server::start_file(&file).await.unwrap();
+    let status = control(&socket, r##"{"op":"channel_status","channel":"#ops"}"##).await;
+    let id = status["result"]["id"].as_str().unwrap().to_owned();
+    let mut archive = config.clone();
+    archive.membership_generation = Some(2);
+    archive.channels.retain(|channel| channel.name != "#ops");
+    archive.archived_channels = vec![ChannelIdentity {
+        name: "#ops".into(),
+        id,
+    }];
+    render(&file, &archive);
+    let applied = control(&socket, r#"{"op":"reload"}"#).await;
+    assert_eq!(applied["ok"], true, "{applied}");
+    for to in [r#"{"all":true}"#, r#"{"accounts":["alice"]}"#] {
+        let request = LOCAL_POST.replace(r#"{"accounts":["carol"]}"#, to);
+        let reply = control(&socket, &request).await;
+        let records = reply["result"]["records"].as_array().unwrap();
+        assert_eq!(records.len(), 1, "{reply}");
+        assert_eq!(records[0]["channel"], "#space");
+    }
     server.shutdown().await.unwrap();
 }

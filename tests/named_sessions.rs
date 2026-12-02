@@ -1083,6 +1083,90 @@ async fn wake_classes_keep_routine_events_quiet_and_reads_win_over_waiters() {
 }
 
 #[tokio::test]
+async fn system_local_named_wakes_like_any_system_record_and_never_on_replay() {
+    async fn post(socket: &std::path::Path, text: &str) {
+        let request = json!({
+            "op": "system_publish", "version": 1, "source": "yoloctl",
+            "kind": "yoloctl.activity", "severity": "error", "text": text,
+            "to": {"accounts": ["alice"]},
+        });
+        let mut stream = BufReader::new(UnixStream::connect(socket).await.unwrap());
+        stream
+            .get_mut()
+            .write_all(format!("{request}\n").as_bytes())
+            .await
+            .unwrap();
+        let line = timeout(Duration::from_secs(5), read_line(&mut stream, 65_536))
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let reply: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(reply["ok"], true, "{reply}");
+    }
+
+    let mut f = Fixture::new();
+    let control = f.dir.path().join("control");
+    std::fs::create_dir(&control).unwrap();
+    let socket = control.join("control.sock");
+    f.config.control_unix = Some(socket.clone());
+    f.config.membership_generation = Some(1);
+    let server = f.start().await;
+    f.connect(&server).await;
+    f.ok(&["read", "trial"]).await;
+    post(&socket, "box start qa-1 done").await;
+    let wake = f.ok(&["wait", "trial", "--timeout", "8"]).await;
+    assert!(wake.contains("Unread events"), "{wake}");
+    let quiet = f
+        .cli(&["wait", "trial", "--wake", "mentions", "--timeout", "0"])
+        .await;
+    assert!(
+        stdout(&quiet).contains("wait timed out"),
+        "{}",
+        stdout(&quiet)
+    );
+    let read = f.ok(&["read", "trial"]).await;
+    assert!(
+        read.contains("#work System [error]: box start qa-1 done"),
+        "{read}"
+    );
+
+    post(&socket, "box start qa-2 failed (exit 2) · @alice").await;
+    let wake = f
+        .ok(&["wait", "trial", "--wake", "mentions", "--timeout", "8"])
+        .await;
+    assert!(wake.contains("Unread events"), "{wake}");
+    let read = f.ok(&["read", "trial"]).await;
+    assert!(
+        read.contains("#work System [error]: box start qa-2 failed (exit 2) · @alice"),
+        "{read}"
+    );
+
+    // A record committed while the session was away replays as quiet context.
+    f.ok(&["disconnect", "trial"]).await;
+    post(&socket, "@alice box stop qa-1 done").await;
+    f.connect(&server).await;
+    for wake in ["messages", "mentions"] {
+        let quiet = f
+            .cli(&["wait", "trial", "--wake", wake, "--timeout", "2"])
+            .await;
+        assert!(
+            stdout(&quiet).contains("wait timed out"),
+            "{wake}: {}",
+            stdout(&quiet)
+        );
+    }
+    let read = f.ok(&["read", "trial"]).await;
+    assert!(read.contains("history"), "{read}");
+    assert!(
+        read.contains("#work System [error]: @alice box stop qa-1 done"),
+        "{read}"
+    );
+    f.ok(&["disconnect", "trial"]).await;
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn system_named_wakes_messages_and_explicit_mentions() {
     use tokio::io::DuplexStream;
 

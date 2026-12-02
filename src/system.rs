@@ -12,6 +12,8 @@ pub(crate) const REQUEST: &str = "airc.dev/system-request";
 pub(crate) const CLIENT_DATA: &str = "+airc.dev/system-data";
 pub(crate) const DATA: &str = "airc.dev/system-data";
 pub(crate) const PUBLISHER: &str = "airc.dev/system-publisher";
+/// Server tag on records posted through the local control socket.
+pub(crate) const ORIGIN: &str = "airc.dev/system-origin";
 pub(crate) const MAX_TARGETS: usize = 128;
 const MAX_TEXT: usize = 300;
 const MAX_DATA: usize = 1024;
@@ -77,6 +79,11 @@ impl Envelope {
             anyhow::bail!("invalid SYSTEM envelope");
         };
         ensure!(version == "1", "unsupported SYSTEM version");
+        Ok((target, Self::new(kind, severity, text, data)?))
+    }
+
+    /// The field checks shared by IRC publishers and the local control socket.
+    pub(crate) fn new(kind: &str, severity: &str, text: &str, data: Option<&str>) -> Result<Self> {
         ensure!(
             kind.len() <= 64
                 && kind.contains('.')
@@ -91,7 +98,7 @@ impl Envelope {
                 }),
             "invalid SYSTEM kind"
         );
-        let severity = match severity.as_str() {
+        let severity = match severity {
             "info" => Severity::Info,
             "warning" => Severity::Warning,
             "error" => Severity::Error,
@@ -105,15 +112,12 @@ impl Envelope {
                     .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')),
             "invalid SYSTEM text"
         );
-        Ok((
-            target,
-            Self {
-                kind: kind.clone(),
-                severity,
-                text: text.clone(),
-                data: data.map(parse_data).transpose()?,
-            },
-        ))
+        Ok(Self {
+            kind: kind.into(),
+            severity,
+            text: text.into(),
+            data: data.map(parse_data).transpose()?,
+        })
     }
 
     pub(crate) fn frame(&self, target: &str, data_tag: &str) -> Result<Message> {
@@ -155,11 +159,29 @@ fn bounded_depth(value: &Value, remaining: usize) -> bool {
     }
 }
 
+/// Who handed the record to the server: a granted account over IRC, or a
+/// process beside the server through its control socket.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Origin {
+    Account,
+    Local,
+}
+
+impl Origin {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Account => "account",
+            Self::Local => "local",
+        }
+    }
+}
+
 pub(crate) struct Record<'a> {
     pub target: &'a str,
     pub publisher: &'a str,
     pub msgid: &'a str,
     pub time: &'a str,
+    pub origin: Origin,
     pub envelope: Envelope,
 }
 
@@ -174,6 +196,11 @@ pub(crate) fn record(message: &Message) -> Option<Record<'_>> {
     let publisher = message.tags.get(PUBLISHER)?;
     let msgid = message.tags.get("msgid")?;
     let time = message.tags.get("time")?;
+    let origin = match message.tags.get(ORIGIN).map(String::as_str) {
+        None => Origin::Account,
+        Some("local") => Origin::Local,
+        Some(_) => return None,
+    };
     let (target, envelope) =
         Envelope::parse(&message.params, message.tags.get(DATA).map(String::as_str)).ok()?;
     if !valid_channel(target)
@@ -189,6 +216,7 @@ pub(crate) fn record(message: &Message) -> Option<Record<'_>> {
         publisher,
         msgid,
         time,
+        origin,
         envelope,
     })
 }

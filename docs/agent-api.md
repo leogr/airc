@@ -719,9 +719,10 @@ rules, with these differences:
 
 Use `airc --config FILE --jsonl 2 --system-messages`. Verify
 `ready.system_messages` before using this extension. Event `system` has
-`version`, `kind`, `publisher`, `severity`, optional `data`, `text`,
-`channel`, `msgid`, `time`, `cursor` and `batch` when replayed. A producer
-can send an operation such as
+`version`, `kind`, `publisher`, `origin`, `severity`, optional `data`, `text`,
+`channel`, `msgid`, `time`, `cursor` and `batch` when replayed. `origin` is
+`local` for a record posted through the server's control socket and `account`
+for one an account published. A producer can send an operation such as
 
 ```json
 {"id":"restart","op":"system_publish","version":1,"target":["#space","#work"],"kind":"project.lifecycle","severity":"info","text":"Worker restarted"}

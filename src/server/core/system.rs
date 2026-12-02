@@ -1,5 +1,8 @@
-use super::{BTreeMap, Config, Duration, Instant, Message, State, fold};
-use crate::system::{self, Envelope, MAX_TARGETS};
+use super::{BTreeMap, BTreeSet, Config, Duration, Instant, Message, State, control_failure, fold};
+use crate::{
+    server::{LocalPublish, LocalTarget},
+    system::{self, Envelope, MAX_TARGETS},
+};
 
 const PUBLISHER_RATE: u32 = 2;
 const SERVER_RATE: u32 = 4;
@@ -41,6 +44,9 @@ impl Bucket {
 pub(super) struct Rates {
     total: Bucket,
     publishers: BTreeMap<String, Bucket>,
+    /// Control-socket sources, kept apart from accounts so a reload that
+    /// drops accounts never resets them.
+    local: BTreeMap<String, Bucket>,
 }
 
 impl Rates {
@@ -48,6 +54,7 @@ impl Rates {
         Self {
             total: Bucket::new(Instant::now(), SERVER_RATE),
             publishers: BTreeMap::new(),
+            local: BTreeMap::new(),
         }
     }
 
@@ -57,21 +64,42 @@ impl Rates {
     }
 
     fn admit(&mut self, publisher: &str, copies: usize, now: Instant) -> Result<(), u128> {
-        let account = self
-            .publishers
-            .entry(publisher.to_owned())
-            .or_insert_with(|| Bucket::new(now, PUBLISHER_RATE));
-        self.total.refill(now);
-        account.refill(now);
-        let cost = Duration::from_secs(copies as u64);
-        let retry = self.total.delay_ms(cost).max(account.delay_ms(cost));
-        if retry != 0 {
-            return Err(retry);
-        }
-        self.total.credit -= cost;
-        account.credit -= cost;
-        Ok(())
+        charge(
+            &mut self.total,
+            &mut self.publishers,
+            publisher,
+            copies,
+            now,
+        )
     }
+
+    fn admit_local(&mut self, source: &str, copies: usize, now: Instant) -> Result<(), u128> {
+        charge(&mut self.total, &mut self.local, source, copies, now)
+    }
+}
+
+/// Charge one copy per destination to the publisher's bucket and the
+/// server's shared one, or charge nothing and return the wait.
+fn charge(
+    total: &mut Bucket,
+    buckets: &mut BTreeMap<String, Bucket>,
+    publisher: &str,
+    copies: usize,
+    now: Instant,
+) -> Result<(), u128> {
+    let own = buckets
+        .entry(publisher.to_owned())
+        .or_insert_with(|| Bucket::new(now, PUBLISHER_RATE));
+    total.refill(now);
+    own.refill(now);
+    let cost = Duration::from_secs(copies as u64);
+    let retry = total.delay_ms(cost).max(own.delay_ms(cost));
+    if retry != 0 {
+        return Err(retry);
+    }
+    total.credit -= cost;
+    own.credit -= cost;
+    Ok(())
 }
 
 impl State {
@@ -128,16 +156,7 @@ impl State {
                 return;
             }
         };
-        let frames: anyhow::Result<Vec<_>> = targets
-            .iter()
-            .map(|target| {
-                let mut frame = envelope.frame(&self.channels[target].name, system::DATA)?;
-                frame.prefix = Some(self.config.server_name.clone());
-                frame.encode()?;
-                Ok(frame)
-            })
-            .collect();
-        let Ok(mut frames) = frames else {
+        let Ok(mut frames) = self.system_frames(&targets, &envelope, None) else {
             self.system_failure(
                 id,
                 label,
@@ -162,6 +181,106 @@ impl State {
             ack.params.push(frames[0].tags["msgid"].clone());
         }
         self.system_reply(id, label, ack);
+        self.relay_system(frames);
+    }
+
+    /// Post from the control socket. The server picks the channels, stamps
+    /// `source` as publisher and marks every copy local; it commits all
+    /// copies, queues their live delivery, then returns the reply value.
+    pub(super) fn local_system_publish(&mut self, request: LocalPublish) -> serde_json::Value {
+        let LocalPublish {
+            source,
+            envelope,
+            to,
+        } = request;
+        if self
+            .config
+            .accounts
+            .iter()
+            .any(|account| account.name == source)
+        {
+            return control_failure("INVALID_REQUEST", "source must not be a configured account");
+        }
+        let targets = match to {
+            LocalTarget::All => self.channels.keys().cloned().collect::<Vec<_>>(),
+            LocalTarget::Accounts(accounts) => {
+                let known = self
+                    .config
+                    .accounts
+                    .iter()
+                    .map(|account| account.name.as_str())
+                    .collect::<BTreeSet<_>>();
+                if !accounts
+                    .iter()
+                    .all(|account| known.contains(account.as_str()))
+                {
+                    return control_failure("INVALID_TARGET", "unknown account");
+                }
+                let accounts = accounts.iter().map(String::as_str).collect::<BTreeSet<_>>();
+                self.config
+                    .channels
+                    .iter()
+                    .filter(|channel| {
+                        channel
+                            .members
+                            .iter()
+                            .any(|member| accounts.contains(member.as_str()))
+                    })
+                    .map(|channel| fold(&channel.name))
+                    .filter(|key| self.channels.contains_key(key))
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
+                    .collect()
+            }
+        };
+        if targets.is_empty() {
+            return control_failure("INVALID_TARGET", "no active channel has these accounts");
+        }
+        let Ok(mut frames) = self.system_frames(&targets, &envelope, Some("local")) else {
+            return control_failure("INVALID_REQUEST", "SYSTEM frame exceeds wire limits");
+        };
+        if let Err(delay) = self
+            .system_rates
+            .admit_local(&source, frames.len(), Instant::now())
+        {
+            return control_failure("RATE_LIMITED", &format!("Retry in {delay} ms"));
+        }
+        if self.store.publish_system(&source, &mut frames).is_err() {
+            return control_failure("STORE_FAILED", "SYSTEM was not stored");
+        }
+        let time = frames[0].tags["time"].clone();
+        let records = frames
+            .iter()
+            .map(|frame| serde_json::json!({"channel": frame.params[0], "msgid": frame.tags["msgid"]}))
+            .collect::<Vec<_>>();
+        self.relay_system(frames);
+        serde_json::json!({"ok": true, "result": {"time": time, "records": records}})
+    }
+
+    /// Build every destination frame from the parsed envelope. Only server
+    /// tags are added, so no client tag reaches a record.
+    fn system_frames(
+        &self,
+        targets: &[String],
+        envelope: &Envelope,
+        origin: Option<&str>,
+    ) -> anyhow::Result<Vec<Message>> {
+        targets
+            .iter()
+            .map(|target| {
+                let mut frame = envelope.frame(&self.channels[target].name, system::DATA)?;
+                frame.prefix = Some(self.config.server_name.clone());
+                if let Some(origin) = origin {
+                    frame.tags.insert(system::ORIGIN.into(), origin.into());
+                }
+                frame.encode()?;
+                Ok(frame)
+            })
+            .collect()
+    }
+
+    /// Deliver committed copies to joined sessions that opted in.
+    fn relay_system(&mut self, frames: Vec<Message>) {
         for frame in frames {
             let peers = self.channels[&fold(&frame.params[0])]
                 .members
@@ -193,6 +312,155 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{
+        config::{Account, Channel, Limits, token_hash},
+        store::Store,
+    };
+    use std::sync::Arc;
+
+    /// An actor with these accounts and channels and no connected client.
+    fn state(accounts: &[&str], channels: &[(&str, &[&str])]) -> (State, tempfile::TempDir) {
+        let directory = tempfile::tempdir().unwrap();
+        let config = Arc::new(Config {
+            server_name: "test.airc".into(),
+            listen: Some("127.0.0.1:0".parse().unwrap()),
+            listen_unix: None,
+            control_unix: None,
+            membership_generation: Some(1),
+            database: directory.path().join("state.db"),
+            allow_insecure: false,
+            allow_private_messages: false,
+            removed_channels: Vec::new(),
+            archived_channels: Vec::new(),
+            restore_channels: Vec::new(),
+            purge_archived_channels: Vec::new(),
+            tls: None,
+            limits: Limits::default(),
+            accounts: accounts
+                .iter()
+                .map(|name| Account {
+                    name: (*name).into(),
+                    token_sha256: token_hash("test"),
+                    system_publish: Vec::new(),
+                })
+                .collect(),
+            channels: channels
+                .iter()
+                .map(|(name, members)| Channel {
+                    name: (*name).into(),
+                    members: members.iter().map(|m| (*m).into()).collect(),
+                    operators: Vec::new(),
+                    moderated: false,
+                })
+                .collect(),
+            artifacts: None,
+        });
+        let store = Store::open(&config).unwrap();
+        (State::new(config, store).unwrap(), directory)
+    }
+
+    fn local(text: &str, to: LocalTarget) -> LocalPublish {
+        LocalPublish {
+            source: "yoloctl".into(),
+            envelope: Envelope::new("yoloctl.activity", "info", text, None).unwrap(),
+            to,
+        }
+    }
+
+    fn system_rows(state: &State, channel: &str) -> usize {
+        state.store.rows_for_test(channel)[0] as usize
+    }
+
+    #[test]
+    fn local_targets_are_active_channels_or_the_union_of_configured_memberships() {
+        let (mut state, _directory) = state(
+            &["alice", "bob", "carol"],
+            &[
+                ("#work", &["alice", "bob"]),
+                ("#Solo", &["bob"]),
+                ("#quiet", &["carol"]),
+            ],
+        );
+        let channels = |reply: &serde_json::Value| {
+            assert_eq!(reply["ok"], true, "{reply}");
+            reply["result"]["records"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|record| record["channel"].as_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
+        };
+        let all = state.local_system_publish(local("all", LocalTarget::All));
+        assert_eq!(channels(&all), ["#quiet", "#Solo", "#work"]);
+        let union = state.local_system_publish(local(
+            "union",
+            LocalTarget::Accounts(vec!["alice".into(), "bob".into()]),
+        ));
+        assert_eq!(channels(&union), ["#Solo", "#work"]);
+        assert_eq!(
+            [system_rows(&state, "#work"), system_rows(&state, "#solo")],
+            [2, 2]
+        );
+        let stored = state.store.history("#work").unwrap();
+        let ids = union["result"]["records"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|record| record["msgid"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        assert!(stored.iter().any(|entry| entry.id == ids[1]));
+    }
+
+    #[test]
+    fn a_failed_local_store_relays_nothing_and_reports_store_failed() {
+        let (mut state, _directory) = state(&["alice"], &[("#work", &["alice"])]);
+        state
+            .store
+            .execute_for_test(
+                "CREATE TRIGGER refuse BEFORE INSERT ON messages BEGIN SELECT RAISE(ABORT, 'full'); END;",
+            )
+            .unwrap();
+        let reply = state.local_system_publish(local("lost", LocalTarget::All));
+        assert_eq!(reply["code"], "STORE_FAILED", "{reply}");
+        assert_eq!(system_rows(&state, "#work"), 0);
+    }
+
+    #[test]
+    fn a_rate_limited_local_post_stores_nothing() {
+        let (mut state, _directory) = state(&["alice"], &[("#work", &["alice"])]);
+        // Spend the source's whole burst at a later instant, so no wall-clock
+        // refill can admit the post below.
+        let later = Instant::now() + Duration::from_secs(3600);
+        assert_eq!(
+            state
+                .system_rates
+                .admit_local("yoloctl", MAX_TARGETS, later),
+            Ok(())
+        );
+        let limited = state.local_system_publish(local("over", LocalTarget::All));
+        assert_eq!(limited["code"], "RATE_LIMITED", "{limited}");
+        assert!(limited["error"].as_str().unwrap().starts_with("Retry in "));
+        assert_eq!(system_rows(&state, "#work"), 0);
+    }
+
+    #[test]
+    fn local_rate_buckets_are_apart_from_accounts_and_share_server_credit() {
+        let now = Instant::now();
+        let mut rates = Rates::new();
+        assert_eq!(rates.admit_local("yoloctl", MAX_TARGETS, now), Ok(()));
+        // The server's credit is shared with account publishers.
+        assert_eq!(rates.admit("alice", 1, now), Err(250));
+        let later = now + Duration::from_secs(1);
+        assert_eq!(rates.admit_local("yoloctl", 2, later), Ok(()));
+        // An account of the same name has its own bucket.
+        assert_eq!(rates.admit("yoloctl", 1, later), Ok(()));
+        assert_eq!(rates.admit_local("yoloctl", 1, later), Err(500));
+        // A reload that drops accounts keeps local buckets.
+        let (state, _directory) = state(&["carol"], &[("#work", &["carol"])]);
+        rates.retain_accounts(&state.config);
+        assert!(rates.publishers.is_empty());
+        assert_eq!(rates.admit_local("yoloctl", 1, later), Err(500));
+    }
 
     #[test]
     fn system_rate_charges_each_destination_and_shares_server_credit() {

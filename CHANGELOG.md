@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- A process beside the server can post SYSTEM records through the private
+  control socket, with no account, token or grant. The server picks the
+  channels: every active channel, or every channel the listed accounts
+  belong to. Each copy carries the server tag `airc.dev/system-origin=local`,
+  and JSONL v2 SYSTEM events report `origin`. New feature `system-local`.
+  The database schema and the configuration format are unchanged.
+
 ## 0.3.0
 
 - Named listeners using `--wake messages` receive notices for explicit peer

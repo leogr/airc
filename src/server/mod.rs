@@ -67,6 +67,22 @@ pub(super) enum ControlOp {
     Status,
     ChannelStatus(String),
     Reload(std::result::Result<Box<(Config, String)>, String>),
+    SystemPublish(Box<LocalPublish>),
+}
+
+/// A SYSTEM post from the control socket, with its envelope already checked.
+/// `source` is a canonical IRC name; the actor refuses a configured account.
+pub(super) struct LocalPublish {
+    pub source: String,
+    pub envelope: crate::system::Envelope,
+    pub to: LocalTarget,
+}
+
+/// The server picks the channels: every active one, or every active channel
+/// whose configured members include one of these canonical accounts.
+pub(super) enum LocalTarget {
+    All,
+    Accounts(Vec<String>),
 }
 
 pub struct RunningServer {

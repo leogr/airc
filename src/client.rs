@@ -859,6 +859,7 @@ impl Ring {
             event["version"] = json!(1);
             event["channel"] = json!(record.target);
             event["publisher"] = json!(record.publisher);
+            event["origin"] = json!(record.origin.as_str());
             event["msgid"] = json!(record.msgid);
             event["time"] = json!(record.time);
             if let Some(batch) = message.tags.get("batch") {

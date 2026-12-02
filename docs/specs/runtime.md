@@ -32,7 +32,9 @@ explicitly delete active channels, and archive, restore or purge a specific
 channel ID. The store commits the lifecycle operation before access changes.
 Startup applies the same intent. A restore applies the exact current ACL before
 accepting a new JOIN.
-[5](#source-5)
+[5](#source-5) A control post commits its SYSTEM copies and queues their live
+delivery before it replies, so a lost reply never loses a committed post.
+[15](#source-15)
 
 [FACT] Configuration declares accounts and channel access. Random tokens are
 hashed at the server and read from private client files. Remote IRC plaintext
