@@ -65,4 +65,4 @@ retained and one fetched from server history; and refuse `@N` arguments.
 4. <a id="source-4"></a> [Delivery hint](../../src/agent_session/delivery.rs#L612-L618) — `record_reference` offers only shareable references.
 5. <a id="source-5"></a> [Shared vectors](../../tests/data/message-references.json#L1-L53) — valid, invalid, uncompactable and opaque entries.
 6. <a id="source-6"></a> [State and argument tests](../../src/agent_session/state.rs#L1730-L1949) — shared headers and send outcomes, saved-number records, byte-preserved pending batches, combined receipt-hold restore; `mod.rs` refusal test at L2031.
-7. <a id="source-7"></a> [Named-session tests](../../tests/named_sessions.rs#L188-L286) — send/reply refusal and confirmation; two-client test at L1909, show chain at L1984.
+7. <a id="source-7"></a> [Named-session tests](../../tests/named_sessions.rs#L188-L286) — send/reply refusal and confirmation; two-client test at L1993, show chain at L2068.

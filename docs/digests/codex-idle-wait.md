@@ -81,7 +81,7 @@ cleanup. No live Codex daemon is exercised. [2](#source-2) [4](#source-4)
 3. <a id="source-3"></a> [src/bin/airc-codex/idle.rs](../../src/bin/airc-codex/idle.rs#L1-L520) — `Endpoint::resolve`, `wait`, `observe`, `thread_status`, `Rpc`, `classify`, failure classes.
 4. <a id="source-4"></a> [src/bin/airc-codex/idle.rs](../../src/bin/airc-codex/idle.rs#L522-L972) — mock server and unit tests.
 5. <a id="source-5"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L727-L744) — `DeliverOptions::sink_timeout`; validation at L791–795; `run_sink` and `ProcessGroup` at L949–1069.
-6. <a id="source-6"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L3995-L4167) — `unbounded_sink_holds_its_batch_and_its_group_stops_with_the_subscriber`.
+6. <a id="source-6"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L4079-L4251) — `unbounded_sink_holds_its_batch_and_its_group_stops_with_the_subscriber`.
 7. <a id="source-7"></a> [Codex rust-v0.164.0 `app_server_control_socket_path`](https://raw.githubusercontent.com/openai/codex/rust-v0.164.0/codex-rs/app-server-transport/src/transport/mod.rs) — alias path under the Codex home.
 8. <a id="source-8"></a> [Codex rust-v0.164.0 `shared_daemon_socket_directory`](https://raw.githubusercontent.com/openai/codex/rust-v0.164.0/codex-rs/uds/src/daemon_directory.rs) — `/tmp/codex-daemon-<euid>`, mode 0700.
 9. <a id="source-9"></a> [Codex rust-v0.164.0 JSON-RPC types](https://raw.githubusercontent.com/openai/codex/rust-v0.164.0/codex-rs/app-server-protocol/src/rpc.rs) — no `jsonrpc` field; optional params.

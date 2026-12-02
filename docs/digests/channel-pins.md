@@ -40,12 +40,12 @@ from the former member, and recreates the same name with an empty listing.
 
 ## Sources
 
-1. <a id="source-1"></a> [src/server/core.rs](../../src/server/core.rs#L957-L1040) — `cap`; tag filtering in `send_frames` at L641–669.
+1. <a id="source-1"></a> [src/server/core.rs](../../src/server/core.rs#L958-L1041) — `cap`; tag filtering in `send_frames` at L642–670.
 2. <a id="source-2"></a> [src/server/core/pins.rs](../../src/server/core/pins.rs#L44-L323) — `State::pins`, listing, state reads, mutation and invalidation.
 3. <a id="source-3"></a> [src/store.rs](../../src/store.rs#L67-L149) — `open`, `change_channels`; `commit` at L239–294 and `prune` at L450–459.
 4. <a id="source-4"></a> [src/store/pins.rs](../../src/store/pins.rs#L6-L216) — schema, notification keys, mutations, reads and `snippet`.
-5. <a id="source-5"></a> [src/server/core.rs](../../src/server/core.rs#L2182-L2313) — `State::history` admission and snapshot.
-6. <a id="source-6"></a> [src/client.rs](../../src/client.rs#L246-L329) — `open_connection` negotiation; `frontend_with` at L656–677, `Ring::message` at L742–768 and `pin_request` at L1232–1272.
+5. <a id="source-5"></a> [src/server/core.rs](../../src/server/core.rs#L2183-L2314) — `State::history` admission and snapshot.
+6. <a id="source-6"></a> [src/client.rs](../../src/client.rs#L246-L329) — `open_connection` negotiation; `frontend_with` at L656–677, `Ring::message` at L742–768 and `pin_request` at L1233–1273.
 7. <a id="source-7"></a> [src/pins.rs](../../src/pins.rs#L30-L138) — `Events` and `history_snapshot`.
 8. <a id="source-8"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L2593-L2977) — pins wire, restart, v2 JSONL and schema-4 cases.
-9. <a id="source-9"></a> [tests/managed.rs](../../tests/managed.rs#L1051-L1213) — managed channel deletion and recreation.
+9. <a id="source-9"></a> [tests/managed.rs](../../tests/managed.rs#L1052-L1214) — managed channel deletion and recreation.

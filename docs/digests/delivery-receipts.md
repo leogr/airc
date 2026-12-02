@@ -94,6 +94,6 @@ simulated FIFO receiver. These are mock checks, not live Codex or model runs.
 7. <a id="source-7"></a> [src/agent_session/attention.rs](../../src/agent_session/attention.rs#L289-L299) — shared `high_water`, used by `readiness` at L379.
 8. <a id="source-8"></a> [src/lib.rs](../../src/lib.rs#L14-L41) — `FEATURES`.
 9. <a id="source-9"></a> [src/agent_session/state.rs](../../src/agent_session/state.rs#L2568-L2949) — receipt unit tests; `delivery.rs` tests at L780 and L858.
-10. <a id="source-10"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L2477-L3100) — helpers that run the printed command, hold, expiry, bypass, early-report, failed-save and IPC regressions; later ones at L3486–3993.
-11. <a id="source-11"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L3102-L3484) — `replay` counting harness with drain mode, `receipt_credit_reduces_records_queued_for_a_busy_receiver` and the ignored `receipt_measurement_matrix`.
-12. <a id="source-12"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L2827-L2983) — `app_server_subscription_survives_receipt_expiry`, fresh mention and uncertain response controls.
+10. <a id="source-10"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L2561-L3184) — helpers that run the printed command, hold, expiry, bypass, early-report, failed-save and IPC regressions; later ones at L3570–4077.
+11. <a id="source-11"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L3186-L3568) — `replay` counting harness with drain mode, `receipt_credit_reduces_records_queued_for_a_busy_receiver` and the ignored `receipt_measurement_matrix`.
+12. <a id="source-12"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L2911-L3067) — `app_server_subscription_survives_receipt_expiry`, fresh mention and uncertain response controls.

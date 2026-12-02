@@ -113,5 +113,5 @@ claim. Marked peer AWAY remains readable and wakes `messages`, while
 12. <a id="source-12"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L45-L54) — `Wake` modes; reader-before-waiter evaluation in `serve` at L1606–1635.
 
 13. <a id="source-13"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L496) — `WaitingAvailability`, `validate`, `call`, confirmed availability and timeout; `state.rs` `ingest` distinguishes marked peer state changes from ordinary context.
-14. <a id="source-14"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L1082-L1162) — explicit claims, self-confirmation and peer wakes; lost or timed-out acknowledgment at L1373–1420.
-15. <a id="source-15"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L1165-L1370) — topic wake and a buffered live transition during reconnect; server marker in `src/server/core.rs:1975–2089`.
+14. <a id="source-14"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L1166-L1246) — explicit claims, self-confirmation and peer wakes; lost or timed-out acknowledgment at L1457–1504.
+15. <a id="source-15"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L1249-L1454) — topic wake and a buffered live transition during reconnect; server marker in `src/server/core.rs:1976–2090`.

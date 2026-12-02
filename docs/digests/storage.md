@@ -90,29 +90,29 @@ continues receiving. [8](#source-8) [9](#source-9) [10](#source-10)
 ## Sources
 
 1. <a id="source-1"></a> [src/config.rs](../../src/config.rs#L133-L332) — `load_with_digest` and `validate`; authentication/access at L334-L349, token generation and private writes at L365-L394.
-2. <a id="source-2"></a> [src/server/mod.rs](../../src/server/mod.rs#L219-L369) — `start`/`start_inner`; `RunningServer` at L66-L95 and `session` at L389-L451.
-3. <a id="source-3"></a> [src/server/core.rs](../../src/server/core.rs#L47-L539) — session roles, batch state, actor handling, timeouts, pruning and byte-counted output queues.
+2. <a id="source-2"></a> [src/server/mod.rs](../../src/server/mod.rs#L235-L385) — `start`/`start_inner`; `RunningServer` at L66-L111 and `session` at L405-L467.
+3. <a id="source-3"></a> [src/server/core.rs](../../src/server/core.rs#L47-L540) — session roles, batch state, actor handling, timeouts, pruning and byte-counted output queues.
 4. <a id="source-4"></a> [src/store.rs](../../src/store.rs#L67-L124) — `open` and schema ownership. `commit` at L239–294, history index selection and decoding at L386–431, periodic pruning at L450–459.
-5. <a id="source-5"></a> [src/server/core.rs](../../src/server/core.rs#L2369-L2438) — `artifact` checks, persistence and broadcast.
+5. <a id="source-5"></a> [src/server/core.rs](../../src/server/core.rs#L2370-L2439) — `artifact` checks, persistence and broadcast.
 6. <a id="source-6"></a> [src/transport.rs](../../src/transport.rs#L11-L107) — TLS acceptor and verified connection.
 7. <a id="source-7"></a> [src/server/http.rs](../../src/server/http.rs#L25-L186) — routes, authentication, transfer limits and response headers.
 8. <a id="source-8"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L374-L457) — artifact ACL, moderation and size tests.
 9. <a id="source-9"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L658-L746) — persistent topic/moderation and TLS rejection tests.
-10. <a id="source-10"></a> [src/server/core.rs](../../src/server/core.rs#L2761-L2819) — `slow_output_disconnects_only_that_client`.
+10. <a id="source-10"></a> [src/server/core.rs](../../src/server/core.rs#L2762-L2820) — `slow_output_disconnects_only_that_client`.
 11. <a id="source-11"></a> [src/bin/aircd.rs](../../src/bin/aircd.rs#L69-L145) — `init` private directory, credentials and configuration creation.
 12. <a id="source-12"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L979-L1058) — schema-1 migration retains history, topic/moderation and artifacts; newer schema refusal preserves data.
 13. <a id="source-13"></a> [src/server/core.rs](../../src/server/core.rs#L88-L144) — persisted list validation.
-14. <a id="source-14"></a> [src/server/core.rs](../../src/server/core.rs#L1589-L1739) — ban queries and persist-before-broadcast mutation.
+14. <a id="source-14"></a> [src/server/core.rs](../../src/server/core.rs#L1590-L1740) — ban queries and persist-before-broadcast mutation.
 
-15. <a id="source-15"></a> [src/server/core.rs](../../src/server/core.rs#L641-L670) — outbound capability filtering; `relay` at L1258–1302, `client_batch` at L1579–1690, `batch_line` at L1690–1714 strip/reject forged metadata; `tests/collaboration.rs:374–457` — atomic announcement fields and restart history, anti-forgery at L1629–1705.
+15. <a id="source-15"></a> [src/server/core.rs](../../src/server/core.rs#L642-L671) — outbound capability filtering; `relay` at L1259–1303, `client_batch` at L1580–1691, `batch_line` at L1691–1715 strip/reject forged metadata; `tests/collaboration.rs:374–457` — atomic announcement fields and restart history, anti-forgery at L1629–1705.
 16. <a id="source-16"></a> [src/store.rs](../../src/store.rs#L229-L385) — `publish`, `commit`, `sweep_staged`, `stage`, `staged`, `published`; schema 4 migration in `open`.
-17. <a id="source-17"></a> [src/server/core.rs](../../src/server/core.rs#L1390-L1473) — attachment `publish` checks, `MAX_TAGS` probe and `refuse_attachments`; `stage` at L2471–2531; `src/server/http.rs` L90–L200: staging route, `refused` markers, lost-reply 503.
+17. <a id="source-17"></a> [src/server/core.rs](../../src/server/core.rs#L1391-L1474) — attachment `publish` checks, `MAX_TAGS` probe and `refuse_attachments`; `stage` at L2472–2532; `src/server/http.rs` L90–L200: staging route, `refused` markers, lost-reply 503.
 18. <a id="source-18"></a> [src/attachments.rs](../../src/attachments.rs#L1-L210) — tag grammar, bounded offsets, marker positions, reserved encoding, record summary and detail.
 19. <a id="source-19"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L1944-L2370) — publication, refusals, multiline offsets, worst-case tag size, CLI staging, typed-refusal and old-server staging.
 20. <a id="source-20"></a> [src/store.rs](../../src/store.rs#L489-L498) — `purge`, called by `open` and `change_channels`.
 21. <a id="source-21"></a> [src/store.rs](../../src/store.rs#L996-L1064) — reopening schema 5 and count-before-age retention regression.
 22. <a id="source-22"></a> [src/store/history.rs](../../src/store/history.rs#L6-L353) — ordinal backfill, insert trigger, `history_page`, reference resolution and indexed selection.
-23. <a id="source-23"></a> [src/server/core.rs](../../src/server/core.rs#L2182-L2368) — `history` and `history_targets` dispatch.
+23. <a id="source-23"></a> [src/server/core.rs](../../src/server/core.rs#L2183-L2369) — `history` and `history_targets` dispatch.
 24. <a id="source-24"></a> [src/store/pins.rs](../../src/store/pins.rs#L6-L27) — `install` and pin foreign keys.
 25. <a id="source-25"></a> [src/store/channel_lifecycle.rs](../../src/store/channel_lifecycle.rs#L9-L152) — `migrate`, `archive` and `apply` implement lifecycle and protected row retention.
 26. <a id="source-26"></a> [src/store.rs](../../src/store.rs#L686-L772) — schema-6 reopen and interleaved ordinals regression.

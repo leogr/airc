@@ -71,11 +71,11 @@ an unconfirmed PART and a delayed setup with a newer topic. [9](#source-9)
 1. <a id="source-1"></a> [src/agent_session/channels.rs](../../src/agent_session/channels.rs#L19-L1033) — records, `Request::validate`, `Channels::validate`, `interrupt`, `reset`, `started`, `track`, `expire`, `begin`, `settle`, `resolve` and `describe`.
 2. <a id="source-2"></a> [src/agent_session/state.rs](../../src/agent_session/state.rs#L30-L176) — version 2 field and validation; `ingest_with` replay classes at L263-L420; `upgrade`, `start_channels`, `track`, `ingest_live` and `channel_tick` at L575-L720.
 3. <a id="source-3"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L457-L519) — `worker` identity check, upgrade, named startup, recovery and save order.
-4. <a id="source-4"></a> [src/client.rs](../../src/client.rs#L181-L494) — `JoinRefusal`, `connect_named`, `own_prefix`, `server_numeric` and partial/generic `open_connection`; JSONL topic encoding and version 1 refusal at L1011 and L1065-L1085.
+4. <a id="source-4"></a> [src/client.rs](../../src/client.rs#L181-L494) — `JoinRefusal`, `connect_named`, `own_prefix`, `server_numeric` and partial/generic `open_connection`; JSONL topic encoding and version 1 refusal at L1012 and L1066-L1086.
 5. <a id="source-5"></a> [src/agent_session/history.rs](../../src/agent_session/history.rs#L340-L512) — `recover` target correlation, KICK tracking and `replay_live`.
 6. <a id="source-6"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L62-L140) — control operations and `operation_id`; `call` lost-reply text at L277-L372, `validate` at L429-L455, `serve` control slot, settlement and timeout at L521-L782.
 7. <a id="source-7"></a> [src/bin/airc.rs](../../src/bin/airc.rs#L66-L84) — `join`, `part` and `topic` commands; dispatch with fresh IDs at L175-L224.
 8. <a id="source-8"></a> [src/agent_session/history.rs](../../src/agent_session/history.rs#L12-L338) — bounds, `Disposition` and `JoinHistory`.
 9. <a id="source-9"></a> [src/agent_session/channels.rs](../../src/agent_session/channels.rs#L1034-L1390) — channel state and control unit tests.
 10. <a id="source-10"></a> [src/agent_session/history.rs](../../src/agent_session/history.rs#L560-L667) — `JoinHistory` tests; state tests in `src/agent_session/state.rs` at L930-L987 and IPC strictness in `src/agent_session/mod.rs` at L872-L908.
-11. <a id="source-11"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L1198-L1596) — channel integration tests; PART-timeout and delayed-setup faults in `fault_proxy` at L556-L640.
+11. <a id="source-11"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L1282-L1680) — channel integration tests; PART-timeout and delayed-setup faults in `fault_proxy` at L556-L640.

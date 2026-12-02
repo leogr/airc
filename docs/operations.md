@@ -138,10 +138,13 @@ one line capped at 1 MiB and then closed, with a ten-second connection deadline:
 - `{"op":"system_publish","version":1,"source":"yoloctl","kind":"yoloctl.activity","severity":"error","text":"box start qa-1 failed (exit 2)","data":{"operation":"…"},"to":{"accounts":["alice"]}}`
   posts one SYSTEM record to each destination channel. `kind`, `severity`,
   `text` and the optional `data` object follow the [envelope rules](protocol.md#system-messages)
-  of the IRC path. `source` is a canonical IRC name that is not a configured
-  account; it becomes the publisher tag. `to` is exactly one of
-  `{"all":true}`, every active channel, occupied or not, and
-  `{"accounts":[…]}`, distinct canonical configured accounts: every active
+  of the IRC path. Omit `data` for none; a supplied `data`, `null` included,
+  must be an object. Its 1,024-byte bound applies to its compact JSON
+  encoding, where the IRC path measures the tag text as sent. `source` is a
+  canonical IRC name that is not a configured account; it becomes the
+  publisher tag. `to` is an object with exactly one key: `{"all":true}`,
+  every active channel, occupied or not, or `{"accounts":[…]}`, a non-empty
+  list of distinct canonical configured accounts: every active
   channel whose configured members include one of them, once each, whether
   or not they are connected. The list is bounded only by the request size.
   Every copy carries `airc.dev/system-origin=local`. In one actor step the

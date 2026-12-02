@@ -42,17 +42,20 @@ enum Request {
         kind: String,
         severity: String,
         text: String,
+        /// Omitted means no data; a supplied value, `null` included, must be
+        /// an object, as in the IRC envelope.
+        #[serde(default, deserialize_with = "supplied")]
         data: Option<Value>,
-        to: Target,
+        /// Read as a raw object, so a `null` or positional form is refused
+        /// instead of being taken for an absent field.
+        to: serde_json::Map<String, Value>,
     },
 }
 
-/// Exactly one of `{"all":true}` or `{"accounts":[...]}`.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Target {
-    all: Option<bool>,
-    accounts: Option<Vec<String>>,
+fn supplied<'de, D: serde::Deserializer<'de>>(
+    value: D,
+) -> std::result::Result<Option<Value>, D::Error> {
+    Value::deserialize(value).map(Some)
 }
 
 pub(super) async fn serve(
@@ -153,7 +156,7 @@ fn local_publish(
     severity: &str,
     text: &str,
     data: Option<Value>,
-    to: Target,
+    to: serde_json::Map<String, Value>,
 ) -> std::result::Result<LocalPublish, String> {
     if version != 1 {
         return Err("unsupported SYSTEM version".into());
@@ -164,19 +167,29 @@ fn local_publish(
     let data = data.map(|data| data.to_string());
     let envelope =
         Envelope::new(kind, severity, text, data.as_deref()).map_err(|e| format!("{e:#}"))?;
-    let to = match (to.all, to.accounts) {
-        (Some(true), None) => LocalTarget::All,
-        (None, Some(accounts)) if !accounts.is_empty() => {
+    let to = match to.iter().next() {
+        Some((key, Value::Bool(true))) if to.len() == 1 && key == "all" => LocalTarget::All,
+        Some((key, Value::Array(list)))
+            if to.len() == 1 && key == "accounts" && !list.is_empty() =>
+        {
             let mut seen = BTreeSet::new();
-            if !accounts
-                .iter()
-                .all(|account| canonical(account) && seen.insert(account.as_str()))
-            {
-                return Err("accounts must be distinct canonical account names".into());
+            let mut accounts = Vec::with_capacity(list.len());
+            for account in list {
+                match account.as_str() {
+                    Some(name) if canonical(name) && seen.insert(name) => {
+                        accounts.push(name.to_owned())
+                    }
+                    _ => return Err("accounts must be distinct canonical account names".into()),
+                }
             }
             LocalTarget::Accounts(accounts)
         }
-        _ => return Err("to must be {\"all\":true} or a non-empty accounts list".into()),
+        _ => {
+            return Err(
+                "to must be exactly {\"all\":true} or {\"accounts\":[...]} with a non-empty list"
+                    .into(),
+            );
+        }
     };
     Ok(LocalPublish {
         source,
@@ -195,10 +208,7 @@ mod tests {
 
     #[test]
     fn local_posts_and_irc_publishers_share_one_envelope_rule_set() {
-        let all = || Target {
-            all: Some(true),
-            accounts: None,
-        };
+        let all = || serde_json::Map::from_iter([("all".to_owned(), Value::Bool(true))]);
         let nested = |n| format!("{{\"nested\":{}0{}}}", "[".repeat(n), "]".repeat(n));
         let (fits, long) = ("é".repeat(150), "é".repeat(151));
         let (longest_kind, too_long_kind) = (
@@ -227,16 +237,28 @@ mod tests {
             ("test.status", "info", "a\tb", None, false),
             ("test.status", "info", "ok", Some(nested(8)), false),
             ("test.status", "info", "ok", Some("[]".into()), false),
+            ("test.status", "info", "ok", Some("null".into()), false),
             ("test.status", "info", "ok", Some("1".into()), false),
             ("test.status", "info", "ok", Some(big), false),
         ];
         for (kind, severity, text, data, valid) in cases {
             let params = ["#work", "1", kind, severity, text].map(String::from);
             let irc = Envelope::parse(&params, data.as_deref()).is_ok();
-            let value = data.as_deref().map(|d| serde_json::from_str(d).unwrap());
-            let local =
-                local_publish(1, "yoloctl".into(), kind, severity, text, value, all()).is_ok();
-            assert_eq!((irc, local), (valid, valid), "{kind} {severity} {text:?}");
+            // Through the socket's own decoder, so nothing it erases is missed.
+            let mut request = json!({"op":"system_publish","version":1,"source":"yoloctl",
+                "kind":kind,"severity":severity,"text":text,"to":all()});
+            if let Some(data) = data.as_deref() {
+                request["data"] = serde_json::from_str(data).unwrap();
+            }
+            let local = serde_json::from_value::<Request>(request)
+                .ok()
+                .and_then(|request| operation(request, None).ok())
+                .is_some();
+            assert_eq!(
+                (irc, local),
+                (valid, valid),
+                "{kind} {severity} {text:?} {data:?}"
+            );
         }
     }
 }
