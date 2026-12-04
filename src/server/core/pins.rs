@@ -48,7 +48,7 @@ impl State {
         let cap = pins::enabled(&self.clients[&id].caps);
         let label = message.tags.get(pins::CLIENT_REQUEST).map(String::as_str);
         let request = Request {
-            sub: if matches!(sub, "LIST" | "STATE" | "ADD" | "REMOVE") {
+            sub: if matches!(sub, "LIST" | "READ" | "STATE" | "ADD" | "REMOVE") {
                 sub
             } else {
                 "*"
@@ -74,22 +74,45 @@ impl State {
             return;
         }
         let key = fold(target);
-        let Some(role) = self.channels.get(&key).and_then(|c| c.members.get(&id)) else {
-            self.pin_fail(
-                id,
-                &request,
-                "INVALID_TARGET",
-                "Join an authorized channel first",
-            );
-            return;
-        };
-        if matches!(sub, "ADD" | "REMOVE") && !role.op {
-            self.pin_fail(id, &request, "NOT_OPERATOR", "Channel operator required");
-            return;
+        if sub == "READ" {
+            let client = &self.clients[&id];
+            if !pins::read_enabled(&client.caps) {
+                self.pin_fail(
+                    id,
+                    &request,
+                    "CAP_REQUIRED",
+                    "Negotiate airc.dev/channel-pin-reads",
+                );
+                return;
+            }
+            if !self.channels.contains_key(&key)
+                || !client
+                    .account
+                    .as_deref()
+                    .is_some_and(|account| self.config.may_read(account, &key))
+                || self.banned(id, &key)
+            {
+                self.pin_fail(id, &request, "INVALID_TARGET", "No accessible channel");
+                return;
+            }
+        } else {
+            let Some(role) = self.channels.get(&key).and_then(|c| c.members.get(&id)) else {
+                self.pin_fail(
+                    id,
+                    &request,
+                    "INVALID_TARGET",
+                    "Join an authorized channel first",
+                );
+                return;
+            };
+            if matches!(sub, "ADD" | "REMOVE") && !role.op {
+                self.pin_fail(id, &request, "NOT_OPERATOR", "Channel operator required");
+                return;
+            }
         }
 
         let result = match (sub, &p[2..]) {
-            ("LIST", [cursor, limit]) => match limit.parse::<usize>() {
+            ("LIST" | "READ", [cursor, limit]) => match limit.parse::<usize>() {
                 Ok(n) if (1..=self.config.limits.history_page).contains(&n) => {
                     self.list_pins(id, &key, &request, cursor, n)
                 }

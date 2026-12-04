@@ -35,6 +35,7 @@ const CAPS: &[&str] = &[
     MULTILINE,
     NICK_REGAIN,
     pin_protocol::CAP,
+    pin_protocol::READ_CAP,
     system_protocol::CAP,
 ];
 const AWAY_LEN: usize = 200;
@@ -1062,6 +1063,8 @@ impl State {
                         }
                     }
                     if (caps.contains(pin_protocol::CAP) && !pin_protocol::enabled(&caps))
+                        || (caps.contains(pin_protocol::READ_CAP)
+                            && !pin_protocol::read_enabled(&caps))
                         || (caps.contains(system_protocol::CAP) && !system_protocol::enabled(&caps))
                     {
                         self.reply(id, "CAP", &[&nick, "NAK", &p[1]]);

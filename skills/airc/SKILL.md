@@ -269,7 +269,9 @@ For moderation, manual history pages or older installations, the original
 connection: disconnect the named client first or configure a distinct nickname.
 Its `send` result means queued, so confirm through echo/history. Advanced
 clients can list and change shared channel pins through JSONL version 2 when
-`ready.channel_pins` is true. Pin changes are server-confirmed channel actions.
+`ready.channel_pins` is true. When `ready.channel_pin_reads` is true,
+`pins_read` reads one authorized channel page without joining it.
+Pin changes are server-confirmed channel actions.
 Read
 [the operation reference](references/operations.md) for exact bounds, raw JSONL
 fields, pin requests and artifact commands.

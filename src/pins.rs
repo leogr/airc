@@ -1,5 +1,6 @@
 //! AIRC's shared channel pins extension.
 pub const CAP: &str = "airc.dev/channel-pins";
+pub const READ_CAP: &str = "airc.dev/channel-pin-reads";
 pub const LIST: &str = "airc.dev/pins-list";
 pub const STATE: &str = "airc.dev/pins-state";
 pub const HISTORY_TAG: &str = "airc.dev/pin";
@@ -25,6 +26,10 @@ pub fn enabled(caps: &std::collections::BTreeSet<String>) -> bool {
     [CAP, "batch", "message-tags"]
         .into_iter()
         .all(|cap| caps.contains(cap))
+}
+
+pub fn read_enabled(caps: &std::collections::BTreeSet<String>) -> bool {
+    enabled(caps) && caps.contains(READ_CAP)
 }
 
 /// Pin batches from one JSONL stream. AIRC writes each batch as one group.

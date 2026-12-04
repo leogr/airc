@@ -174,7 +174,10 @@ items); for names, sha256 or unlisted items, `airc show NAME m:…` adds full
 ### Shared channel pins in JSONL v2
 
 When `ready.channel_pins` is true, use `pins_list` with `channel`, `limit`
-and optional `cursor`. Use `pins_state` with `channel` and `msgids` for a
+and optional `cursor` for a joined channel. When `ready.channel_pin_reads` is
+true, `pins_read` uses those fields for any readable channel, and leaves
+membership alone. Each page rechecks channel access. Use `pins_state` with
+`channel` and `msgids` for a
 bounded set of cached messages. Operators can use `pins_add` or `pins_remove`
 with `channel` and `msgid`. Match the queued request label against the typed
 `pins` events returned by `read`. Query current state after a lost outcome.

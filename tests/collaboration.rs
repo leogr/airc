@@ -3026,6 +3026,85 @@ async fn channel_pins_require_opt_in_and_current_operator_membership() {
 }
 
 #[tokio::test]
+async fn channel_pin_reads_check_access_on_each_page_without_joining() {
+    let mut fixture = Fixture::new();
+    for (name, members) in [
+        ("#design", vec!["human".into(), "alice".into()]),
+        ("#private", vec!["human".into()]),
+    ] {
+        fixture.config.channels.push(Channel {
+            name: name.into(),
+            members,
+            operators: vec!["human".into()],
+            moderated: false,
+        });
+    }
+    let server = fixture.start().await;
+    let mut human = Peer::login_caps(&server, "human", Some(PINS_CAPS)).await;
+    let caps = format!("{PINS_CAPS} airc.dev/channel-pin-reads");
+    let mut alice = Peer::login_caps(&server, "alice", Some(&caps)).await;
+    for channel in ["#design", "#private"] {
+        human.send(&format!("JOIN {channel}")).await;
+        human.until("366").await;
+        for text in ["older decision", "newer decision"] {
+            human.send(&format!("PRIVMSG {channel} :{text}")).await;
+            let original = human.until("PRIVMSG").await;
+            human
+                .send(&format!("PINS ADD {channel} {}", original.tags["msgid"]))
+                .await;
+            assert_eq!(human.until("PINS").await.params[0], "ACK");
+        }
+    }
+
+    human.send("PINS READ #design * 1").await;
+    assert_eq!(
+        human.until("FAIL").await.params[..4],
+        ["PINS", "CAP_REQUIRED", "READ", "#design"]
+    );
+    let label = "0123456789abcdef0123456789abcdef";
+    let (page, rows) = pin_batch(
+        &mut alice,
+        &format!("@+airc.dev/pins-request={label} PINS READ #design * 1"),
+        "airc.dev/pins-list",
+    )
+    .await;
+    assert_eq!(page.tags["airc.dev/pins-request"], label);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].params[5], "newer decision");
+    let cursor = &page.params[4];
+    assert_ne!(cursor, "*");
+    for channel in ["#private", "#unknown"] {
+        alice
+            .send(&format!("PINS READ {channel} bogus-cursor 1"))
+            .await;
+        let refusal = alice.next().await;
+        assert_eq!(refusal.command, "FAIL");
+        assert_eq!(
+            refusal.params[..4],
+            ["PINS", "INVALID_TARGET", "READ", channel]
+        );
+    }
+    alice.send("PINS LIST #design * 1").await;
+    assert_eq!(
+        alice.until("FAIL").await.params[..4],
+        ["PINS", "INVALID_TARGET", "LIST", "#design"]
+    );
+
+    human.send("MODE #design +b *!alice@airc").await;
+    human.until("MODE").await;
+    alice.send(&format!("PINS READ #design {cursor} 1")).await;
+    let refusal = alice.next().await;
+    assert_eq!(refusal.command, "FAIL");
+    assert_eq!(
+        refusal.params[..4],
+        ["PINS", "INVALID_TARGET", "READ", "#design"]
+    );
+    let (_, rows) = pin_batch(&mut alice, "PINS READ #work * 1", "airc.dev/pins-list").await;
+    assert!(rows.is_empty());
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn channel_pins_page_retained_originals_and_invalidate_on_pruning() {
     let mut fixture = Fixture::new();
     fixture.config.limits.history_per_channel = 2;
@@ -3154,7 +3233,9 @@ async fn channel_pins_jsonl_v2_correlates_typed_replies() {
         responses,
     ));
     let mut output = BufReader::new(output);
-    assert_eq!(line(&mut output).await["channel_pins"], true);
+    let ready = line(&mut output).await;
+    assert_eq!(ready["channel_pins"], true);
+    assert_eq!(ready["channel_pin_reads"], true);
     let add = request(
         &mut input,
         &mut output,
@@ -3252,6 +3333,40 @@ async fn channel_pins_jsonl_v2_correlates_typed_replies() {
     let history = seen.iter().find(|e| e["pin"].is_object()).unwrap();
     assert_eq!(history["tags"]["msgid"], newer);
     assert_eq!(history["pin"], json!({"revision":1,"pinned":false}));
+
+    let page = request(
+        &mut input,
+        &mut output,
+        json!({"id":40,"op":"pins_read","channel":"#work","limit":1}),
+    )
+    .await;
+    assert_eq!(page["ok"], true);
+    let read_label = &page["result"]["request"];
+    let mut read = Vec::new();
+    for n in 0..8 {
+        let page = request(
+            &mut input,
+            &mut output,
+            json!({"id":41+n,"op":"read","after":cursor,"limit":100,"wait_ms":500}),
+        )
+        .await;
+        cursor = page["result"]["next"].as_u64().unwrap();
+        read.extend(
+            page["result"]["events"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|e| e["event"] == "pins")
+                .cloned(),
+        );
+        if read.iter().any(|e| e["kind"] == "end") {
+            break;
+        }
+    }
+    assert_eq!(read.len(), 3, "{read:?}");
+    assert_eq!(read[0]["kind"], "list_start");
+    assert_eq!(&read[0]["request"], read_label);
+    assert_eq!(read[1]["msgid"], msgid);
 
     assert_eq!(
         request(&mut input, &mut output, json!({"id":100,"op":"quit"})).await["ok"],

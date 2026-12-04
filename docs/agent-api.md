@@ -747,10 +747,15 @@ receipt is independent. See the [wire profile](protocol.md#system-messages).
 The v2 `ready.channel_pins` boolean reports negotiation of the
 [IRC extension](protocol.md#channel-pins). Treat an absent field as false.
 The client queues these operations only when it negotiated pins.
+`ready.channel_pin_reads` enables `pins_read`, which uses the list event
+shape for a channel the account can read, including one it has yet to join.
+Each page is independently authorized. Keep its request label and opaque cursor
+scoped to the channel. The server sends live pin changes only to joined peers,
+so a page from an unjoined channel describes the state observed at fetch time.
 
 | `op` | Fields |
 |---|---|
-| `pins_list` | `channel`, optional `cursor` defaulting to `*`, `limit` |
+| `pins_list`, `pins_read` | `channel`, optional `cursor` defaulting to `*`, `limit` |
 | `pins_state` | `channel`, `msgids` array |
 | `pins_add`, `pins_remove` | `channel`, `msgid` |
 
@@ -771,7 +776,7 @@ The events have the usual ring `cursor` and these fields:
 | `invalidate` | `channel`, `revision` |
 
 Replayed history messages can have `pin:{"revision":n,"pinned":bool}`. Scope
-state to the connected stream epoch and joined channel. Discard incomplete
+state to the connected stream epoch and channel. State marks and live changes track joined membership. Discard incomplete
 batches on a gap and apply the newest revision per message ID.
 An invalidation makes the channel's cached pin state unknown. Discard older
 replies and request fresh STATE for cached IDs, even with the pin list closed.

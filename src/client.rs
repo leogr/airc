@@ -323,6 +323,7 @@ async fn open_connection(
                     multiline::CAP,
                     NICK_REGAIN,
                     pins::CAP,
+                    pins::READ_CAP,
                     system::CAP,
                 ]
                 .into_iter()
@@ -333,7 +334,8 @@ async fn open_connection(
                             .any(|s| s.split('=').next() == Some(name))
                     };
                     (*c != multiline::CAP || offered_multiline.is_some())
-                        && (*c != pins::CAP || (want_pins && has("message-tags") && has("batch")))
+                        && (!matches!(*c, pins::CAP | pins::READ_CAP)
+                            || (want_pins && has(pins::CAP) && has("message-tags") && has("batch")))
                         && (*c != system::CAP
                             || (want_system
                                 && has("message-tags")
@@ -630,6 +632,12 @@ enum Operation {
         cursor: String,
         limit: usize,
     },
+    PinsRead {
+        channel: String,
+        #[serde(default = "star")]
+        cursor: String,
+        limit: usize,
+    },
     PinsState {
         channel: String,
         msgids: Vec<String>,
@@ -732,6 +740,7 @@ pub async fn frontend_with_system(
     if version == 2 {
         ready["multiline"] = json!(connection.multiline);
         ready["channel_pins"] = json!(pins::enabled(&connection.capabilities));
+        ready["channel_pin_reads"] = json!(pins::read_enabled(&connection.capabilities));
     }
     if want_system {
         ready["system_messages"] = json!(system::enabled(&connection.capabilities));
@@ -1210,11 +1219,16 @@ async fn run_frontend_v2(
                 }
             }
             operation @ (Operation::PinsList { .. }
+            | Operation::PinsRead { .. }
             | Operation::PinsState { .. }
             | Operation::PinsAdd { .. }
             | Operation::PinsRemove { .. }) => {
                 if ring.pins.is_none() {
                     Err(anyhow::anyhow!("channel pins were not negotiated"))
+                } else if matches!(operation, Operation::PinsRead { .. })
+                    && !pins::read_enabled(&connection.capabilities)
+                {
+                    Err(anyhow::anyhow!("channel pin reads were not negotiated"))
                 } else {
                     match pin_request(operation) {
                         Ok((message, request)) => {
@@ -1439,8 +1453,14 @@ fn attach_tag(target: &str, text: &str, attach: &[crate::attachments::Attach]) -
 }
 
 fn pin_request(operation: Operation) -> Result<(Message, String)> {
+    let read = matches!(operation, Operation::PinsRead { .. });
     let (sub, channel, args) = match operation {
         Operation::PinsList {
+            channel,
+            cursor,
+            limit,
+        }
+        | Operation::PinsRead {
             channel,
             cursor,
             limit,
@@ -1449,7 +1469,11 @@ fn pin_request(operation: Operation) -> Result<(Message, String)> {
                 (1..=pins::MAX_PAGE).contains(&limit) && pins::valid_msgid(&cursor),
                 "invalid pin page bounds"
             );
-            ("LIST", channel, vec![cursor, limit.to_string()])
+            (
+                if read { "READ" } else { "LIST" },
+                channel,
+                vec![cursor, limit.to_string()],
+            )
         }
         Operation::PinsState { channel, msgids } => {
             ensure!(

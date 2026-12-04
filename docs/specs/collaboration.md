@@ -44,9 +44,10 @@ instruction channel is introduced by these extensions. Reserved server artifact
 tags identify announcements; lookalike text/client tags and downloaded contents
 remain participant content. [1](#source-1) [2](#source-2)
 
-[FACT] Shared channel pins require opt-in, joined membership and operator mode
-for changes. A pin points to a retained original; listing, mutations and updates
-use separate protocol events. History copies carry current pin state only for
+[FACT] Shared channel pins require opt-in. Joined channel operators can change
+pins. A negotiated read can list pins in a readable channel without joining it.
+A pin points to a retained original. Listing, mutations and updates use separate
+protocol events. History copies carry current pin state only for
 opted-in sessions. Admission and change acknowledgements belong to the server.
 [6](#source-6)
 

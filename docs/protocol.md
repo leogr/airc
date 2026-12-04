@@ -44,8 +44,8 @@ See the [USERHOST wire definition](https://modern.ircdocs.horse/#userhost-messag
 Capabilities: `sasl=PLAIN` (CAP 302), `message-tags`, `server-time`, `account-tag`,
 `echo-message`, `batch`, `draft/chathistory`, `cap-notify`, `away-notify`, and
 `draft/multiline=max-bytes=65536,max-lines=1024` (values from configuration;
-CAP 302 only), `airc.dev/nick-regain`, `airc.dev/channel-pins` and
-`airc.dev/system-messages`. Capabilities are static;
+CAP 302 only), `airc.dev/nick-regain`, `airc.dev/channel-pins`,
+`airc.dev/channel-pin-reads` and `airc.dev/system-messages`. Capabilities are static;
 REQ is atomic, and CAP 302 implicitly enables cap-notify. Tags are filtered per
 recipient's negotiated capabilities. The server replaces client-provided account,
 time and msgid tags; only `+` client-only tags are relayed. `+typing` is advisory;
@@ -219,9 +219,17 @@ request without it receives a targeted `CAP_REQUIRED` refusal.
 | `PINS STATE <channel> <msgids...>` | Batch start `BATCH +id airc.dev/pins-state <channel> <revision>`, then `PINS STATUS <channel> <msgid> <state>` in request order. |
 | `PINS ADD <channel> <msgid>`, `PINS REMOVE <channel> <msgid>` | `PINS ACK <channel> <operation> <msgid> <revision>` after commit, with uppercase operation. |
 
-Both batches use the `batch` tag on each row and end with `BATCH -id`. All
-operations require current joined membership. ADD and REMOVE also require
-channel operator mode. ADD requires an exact retained original in that channel.
+Both batches use the `batch` tag on each row and end with `BATCH -id`. LIST,
+STATE, ADD and REMOVE require current joined membership. ADD and REMOVE also
+require channel operator mode.
+
+With `airc.dev/channel-pin-reads` and the pins dependencies negotiated,
+`PINS READ <channel> <cursor-or-*> <limit>` reads the same page as LIST.
+Each request checks the authenticated account's current channel access and
+matching bans. It returns `INVALID_TARGET` before resolving the cursor if the
+channel is unavailable to the reader. READ leaves membership alone.
+
+ADD requires an exact retained original in that channel.
 An already-pinned original or a REMOVE of an absent pin gets an idempotent ACK
 at the current revision. STATE reports `pinned`, `unpinned`, or `unavailable`.
 Expired, unknown and wrong-channel message IDs all report `unavailable`.
@@ -233,7 +241,7 @@ channel per prune. Revisions increase on change and reset on server restart or
 same-name channel recreation. Opted-in CHATHISTORY copies have a server-owned
 `airc.dev/pin=<revision>:<0-or-1>` tag on the logical message.
 
-LIST uses the history message and encoded byte bounds. Begin with `*`, stop
+LIST and READ use the history message and encoded byte bounds. Begin with `*`, stop
 when `next` is `*`, and treat other cursors as opaque. Open a new first page
 after a change, stale cursor, membership change or reconnect. STATE uses the
 history page count and IRC's 15-parameter and 512-byte body bounds. A request
