@@ -711,13 +711,21 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn an_idle_event_triggers_a_fresh_read() {
+        const EVENT_WAIT_LIMIT: Duration = Duration::from_secs(10);
         let layout = Layout::new();
-        let started = Instant::now();
         let script = vec![vec![Reply::ActiveThenEvent(50), Reply::Status("idle")]];
-        let (outcome, log) = run(&layout, script, 0).await;
+        let log = Log::default();
+        let started = Instant::now();
+        serve(layout.bind(), script, log.clone());
+        let timing = Timing {
+            recheck: Timing::DEFAULT.recheck,
+            ..fast()
+        };
+        let outcome = wait(&layout.endpoint, THREAD, 0, timing, mine).await;
         assert_eq!(outcome, Ok(()));
-        // The event, not the 300 ms recheck, released it, through a new read.
-        assert!(started.elapsed() < Duration::from_millis(250));
+        // Leave scheduling room while completing well before the 30 s recheck.
+        let elapsed = started.elapsed();
+        assert!(elapsed < EVENT_WAIT_LIMIT, "idle event took {elapsed:?}");
         let read = reads(&log)
             .iter()
             .filter(|(_, m)| m == "thread/read")
