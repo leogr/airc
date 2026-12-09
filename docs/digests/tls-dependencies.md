@@ -1,6 +1,6 @@
 # TLS verifier dependencies
 
-Verification: `685d73efb290538aa64e2cb18e4ffb53b114965b` and accompanying changes;
+Verification: `685d73efb290538aa64e2cb18e4ffb53b114965b` and accompanying changes; Citations re-read at `c13f980c`.
 re-read cited symbols when behavior changes.
 
 [FACT] The committed lock selects rustls-webpki 0.103.16 and webpki-roots
@@ -43,8 +43,8 @@ or a probe of the incident website. [7](#source-7) [13](#source-13)
 3. <a id="source-3"></a> [RUSTSEC-2026-0382](https://rustsec.org/advisories/RUSTSEC-2026-0382.html) — affected paths and patched stable 0.103.16.
 4. <a id="source-4"></a> [RUSTSEC-2026-0381](https://rustsec.org/advisories/RUSTSEC-2026-0381.html) — root removal at 1.0.10 and compatibility-wrapper limits.
 5. <a id="source-5"></a> [src/transport.rs](../../src/transport.rs#L43-L107) — `connect_unix`, `connect_inner` and additive TLS roots.
-6. <a id="source-6"></a> [src/client.rs](../../src/client.rs#L1665-L1918) — `http_client` at L1665–1681; `download` and `download_with_unavailable` at L1878–1918.
-7. <a id="source-7"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L829-L875) — `tls_scenario`, direct and proxied trust/hostname tests.
+6. <a id="source-6"></a> [src/client.rs](../../src/client.rs#L1668-L1921) — `http_client` at L1668–1684; `download` and `download_with_unavailable` at L1881–1921.
+7. <a id="source-7"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L1155-L1198) — `tls_scenario`, direct and proxied trust/hostname tests.
 8. <a id="source-8"></a> [Cargo.lock](../../Cargo.lock#L2073-L2080) — `webpki-roots` version, dependency and checksum.
 9. <a id="source-9"></a> [Cargo.lock](../../Cargo.lock#L1757-L1765) — `tokio-rustls` version and dependencies.
 10. <a id="source-10"></a> [Cargo.lock](../../Cargo.lock#L1265-L1301) — `reqwest` version and TLS dependencies.

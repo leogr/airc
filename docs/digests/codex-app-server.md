@@ -1,6 +1,6 @@
 # Codex app-server delivery
 
-Verification: `6af217cfb6fe2fb05106ba592b75b9bf8225aa73` and accompanying changes.
+Verification: `6af217cfb6fe2fb05106ba592b75b9bf8225aa73` and accompanying changes. Citations re-read at `c13f980c`.
 
 [FACT] `airc-codex --app-server --app-server-socket PATH` is separate from
 and conflicts with `--wait-for-idle`. The existing queue mode remains the
@@ -61,7 +61,7 @@ routing remains untested. [5](#source-5) [6](#source-6) [7](#source-7)
 1. <a id="source-1"></a> [Adapter](../../src/bin/airc-codex.rs#L1) — `Args`, `main`, existing batch/parent validation and queue route.
 2. <a id="source-2"></a> [App-server client](../../src/bin/airc-codex/app_server.rs#L28-L498) — `Identity`, `Rpc`, `route`, `deliver`, `run`.
 3. <a id="source-3"></a> [Journal](../../src/bin/airc-codex/app_server/journal.rs#L43-L242) — `Attempt::validate`, `Journal::open`, `load`, `save`.
-4. <a id="source-4"></a> [Subscriber](../../src/agent_session/mod.rs#L955-L1077) — `SinkBatch`, `run_sink`, canonical state directory environment.
+4. <a id="source-4"></a> [Subscriber](../../src/agent_session/mod.rs#L963-L1092) — `SinkBatch`, `run_sink`, canonical state directory environment.
 5. <a id="source-5"></a> [New route tests](../../src/bin/airc-codex/app_server/tests.rs#L1) — simulated server and journal tests.
 6. <a id="source-6"></a> [Default adapter tests](../../tests/codex_adapter.rs#L1-L319) — unchanged queue route and optional wait-mode integration tests.
 

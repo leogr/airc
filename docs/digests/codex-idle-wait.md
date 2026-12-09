@@ -1,6 +1,6 @@
 # Codex wait-for-idle delivery
 
-Verification: `8a03beadfa18dfcc958711652547e1acdc3569c8` and accompanying changes.
+Verification: `8a03beadfa18dfcc958711652547e1acdc3569c8` and accompanying changes. Citations re-read at `c13f980c`.
 
 [FACT] `airc-codex --wait-for-idle` is opt-in. With neither it nor the separate
 [app-server mode](codex-app-server.md), the adapter runs `codex queue` at once
@@ -77,11 +77,11 @@ cleanup. No live Codex daemon is exercised. [2](#source-2) [4](#source-4)
 ## Sources
 
 1. <a id="source-1"></a> [src/bin/airc-codex.rs](../../src/bin/airc-codex.rs#L1-L427) — `Args`, `deliver`, `wait_for_idle`, `run_bounded` with `cancel`.
-2. <a id="source-2"></a> [tests/codex_adapter.rs](../../tests/codex_adapter.rs#L220-L319) — `spawn_waiting` and wait-mode binary tests; flow tests in `src/bin/airc-codex.rs` from L565.
+2. <a id="source-2"></a> [tests/codex_adapter.rs](../../tests/codex_adapter.rs#L220-L319) — `spawn_waiting` and wait-mode binary tests; flow tests in `src/bin/airc-codex.rs` from L574.
 3. <a id="source-3"></a> [src/bin/airc-codex/idle.rs](../../src/bin/airc-codex/idle.rs#L1-L520) — `Endpoint::resolve`, `wait`, `observe`, `thread_status`, `Rpc`, `classify`, failure classes.
-4. <a id="source-4"></a> [src/bin/airc-codex/idle.rs](../../src/bin/airc-codex/idle.rs#L522-L972) — mock server and unit tests.
-5. <a id="source-5"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L727-L744) — `DeliverOptions::sink_timeout`; validation at L791–795; `run_sink` and `ProcessGroup` at L949–1069.
-6. <a id="source-6"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L4079-L4251) — `unbounded_sink_holds_its_batch_and_its_group_stops_with_the_subscriber`.
+4. <a id="source-4"></a> [src/bin/airc-codex/idle.rs](../../src/bin/airc-codex/idle.rs#L522-L980) — mock server and unit tests.
+5. <a id="source-5"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L742-L759) — `DeliverOptions::sink_timeout`; validation at L806–810; `run_sink` and `ProcessGroup` at L964–1084.
+6. <a id="source-6"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L4997-L5163) — `unbounded_sink_holds_its_batch_and_its_group_stops_with_the_subscriber`.
 7. <a id="source-7"></a> [Codex rust-v0.164.0 `app_server_control_socket_path`](https://raw.githubusercontent.com/openai/codex/rust-v0.164.0/codex-rs/app-server-transport/src/transport/mod.rs) — alias path under the Codex home.
 8. <a id="source-8"></a> [Codex rust-v0.164.0 `shared_daemon_socket_directory`](https://raw.githubusercontent.com/openai/codex/rust-v0.164.0/codex-rs/uds/src/daemon_directory.rs) — `/tmp/codex-daemon-<euid>`, mode 0700.
 9. <a id="source-9"></a> [Codex rust-v0.164.0 JSON-RPC types](https://raw.githubusercontent.com/openai/codex/rust-v0.164.0/codex-rs/app-server-protocol/src/rpc.rs) — no `jsonrpc` field; optional params.

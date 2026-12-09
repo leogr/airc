@@ -1,6 +1,6 @@
 # Named delivery receipts
 
-Verification: `19db126da853896fb81d9eed2cb0295436955b5a` and accompanying changes; source anchors re-located, same symbols, at `f5b539c057a9ab62763dbef4166f0a4a41218a3e` and accompanying changes. App-server regression verified at `84ea507836e82ea0581180e794d289523788c373` and accompanying changes.
+Verification: `19db126da853896fb81d9eed2cb0295436955b5a` and accompanying changes; source anchors re-located, same symbols, at `f5b539c057a9ab62763dbef4166f0a4a41218a3e` and accompanying changes. App-server regression verified at `84ea507836e82ea0581180e794d289523788c373` and accompanying changes. Citations re-read at `c13f980c`.
 
 [FACT] `subscribe --receipt-timeout S --receipt-scope UUID` is opt-in: 0, the
 default, disables it; enabled values are 1–3600 seconds and at least
@@ -85,15 +85,15 @@ simulated FIFO receiver. These are mock checks, not live Codex or model runs.
 
 ## Sources
 
-1. <a id="source-1"></a> [src/bin/airc.rs](../../src/bin/airc.rs#L64-L101) — `Subscribe` flags; receipt pairing in dispatch at L337–374, `Deliveries` at L119–139 and L394–412.
-2. <a id="source-2"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L1085-L1198) — `validate`, including the `--wrap` refusal at L1142–1146; `ConsumerSettings` and `ReceiptSettings` at L191–218; `deliver` at L762–803; worker store at L1211; `serve` opt-in and wrapped-retry refusals at L1412–1443.
-3. <a id="source-3"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L338-L359) — `consumer_status`; `deliveries` at L1185–1199.
+1. <a id="source-1"></a> [src/bin/airc.rs](../../src/bin/airc.rs#L70-L107) — `Subscribe` flags; receipt pairing in dispatch at L348–385, `Deliveries` at L125–145 and L405–426.
+2. <a id="source-2"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L1094-L1207) — `validate`, including the `--wrap` refusal at L1157–1161; `ConsumerSettings` and `ReceiptSettings` at L196–223; `deliver` at L777–818; worker store at L1236; `serve` opt-in and wrapped-retry refusals at L1460–1474.
+3. <a id="source-3"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L338-L359) — `consumer_status`; `deliveries` at L1218–1232.
 4. <a id="source-4"></a> [src/agent_session/delivery.rs](../../src/agent_session/delivery.rs#L25-L327) — limits, `Delivery`, `ReceiptRequest::notice`, `Credit`, `Reason`, `validate_scope`, `valid_store`, `shell_word`; `render`/`validate` at L352–383, `ReceiptOptions` at L419–433; `SOCKET_PATH_BYTES` in `storage.rs` at L14.
-5. <a id="source-5"></a> [src/agent_session/state.rs](../../src/agent_session/state.rs#L817-L1247) — `set_receipt_store`, `receipt_refusal`, `reserved`, `prepare_delivery`, `finish_delivery`, `mark_received`, hold methods, `delivery_pressure`, status lines; versions at L38–43, `validate` at L195–241, `begin_epoch`/`restore_hold` at L257–278, `receipt_request` at L1463–1475.
-6. <a id="source-6"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L1547-L1556) — `serve` saves a report before replying; tick expiry and hold gating at L1731–1774; consumer-connection restriction in `handle` at L1883–1890.
-7. <a id="source-7"></a> [src/agent_session/attention.rs](../../src/agent_session/attention.rs#L357-L368) — shared `high_water`, used by `readiness` at L373–467.
-8. <a id="source-8"></a> [src/lib.rs](../../src/lib.rs#L16-L48) — `FEATURES`.
+5. <a id="source-5"></a> [src/agent_session/state.rs](../../src/agent_session/state.rs#L862-L1301) — `set_receipt_store`, `receipt_refusal`, `reserved`, `prepare_delivery`, `finish_delivery`, `mark_received`, hold methods, `delivery_pressure`, status lines; versions at L38–43, `validate` at L203–257, `begin_epoch`/`restore_hold` at L273–294, `receipt_request` at L1614–1660.
+6. <a id="source-6"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L1556-L1565) — `serve` saves a report before replying; tick expiry and hold gating at L1763–1806; consumer-connection restriction in `handle` at L1914–1922.
+7. <a id="source-7"></a> [src/agent_session/attention.rs](../../src/agent_session/attention.rs#L370-L381) — shared `high_water`, used by `readiness` at L386–480.
+8. <a id="source-8"></a> [src/lib.rs](../../src/lib.rs#L18-L50) — `FEATURES`.
 9. <a id="source-9"></a> [src/agent_session/state.rs](../../src/agent_session/state.rs#L2708-L3089) — receipt unit tests; `delivery.rs` tests at L780 and L858.
-10. <a id="source-10"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L2903-L3526) — helpers that run the printed command, hold, expiry, bypass, early-report, failed-save and IPC regressions; later ones at L3570–4077.
-11. <a id="source-11"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L3528-L3910) — `replay` counting harness with drain mode, `receipt_credit_reduces_records_queued_for_a_busy_receiver` and the ignored `receipt_measurement_matrix`.
-12. <a id="source-12"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L3253-L3409) — `app_server_subscription_survives_receipt_expiry`, fresh mention and uncertain response controls.
+10. <a id="source-10"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L3315-L4132) — helpers that run the printed command, hold, expiry, bypass, early-report, failed-save and IPC regressions; later ones at L4481–4994.
+11. <a id="source-11"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L4134-L4478) — `replay` counting harness with drain mode, `receipt_credit_reduces_records_queued_for_a_busy_receiver` and the ignored `receipt_measurement_matrix`.
+12. <a id="source-12"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L3650-L3806) — `app_server_subscription_survives_receipt_expiry`, fresh mention and uncertain response controls.
