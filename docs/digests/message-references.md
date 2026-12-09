@@ -60,9 +60,9 @@ retained and one fetched from server history; and refuse `@N` arguments.
 ## Sources
 
 1. <a id="source-1"></a> [Codec](../../src/agent_session/reference.rs#L1-L247) — `compact`, `decode`, `resolve`, `present`, `exact`, `shareable` and their unit tests.
-2. <a id="source-2"></a> [Presentation](../../src/agent_session/state.rs#L343-L689) — `remember`, `legacy`, `shown`, `header`, `retained_show`; `read` L752, `prepare_delivery` L920, `describe` L1471, `record_token`/`local_number` L1527–L1540.
-3. <a id="source-3"></a> [Show walk](../../src/agent_session/mod.rs#L390-L472) — `advance`, `push`; `validate` at L1085 refuses show and reply arguments.
+2. <a id="source-2"></a> [Presentation](../../src/agent_session/state.rs#L341-L719) — `remember` at L341, `legacy`, `shown`, `header` at L662, `retained_show` at L695; `read` at L794, `prepare_delivery` at L962, `describe` at L1513, `record_token` at L1571 and `local_number` at L1577.
+3. <a id="source-3"></a> [Show walk](../../src/agent_session/mod.rs#L390-L472) — `advance`, `push`; `validate` calls `reference::resolve` for reply at L1115 and show at L1191.
 4. <a id="source-4"></a> [Delivery hint](../../src/agent_session/delivery.rs#L612-L618) — `record_reference` offers only shareable references.
 5. <a id="source-5"></a> [Shared vectors](../../tests/data/message-references.json#L1-L53) — valid, invalid, uncompactable and opaque entries.
-6. <a id="source-6"></a> [State and argument tests](../../src/agent_session/state.rs#L1695-L2252) — shared headers and send outcomes, saved-number records, byte-preserved pending batches, combined receipt-hold restore; `mod.rs` refusal test at L2073.
+6. <a id="source-6"></a> [State and argument tests](../../src/agent_session/state.rs#L1695-L2252) — shared headers and send outcomes, saved-number records, byte-preserved pending batches, combined receipt-hold restore; `mod.rs` refusal test at L2105.
 7. <a id="source-7"></a> [Named-session tests](../../tests/named_sessions.rs#L195-L293) — send/reply refusal and confirmation; two-client test at L2734, show chain at L2810.
