@@ -4,8 +4,8 @@ use crate::{
     config::Config,
     pins as pin_protocol,
     protocol::{
-        LISTENER_CAP, MAX_TAGS, Message, NICK_REGAIN, STATE_CHANGE_TAG, fold, valid_channel,
-        valid_nick,
+        CATCH_UP, CATCH_UP_BEFORE, LISTENER_CAP, MAX_TAGS, Message, NICK_REGAIN, STATE_CHANGE_TAG,
+        fold, valid_channel, valid_nick,
     },
     store::{Ban, HistoryVisibility, StageRefusal, Store, Trim, timestamp},
     system as system_protocol,
@@ -39,7 +39,7 @@ const CAPS: &[&str] = &[
     LISTENER_CAP,
     MULTILINE,
     NICK_REGAIN,
-    crate::protocol::CATCH_UP,
+    CATCH_UP,
     pin_protocol::CAP,
     pin_protocol::READ_CAP,
     system_protocol::CAP,
@@ -609,7 +609,18 @@ impl State {
                     },
                 );
             }
-            Event::Disconnect(id) => self.disconnect(id, "Connection closed", false),
+            Event::Disconnect {
+                id,
+                write_timed_out,
+            } => self.disconnect(
+                id,
+                if write_timed_out {
+                    "Socket write timed out"
+                } else {
+                    "Connection closed"
+                },
+                write_timed_out,
+            ),
             Event::Message(id, message) if self.clients.contains_key(&id) => {
                 let client = self.clients.get_mut(&id).unwrap();
                 client.active = Instant::now();
@@ -714,6 +725,7 @@ impl State {
                 "time" => c.caps.contains("server-time"),
                 "account" => c.caps.contains("account-tag"),
                 "batch" => c.caps.contains("batch"),
+                CATCH_UP_BEFORE => c.caps.contains(CATCH_UP) && c.caps.contains("batch"),
                 CONCAT => c.caps.contains(MULTILINE),
                 pin_protocol::HISTORY_TAG | pin_protocol::SERVER_REQUEST => {
                     pin_protocol::enabled(&c.caps)
@@ -2411,8 +2423,20 @@ impl State {
         };
         let revision = self.channels[&channel].pins.revision;
         // Selection uses the index; only the bounded page is decoded.
-        let mut selected = self.store.messages(&selected)?;
-        for (message, state) in selected.iter_mut().zip(states) {
+        let mut messages = self.store.messages(&selected)?;
+        let client = &self.clients[&id];
+        if client.caps.contains(CATCH_UP)
+            && client.caps.contains("batch")
+            && let Some(account) = client.account.as_deref()
+            && let Some(departure) = self.store.departure(account)?
+        {
+            for (message, entry) in messages.iter_mut().zip(&selected) {
+                if departure.includes(entry.seq) {
+                    message.tags.insert(CATCH_UP_BEFORE.into(), String::new());
+                }
+            }
+        }
+        for (message, state) in messages.iter_mut().zip(states) {
             if message.command == "SYSTEM" {
                 continue;
             }
@@ -2426,7 +2450,7 @@ impl State {
         let batch = self.begin_batch(id, "chathistory", &name);
         let multiline = self.multiline(id);
         let mut pages = Vec::new();
-        for mut message in selected {
+        for mut message in messages {
             if message.command == "SYSTEM" {
                 // A restored database may be served under a new server name.
                 // The authenticated publisher, msgid and time stay as stored.
@@ -2940,9 +2964,15 @@ mod tests {
             state.handle(Event::Message(2, Message::parse(line).unwrap()));
         }
         assert!(state.clients[&2].registered);
-        state.handle(Event::Disconnect(1));
+        state.handle(Event::Disconnect {
+            id: 1,
+            write_timed_out: false,
+        });
         assert!(state.store.departure("alice").unwrap().is_none());
-        state.handle(Event::Disconnect(2));
+        state.handle(Event::Disconnect {
+            id: 2,
+            write_timed_out: false,
+        });
         let left = state.store.departure("alice").unwrap().unwrap().time;
         assert!(left <= crate::store::now());
     }
@@ -2962,7 +2992,10 @@ mod tests {
             2,
             Message::parse("PASS alice:test").unwrap(),
         ));
-        state.handle(Event::Disconnect(2));
+        state.handle(Event::Disconnect {
+            id: 2,
+            write_timed_out: false,
+        });
         assert!(state.store.departure("alice").unwrap().is_none());
         let client = state.clients.get_mut(&1).unwrap();
         client.active -= Duration::from_secs(121);
@@ -3017,6 +3050,65 @@ mod tests {
         state.handle(Event::Message(1, Message::parse("CATCHUP").unwrap()));
         while let Ok(frame) = output.try_recv() {
             assert!(!frame.contains("CATCHUP CHANNEL"));
+        }
+    }
+
+    #[test]
+    fn catchup_history_indicates_which_rows_precede_the_departure() {
+        let (mut state, mut output, _dir) =
+            batch_state(&["CAP REQ :airc.dev/catch-up draft/chathistory"]);
+        let mut before = Message::new("PRIVMSG", ["#work", "@alice before"]);
+        state.store.append("#work", &mut before, None).unwrap();
+        state
+            .store
+            .record_departure(
+                "alice",
+                &before.tags["time"],
+                state.store.latest_message_seq,
+            )
+            .unwrap();
+        let mut after = Message::new("PRIVMSG", ["#work", "@alice after"]);
+        state.store.append("#work", &mut after, None).unwrap();
+        state.handle(Event::Message(
+            1,
+            Message::parse("CHATHISTORY LATEST #work * 20").unwrap(),
+        ));
+        let mut rows = Vec::new();
+        while let Ok(group) = output.try_recv() {
+            rows.extend(group.lines().filter_map(|line| Message::parse(line).ok()));
+        }
+        let history: Vec<_> = rows
+            .into_iter()
+            .filter(|row| row.command == "PRIVMSG")
+            .collect();
+        assert_eq!(history.len(), 2);
+        assert!(history[0].tags.contains_key("airc.dev/catch-up-before"));
+        assert!(!history[1].tags.contains_key("airc.dev/catch-up-before"));
+    }
+
+    #[test]
+    fn catchup_write_timeout_keeps_messages_since_last_input_but_clean_close_does_not() {
+        for write_timed_out in [false, true] {
+            let (mut state, _out, _dir) = batch_state(&[]);
+            let mut arrived = Message::new("PRIVMSG", ["#work", "@alice queued"]);
+            state.store.append("#work", &mut arrived, None).unwrap();
+            state.handle(Event::Disconnect {
+                id: 1,
+                write_timed_out,
+            });
+            let departure = state.store.departure("alice").unwrap().unwrap();
+            let recovered = state
+                .store
+                .channel_catchup(
+                    "#work",
+                    "alice",
+                    &departure,
+                    HistoryVisibility::Members,
+                    20,
+                    |_, _| true,
+                )
+                .unwrap();
+            assert_eq!(recovered.messages, usize::from(write_timed_out));
         }
     }
 

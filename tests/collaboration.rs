@@ -232,6 +232,72 @@ impl Peer {
 }
 
 #[tokio::test]
+async fn catchup_history_distinguishes_same_millisecond_rows_even_when_a_mention_id_is_capped() {
+    let mut fixture = Fixture::new();
+    fixture.config.limits.history_page = 1;
+    fixture.start().await.shutdown().await.unwrap();
+
+    let time = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let ids = [1, 2, 3].map(|n| uuid::Uuid::from_u128(n).to_string());
+    {
+        let db = rusqlite::Connection::open(&fixture.config.database).unwrap();
+        for id in &ids {
+            let mut row = Message::new("PRIVMSG", ["#work", "@alice ping"]);
+            row.prefix = Some("human!human@airc".into());
+            row.tags.insert("account".into(), "human".into());
+            row.tags.insert("time".into(), time.clone());
+            row.tags.insert("msgid".into(), id.clone());
+            db.execute(
+                "INSERT INTO messages(id,channel,time,message) VALUES (?1,'#work',?2,?3)",
+                rusqlite::params![id, time, serde_json::to_string(&row).unwrap()],
+            )
+            .unwrap();
+        }
+        db.execute(
+            "INSERT INTO account_departures(account,time,seq) SELECT 'alice',?1,seq FROM messages WHERE id=?2",
+            rusqlite::params![time, ids[0]],
+        ).unwrap();
+    }
+    let server = fixture.start().await;
+    let mut alice = Peer::login_caps(
+        &server,
+        "alice",
+        Some("message-tags server-time batch draft/chathistory airc.dev/catch-up"),
+    )
+    .await;
+    alice.join().await;
+    let catchup = alice.history("CATCHUP").await;
+    assert_eq!(catchup.len(), 2);
+    assert_eq!(
+        catchup[0].params,
+        ["CHANNEL", "#work", "2", "2", "complete"]
+    );
+    assert_eq!(catchup[1].params, ["MENTION", "#work", &ids[2]]);
+    for (index, id) in ids.iter().enumerate() {
+        let rows = alice
+            .history(&format!("CHATHISTORY AROUND #work msgid={id} 1"))
+            .await;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(&rows[0].tags["msgid"], id);
+        assert_eq!(rows[0].tags["time"], time);
+        assert_eq!(
+            rows[0]
+                .tags
+                .get("airc.dev/catch-up-before")
+                .map(String::as_str),
+            (index == 0).then_some("")
+        );
+    }
+    alice.send("CAP REQ :-airc.dev/catch-up").await;
+    assert_eq!(alice.until("CAP").await.params[1], "ACK");
+    let rows = alice
+        .history(&format!("CHATHISTORY AROUND #work msgid={} 1", ids[0]))
+        .await;
+    assert!(!rows[0].tags.contains_key("airc.dev/catch-up-before"));
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn system_cap_requires_tags_time_and_batch_on_the_resulting_set() {
     let fixture = Fixture::new();
     let server = fixture.start().await;

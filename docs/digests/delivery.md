@@ -98,8 +98,8 @@ notices and budgets, legacy restore, splitting/truncation, gaps, upgrade,
 failed sinks, ID-bound recovery, consumer settings and exclusivity, adapter
 environment, show gaps and wrapped stdout, with fake adapters and launchers. [6](#source-6) [7](#source-7) [8](#source-8) [11](#source-11) [14](#source-14) [15](#source-15)
 
-[FACT] The server’s opt-in CATCHUP response reports one account’s departure time and counts and newest addressed references for currently joined channels under history visibility. The server response is independent of the named delivery cursor.
-[16](#source-16)
+[FACT] The server’s opt-in CATCHUP response reports one account’s departure time and counts and newest addressed references for currently joined channels under history visibility. The server response is independent of the named delivery cursor. Opted-in CHATHISTORY copies mark rows at or before the same departure sequence, including when newer mention references were capped.
+[16](#source-16) [17](#source-17)
 
 ## Sources
 
@@ -119,3 +119,4 @@ environment, show gaps and wrapped stdout, with fake adapters and launchers. [6]
 14. <a id="source-14"></a> [tests/claude_plugin.rs](../../tests/claude_plugin.rs#L1-L495) — launcher tests with a fake `airc`: reconnect, same-epoch refusals, unreadable epoch, termination while polling or in the grace.
 15. <a id="source-15"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L2474-L2559) — `subscribe_wrap_splits_long_stdout_lines_into_continuations`.
 16. <a id="source-16"></a> [src/server/core/catchup.rs](../../src/server/core/catchup.rs#L36-L149) — CATCHUP server behavior, verified at `3d9123e5` and accompanying changes.
+17. <a id="source-17"></a> [src/server/core.rs](../../src/server/core.rs#L2353-L2370) — history-side departure marker, verified at `3662632` and accompanying changes.

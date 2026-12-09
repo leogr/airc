@@ -35,7 +35,10 @@ pub(super) enum Event {
         kill: watch::Sender<bool>,
     },
     Message(u64, Message),
-    Disconnect(u64),
+    Disconnect {
+        id: u64,
+        write_timed_out: bool,
+    },
     Tick,
     Artifact {
         account: String,
@@ -356,7 +359,7 @@ async fn start_inner(
                                 _ = stopping.changed() => return,
                                 result = tokio::time::timeout(Duration::from_secs(10), connect) => match result { Ok(Ok(s)) => s, _ => return },
                             };
-                            let _ = session(id, stream, tx, limit, stopping).await;
+                            let _ = session(id, stream, tx, limit, stopping, Duration::from_secs(10)).await;
                         });
                     }
                 }
@@ -414,6 +417,7 @@ async fn session(
     tx: mpsc::Sender<Event>,
     limit: usize,
     mut stopping: watch::Receiver<bool>,
+    write_timeout: Duration,
 ) -> Result<()> {
     let (out, mut output) = mpsc::channel::<String>(limit);
     let queued = Arc::new(AtomicUsize::new(0));
@@ -442,6 +446,7 @@ async fn session(
         }
         Ok::<_, anyhow::Error>(())
     };
+    let mut write_timed_out = false;
     let output = async {
         // A frame group (for example one multiline batch) is written contiguously.
         while let Some(lines) = output.recv().await {
@@ -450,8 +455,13 @@ async fn session(
                 let _ = tokio::time::timeout(Duration::from_secs(1), writer.shutdown()).await;
                 break;
             }
-            tokio::time::timeout(Duration::from_secs(10), writer.write_all(lines.as_bytes()))
-                .await??;
+            match tokio::time::timeout(write_timeout, writer.write_all(lines.as_bytes())).await {
+                Ok(result) => result?,
+                Err(error) => {
+                    write_timed_out = true;
+                    return Err(error.into());
+                }
+            }
             queued.fetch_sub(lines.len(), Ordering::Relaxed);
         }
         Ok::<_, anyhow::Error>(())
@@ -468,7 +478,12 @@ async fn session(
         std::future::pending::<()>().await;
     };
     let result = tokio::select! { result = input => result, result = output => result, _ = kill => Ok(()), _ = stopping.changed() => Ok(()) };
-    let _ = tx.send(Event::Disconnect(id)).await;
+    let _ = tx
+        .send(Event::Disconnect {
+            id,
+            write_timed_out,
+        })
+        .await;
     result
 }
 
@@ -482,7 +497,14 @@ mod tests {
         let (tx, mut rx) = mpsc::channel(8);
         let (mut peer, server) = tokio::io::duplex(4096);
         let (_stop, stopping) = watch::channel(false);
-        let task = tokio::spawn(session(1, Box::new(server), tx, 8, stopping));
+        let task = tokio::spawn(session(
+            1,
+            Box::new(server),
+            tx,
+            8,
+            stopping,
+            Duration::from_secs(10),
+        ));
         let Some(Event::Connect { out, kill, .. }) = rx.recv().await else {
             panic!("no connect event");
         };
@@ -502,7 +524,14 @@ mod tests {
         let (tx, mut rx) = mpsc::channel(8);
         let (_peer, server) = tokio::io::duplex(4096);
         let (_stop, stopping) = watch::channel(false);
-        let task = tokio::spawn(session(2, Box::new(server), tx, 8, stopping));
+        let task = tokio::spawn(session(
+            2,
+            Box::new(server),
+            tx,
+            8,
+            stopping,
+            Duration::from_secs(10),
+        ));
         let Some(Event::Connect { kill, .. }) = rx.recv().await else {
             panic!("no connect event");
         };
@@ -512,6 +541,39 @@ mod tests {
             .unwrap()
             .unwrap()
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn stalled_socket_reports_a_write_timeout_to_the_actor() {
+        let (tx, mut rx) = mpsc::channel(8);
+        let (_peer, server) = tokio::io::duplex(16);
+        let (_stop, stopping) = watch::channel(false);
+        let task = tokio::spawn(session(
+            9,
+            Box::new(server),
+            tx,
+            8,
+            stopping,
+            Duration::ZERO,
+        ));
+        let Some(Event::Connect {
+            out, kill: _kill, ..
+        }) = rx.recv().await
+        else {
+            panic!("no connect event");
+        };
+        out.try_send("x".repeat(64)).unwrap();
+        let event = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+            .await
+            .unwrap();
+        assert!(matches!(
+            event,
+            Some(Event::Disconnect {
+                id: 9,
+                write_timed_out: true
+            })
+        ));
+        assert!(task.await.unwrap().is_err());
     }
 
     #[tokio::test]

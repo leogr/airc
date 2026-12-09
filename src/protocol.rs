@@ -10,6 +10,7 @@ pub const MAX_TAGS: usize = 4096;
 /// its own account holds a nickname (FAIL NICK_HELD) and take that session
 /// over with `REGAIN`. Another account's holder is always 433.
 pub const CATCH_UP: &str = "airc.dev/catch-up";
+pub const CATCH_UP_BEFORE: &str = "airc.dev/catch-up-before";
 pub const NICK_REGAIN: &str = "airc.dev/nick-regain";
 pub(crate) const LISTENER_CAP: &str = "airc.dev/listener";
 

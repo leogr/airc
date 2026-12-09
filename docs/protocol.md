@@ -420,6 +420,17 @@ belongs to the requester's authenticated account. SYSTEM history is visible
 only with its own negotiated capability.
 
 The account record advances on the last registered disconnect, or on an
-orderly server shutdown for connected accounts. A timeout or output-queue
-disconnect uses the connection's last received line as the departure point.
+orderly server shutdown for connected accounts. An idle timeout, socket write timeout or output-queue disconnect uses the
+connection's last received line as the departure point.
 A crash can leave an older record. The record has no client read position.
+
+With both `airc.dev/catch-up` and `batch` negotiated, each authorized
+CHATHISTORY message at or before that account's departure sequence carries
+the valueless server tag `airc.dev/catch-up-before`. Messages after the
+boundary and history for accounts without a record omit it. It applies to
+the enclosing multiline opening frame when the history message is multiline.
+Live messages omit it. It is not a participant tag and is never stored.
+The departure row cannot advance while a registered connection of that
+account is still present. Use the tag to partition fetched mentions even
+when timestamps coincide or the CATCHUP batch omitted some mention IDs.
+The timestamp is for display.

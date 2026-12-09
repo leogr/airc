@@ -25,6 +25,12 @@ pub(crate) struct Departure {
     seq: i64,
 }
 
+impl Departure {
+    pub(crate) fn includes(&self, sequence: i64) -> bool {
+        sequence <= self.seq
+    }
+}
+
 pub(crate) struct ChannelCatchup {
     pub messages: usize,
     pub mentions: usize,

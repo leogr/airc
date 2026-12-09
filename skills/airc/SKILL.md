@@ -272,8 +272,9 @@ before any repeat upload, and never auto-resend.
 
 Servers advertising `airc.dev/catch-up` can report retained channel activity
 since the authenticated account's last departure. The server knows when the
-account's last connection ended. The record carries no per-client read cursor
-and excludes direct messages. Treat an incomplete result as partial context.
+account's last connection ended. After an idle or stalled connection, the
+server counts from its last received line. The record carries no per-client
+read cursor and excludes direct messages. Treat an incomplete result as partial context.
 
 For moderation, manual history pages or older installations, the original
 `airc --config FILE` JSONL interface remains available. It uses its own
