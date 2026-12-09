@@ -104,6 +104,9 @@ The server sends changes and JOIN snapshots to capable peers in shared
 channels. JSONL v2 exposes negotiated support and peer frames. [16](#source-16)
 [17](#source-17) [18](#source-18)
 
+[FACT] The server records the authenticated account’s last registered departure and records connected accounts at orderly shutdown. Timeout and output-queue disconnects use the last input snapshot.
+[19](#source-19)
+
 ## Sources
 
 1. <a id="source-1"></a> [src/bin/airc.rs](../../src/bin/airc.rs#L1-L537) — CLI dispatch, JSONL preservation and shutdown.
@@ -125,3 +128,4 @@ channels. JSONL v2 exposes negotiated support and peer frames. [16](#source-16)
 16. <a id="source-16"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L1278-L1315) — `ListenerPresence` and `serve` calls at L1672 and L1684. Listener flag verified at `3d9123e5` and accompanying changes.
 17. <a id="source-17"></a> [src/server/core.rs](../../src/server/core.rs#L2136-L2199) — registration check, connection state and peer snapshots.
 18. <a id="source-18"></a> [src/client.rs](../../src/client.rs#L417-L450) — incoming JOIN filter and reader filter at L518–520; negotiation result in `frontend_with_system` at L753.
+19. <a id="source-19"></a> [src/server/core/catchup.rs](../../src/server/core/catchup.rs#L10-L33) — CATCHUP server behavior, verified at `3d9123e5` and accompanying changes.

@@ -5,14 +5,15 @@ tasks use bounded channels; each client has an independent output queue and
 write deadline. A full queue disconnects that client. Partial input frames retain
 their read future across concurrent output. [1](#source-1)
 
-[FACT] SQLite schema 7 stores channel lifecycle, protected member and SYSTEM
-history, topics/moderation, bans, shared pins, artifacts with their owner and
+[FACT] SQLite schema 8 stores account departure records, channel lifecycle,
+protected member and SYSTEM history, topics/moderation, bans, shared pins,
+artifacts with their owner and
 publishing message, and unannounced
 staged artifacts that expire after 10 minutes. Older schemas upgrade
-transactionally while retaining existing data. Older binaries refuse a schema-7
+transactionally while retaining existing data. Older binaries refuse a schema-8
 database, so a rollback needs a backup taken before the upgrade. A pin is
 deleted in the same transaction as its original message or channel.
-[14](#source-14) [15](#source-15)
+[1](#source-1) [14](#source-14) [15](#source-15)
 
 [FACT] Outbound
 queues and history pages are bounded by encoded bytes as well as counts.

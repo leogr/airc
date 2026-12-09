@@ -54,6 +54,7 @@ impl Store {
         let cutoff = self.cutoff();
         let keep = self.retention.min(SYSTEM_RETENTION);
         let tx = self.db.transaction()?;
+        let mut latest = self.latest_message_seq;
         for frame in frames {
             let id = uuid::Uuid::new_v4().to_string();
             frame.tags.insert("msgid".into(), id.clone());
@@ -68,9 +69,11 @@ impl Store {
                 "INSERT INTO messages(id,channel,time,message,is_system) VALUES (?1,?2,?3,?4,1)",
                 params![id, channel, time, serde_json::to_string(frame)?],
             )?;
+            latest = tx.last_insert_rowid();
             prune_kind(&tx, &channel, true, keep, &cutoff)?;
         }
         tx.commit()?;
+        self.latest_message_seq = latest;
         Ok(())
     }
 }

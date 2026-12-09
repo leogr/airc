@@ -2,6 +2,7 @@ use crate::{config::Config, protocol::Message};
 use anyhow::{Result, ensure};
 use rusqlite::{Connection, params};
 
+mod catchup;
 mod channel_lifecycle;
 mod history;
 mod pins;
@@ -14,6 +15,7 @@ pub struct Store {
     db: Connection,
     retention: usize,
     days: u32,
+    pub(crate) latest_message_seq: i64,
 }
 
 /// History index row: selection never decodes message bodies.
@@ -94,7 +96,7 @@ impl Store {
         // Version 3 adds no columns: it marks rows that may hold multiline text,
         // which older binaries cannot replay, so they refuse the database.
         // Version 4 adds staged artifacts and artifact owner/message columns.
-        ensure!(version <= 7, "database schema is newer than this binary");
+        ensure!(version <= 8, "database schema is newer than this binary");
         db.execute_batch("PRAGMA locking_mode=EXCLUSIVE; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;")?;
         let tx = db.transaction()?;
         tx.execute_batch("CREATE TABLE IF NOT EXISTS messages (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, channel TEXT NOT NULL, time TEXT NOT NULL, message TEXT NOT NULL);
@@ -120,7 +122,10 @@ impl Store {
         if version < 7 {
             system::migrate(&tx)?;
         }
-        tx.execute_batch("PRAGMA user_version=7;")?;
+        if version < 8 {
+            catchup::migrate(&tx)?;
+        }
+        tx.execute_batch("PRAGMA user_version=8;")?;
         // Expired staged rows never become visible; drop them with their bytes.
         tx.execute("DELETE FROM staged WHERE expires < ?1", [now()])?;
         // Startup honors the same explicit deletion intent as reload, so a
@@ -129,8 +134,14 @@ impl Store {
         channel_lifecycle::apply(&tx, config, &history_cutoff(config.limits.history_days))?;
         pins::take_removals(&tx)?;
         tx.commit()?;
+        let latest_message_seq = db.query_row(
+            "SELECT COALESCE((SELECT seq FROM sqlite_sequence WHERE name='messages'),0)",
+            [],
+            |row| row.get(0),
+        )?;
         Ok(Self {
             db,
+            latest_message_seq,
             retention: config.limits.history_per_channel,
             days: config.limits.history_days,
         })
@@ -267,6 +278,7 @@ impl Store {
             "INSERT INTO messages(id,channel,time,message) VALUES (?1,?2,?3,?4)",
             params![id, channel, time, serde_json::to_string(message)?],
         )?;
+        let message_seq = tx.last_insert_rowid();
         system::prune_kind(&tx, channel, false, self.retention, &cutoff)?;
         let mut keep = None;
         if let Some((artifact, filename, data, limit)) = artifact {
@@ -292,6 +304,7 @@ impl Store {
         }
         let pruned = pins::take_removals(&tx)?;
         tx.commit()?;
+        self.latest_message_seq = message_seq;
         Ok(pruned)
     }
 
@@ -790,7 +803,21 @@ mod tests {
         }
     }
 
+    fn schema_seven(store: &Store) {
+        store
+            .db
+            .execute_batch(
+                "DROP TRIGGER catchup_message_removed;
+             DROP TABLE account_departures;
+             ALTER TABLE channels DROP COLUMN member_pruned_seq;
+             ALTER TABLE channels DROP COLUMN system_pruned_seq;
+             PRAGMA user_version=7;",
+            )
+            .unwrap();
+    }
+
     fn schema_six(store: &Store) {
+        schema_seven(store);
         store
             .db
             .execute_batch(
@@ -1057,7 +1084,7 @@ mod tests {
             .db
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 7);
+        assert_eq!(version, 8);
     }
 
     #[test]
@@ -1239,6 +1266,50 @@ mod tests {
     }
 
     #[test]
+    fn catchup_upgrades_schema_seven_and_survives_restart_and_pruning() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = config(dir.path());
+        config.channels.push(crate::config::Channel {
+            name: "#work".into(),
+            members: vec!["alice".into()],
+            operators: vec![],
+            moderated: false,
+        });
+        config.limits.history_per_channel = 2;
+        let store = Store::open(&config).unwrap();
+        schema_seven(&store);
+        drop(store);
+
+        let mut store = Store::open(&config).unwrap();
+        assert!(store.departure("alice").unwrap().is_none());
+        store
+            .record_departure("alice", "2026-01-01T00:00:00.000Z", 0)
+            .unwrap();
+        for _ in 0..3 {
+            store.append("#work", &mut message("alice"), None).unwrap();
+        }
+        drop(store);
+        let store = Store::open(&config).unwrap();
+        let departure = store.departure("alice").unwrap().unwrap();
+        assert_eq!(departure.time, "2026-01-01T00:00:00.000Z");
+        let summary = store
+            .channel_catchup(
+                "#work",
+                "alice",
+                &departure,
+                HistoryVisibility::Members,
+                1,
+                |_, _| true,
+            )
+            .unwrap();
+        assert_eq!(
+            (summary.messages, summary.mentions, summary.ids.len()),
+            (2, 2, 1)
+        );
+        assert!(summary.incomplete);
+    }
+
+    #[test]
     fn schema_four_adds_staging_and_artifact_ownership() {
         let dir = tempfile::tempdir().unwrap();
         let store = open(dir.path());
@@ -1246,7 +1317,7 @@ mod tests {
             .db
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 7);
+        assert_eq!(version, 8);
         drop(store);
         // Opening the migrated database again leaves the schema intact.
         let store = open(dir.path());

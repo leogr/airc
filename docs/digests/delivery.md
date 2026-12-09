@@ -98,6 +98,9 @@ notices and budgets, legacy restore, splitting/truncation, gaps, upgrade,
 failed sinks, ID-bound recovery, consumer settings and exclusivity, adapter
 environment, show gaps and wrapped stdout, with fake adapters and launchers. [6](#source-6) [7](#source-7) [8](#source-8) [11](#source-11) [14](#source-14) [15](#source-15)
 
+[FACT] The server’s opt-in CATCHUP response reports one account’s departure time and counts and newest addressed references for currently joined channels under history visibility. The server response is independent of the named delivery cursor.
+[16](#source-16)
+
 ## Sources
 
 1. <a id="source-1"></a> [src/agent_session/state.rs](../../src/agent_session/state.rs#L704-L1145) — delivery methods; `VERSION`, `notice_due`, `upgrade` at L39, L81, L1223–1235.
@@ -115,3 +118,4 @@ environment, show gaps and wrapped stdout, with fake adapters and launchers. [6]
 13. <a id="source-13"></a> [integrations/claude-plugin/scripts/airc-delivery](../../integrations/claude-plugin/scripts/airc-delivery#L1-L103) — launcher and its resubscribe loop, run by `monitors/monitors.json`.
 14. <a id="source-14"></a> [tests/claude_plugin.rs](../../tests/claude_plugin.rs#L1-L495) — launcher tests with a fake `airc`: reconnect, same-epoch refusals, unreadable epoch, termination while polling or in the grace.
 15. <a id="source-15"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L2474-L2559) — `subscribe_wrap_splits_long_stdout_lines_into_continuations`.
+16. <a id="source-16"></a> [src/server/core/catchup.rs](../../src/server/core/catchup.rs#L36-L149) — CATCHUP server behavior, verified at `3d9123e5` and accompanying changes.

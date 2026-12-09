@@ -1,5 +1,5 @@
 //! Named, explicitly started local IRC clients. IPC never carries credentials.
-mod attention;
+pub(crate) mod attention;
 mod channels;
 mod delivery;
 mod history;

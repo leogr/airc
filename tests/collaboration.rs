@@ -1417,9 +1417,9 @@ async fn schema_one_migrates_without_losing_state_and_newer_versions_are_refused
         assert_eq!(
             db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
                 .unwrap(),
-            7
+            8
         );
-        db.execute_batch("PRAGMA user_version=8;").unwrap();
+        db.execute_batch("PRAGMA user_version=9;").unwrap();
     }
     let error = server::start(fixture.config.clone())
         .await
@@ -1430,7 +1430,7 @@ async fn schema_one_migrates_without_losing_state_and_newer_versions_are_refused
     assert_eq!(
         db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
             .unwrap(),
-        8
+        9
     );
     assert_eq!(
         db.query_row("SELECT COUNT(*) FROM messages", [], |r| r.get::<_, i64>(0))
@@ -3427,7 +3427,7 @@ async fn channel_pins_migrate_a_schema_four_store_with_retained_messages() {
     let version: i64 = db
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 7);
+    assert_eq!(version, 8);
     let actor: String = db
         .query_row(
             "SELECT actor FROM pins WHERE msgid = 'before-upgrade'",

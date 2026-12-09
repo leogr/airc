@@ -22,6 +22,7 @@ use std::{
 };
 use tokio::sync::{mpsc, watch};
 
+mod catchup;
 mod pins;
 mod system;
 
@@ -38,6 +39,7 @@ const CAPS: &[&str] = &[
     LISTENER_CAP,
     MULTILINE,
     NICK_REGAIN,
+    crate::protocol::CATCH_UP,
     pin_protocol::CAP,
     pin_protocol::READ_CAP,
     system_protocol::CAP,
@@ -100,6 +102,7 @@ struct Client {
     discarded: VecDeque<String>,
     created: Instant,
     active: Instant,
+    active_departure: (chrono::DateTime<chrono::Utc>, i64),
 }
 #[derive(Default, Clone, Copy)]
 struct Role {
@@ -549,16 +552,27 @@ impl State {
             c.members.remove(&id);
         }
         self.send(id, Message::new("ERROR", [reason]));
-        if let Some(c) = self.clients.remove(&id)
-            && c.out.try_send(String::new()).is_err()
-        {
-            let _ = c.kill.send(true);
+        if let Some(c) = self.clients.remove(&id) {
+            if c.out.try_send(String::new()).is_err() {
+                let _ = c.kill.send(true);
+            }
+            self.record_last_departure(&c, false);
         }
     }
 
     pub fn shutdown(&mut self) {
+        let accounts: BTreeSet<_> = self
+            .clients
+            .values()
+            .filter(|c| c.registered)
+            .filter_map(|c| c.account.as_deref())
+            .collect();
+        let time = chrono::Utc::now();
         for c in self.clients.values() {
             let _ = c.kill.send(true);
+        }
+        for account in accounts {
+            self.record_departure(account, time, self.store.latest_message_seq);
         }
     }
 
@@ -591,12 +605,15 @@ impl State {
                         discarded: VecDeque::new(),
                         created: Instant::now(),
                         active: Instant::now(),
+                        active_departure: (chrono::Utc::now(), self.store.latest_message_seq),
                     },
                 );
             }
-            Event::Disconnect(id) => self.disconnect(id, "Connection closed"),
+            Event::Disconnect(id) => self.disconnect(id, "Connection closed", false),
             Event::Message(id, message) if self.clients.contains_key(&id) => {
-                self.clients.get_mut(&id).unwrap().active = Instant::now();
+                let client = self.clients.get_mut(&id).unwrap();
+                client.active = Instant::now();
+                client.active_departure = (chrono::Utc::now(), self.store.latest_message_seq);
                 if self.command(id, message).is_err() {
                     self.numeric(id, "400", &["Request could not be completed"]);
                 }
@@ -612,7 +629,7 @@ impl State {
                     .map(|(id, _)| *id)
                     .collect();
                 for id in expired {
-                    self.disconnect(id, "Connection timed out");
+                    self.disconnect(id, "Connection timed out", true);
                 }
                 let late: Vec<_> = self
                     .clients
@@ -677,7 +694,7 @@ impl State {
             .map(|(id, _)| *id)
             .collect();
         for id in dead {
-            self.disconnect(id, "Output queue exceeded");
+            self.disconnect(id, "Output queue exceeded", true);
         }
     }
 
@@ -765,7 +782,7 @@ impl State {
         }
     }
 
-    fn disconnect(&mut self, id: u64, reason: &str) {
+    fn disconnect(&mut self, id: u64, reason: &str, silent: bool) {
         if !self.clients.contains_key(&id) {
             return;
         }
@@ -782,6 +799,7 @@ impl State {
         }
         if let Some(c) = self.clients.remove(&id) {
             let _ = c.kill.send(true);
+            self.record_last_departure(&c, silent);
         }
     }
 
@@ -823,7 +841,7 @@ impl State {
             }
             "PONG" => return Ok(()),
             "QUIT" => {
-                self.disconnect(id, "Client quit");
+                self.disconnect(id, "Client quit", false);
                 return Ok(());
             }
             "PASS" | "USER" | "AUTHENTICATE" if self.clients[&id].registered => {
@@ -872,6 +890,7 @@ impl State {
             "TOPIC" => self.topic(id, p)?,
             "KICK" => self.kick(id, p),
             "CHATHISTORY" => self.history(id, p)?,
+            "CATCHUP" => self.catchup(id, p),
             "PINS" => self.pins(id, &m),
             "SYSTEM" => self.system_publish(id, &m),
             "WHO" => self.who(id, &p[0]),
@@ -2887,6 +2906,118 @@ mod tests {
             state.handle(Event::Message(1, Message::parse(line).unwrap()));
         }
         (state, output, directory)
+    }
+
+    #[test]
+    fn catchup_requires_negotiation_and_reports_no_record() {
+        let (_state, mut output, _dir) = batch_state(&[
+            "CATCHUP",
+            "CAP REQ :airc.dev/catch-up",
+            "CATCHUP extra",
+            "CATCHUP",
+        ]);
+        let mut wire = String::new();
+        while let Ok(frame) = output.try_recv() {
+            wire.push_str(&frame);
+        }
+        assert!(wire.contains("FAIL CATCHUP INVALID_STATE"), "{wire}");
+        assert!(wire.contains("FAIL CATCHUP INVALID_PARAMS"), "{wire}");
+        assert!(wire.contains("airc.dev/catch-up :*"), "{wire}");
+    }
+
+    #[test]
+    fn catchup_records_only_the_last_registered_connection() {
+        let (mut state, _out, _dir) = batch_state(&[]);
+        let (out, _rx) = mpsc::channel(64);
+        let (kill, _status) = watch::channel(false);
+        state.handle(Event::Connect {
+            id: 2,
+            out,
+            queued: Arc::default(),
+            kill,
+        });
+        for line in ["PASS alice:test", "NICK second", "USER second 0 * :x"] {
+            state.handle(Event::Message(2, Message::parse(line).unwrap()));
+        }
+        assert!(state.clients[&2].registered);
+        state.handle(Event::Disconnect(1));
+        assert!(state.store.departure("alice").unwrap().is_none());
+        state.handle(Event::Disconnect(2));
+        let left = state.store.departure("alice").unwrap().unwrap().time;
+        assert!(left <= crate::store::now());
+    }
+
+    #[test]
+    fn catchup_timeout_uses_last_input_and_shutdown_records_registered_accounts() {
+        let (mut state, _out, _dir) = batch_state(&[]);
+        let (out, _rx) = mpsc::channel(64);
+        let (kill, _status) = watch::channel(false);
+        state.handle(Event::Connect {
+            id: 2,
+            out,
+            queued: Arc::default(),
+            kill,
+        });
+        state.handle(Event::Message(
+            2,
+            Message::parse("PASS alice:test").unwrap(),
+        ));
+        state.handle(Event::Disconnect(2));
+        assert!(state.store.departure("alice").unwrap().is_none());
+        let client = state.clients.get_mut(&1).unwrap();
+        client.active -= Duration::from_secs(121);
+        let then = chrono::Utc::now() - chrono::Duration::seconds(121);
+        client.active_departure = (then, 0);
+        state.handle(Event::Tick);
+        assert_eq!(
+            state.store.departure("alice").unwrap().unwrap().time,
+            then.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+        );
+
+        let (mut state, _out, _dir) = batch_state(&[]);
+        state.shutdown();
+        assert!(state.store.departure("alice").unwrap().is_some());
+    }
+
+    #[test]
+    fn catchup_lists_newest_mentions_in_joined_channels_only() {
+        let (mut state, mut output, _dir) = batch_state(&["CAP REQ :airc.dev/catch-up"]);
+        let mut parent = Message::new("PRIVMSG", ["#work", "parent"]);
+        parent.tags.insert("account".into(), "alice".into());
+        state.store.append("#work", &mut parent, None).unwrap();
+        state
+            .store
+            .record_departure(
+                "alice",
+                &crate::store::now(),
+                state.store.latest_message_seq,
+            )
+            .unwrap();
+        let mut reply = Message::new("PRIVMSG", ["#work", "reply"]);
+        reply
+            .tags
+            .insert("+reply".into(), parent.tags["msgid"].clone());
+        state.store.append("#work", &mut reply, None).unwrap();
+        let mut mention = Message::new("PRIVMSG", ["#work", "@alice hello"]);
+        state.store.append("#work", &mut mention, None).unwrap();
+        let mut context = Message::new("PRIVMSG", ["#work", "general chat"]);
+        state.store.append("#work", &mut context, None).unwrap();
+        state.handle(Event::Message(1, Message::parse("CATCHUP").unwrap()));
+        let mut wire = String::new();
+        while let Ok(frame) = output.try_recv() {
+            wire.push_str(&frame);
+        }
+        assert!(
+            wire.contains("CATCHUP CHANNEL #work 3 2 :complete"),
+            "{wire}"
+        );
+        let newest = wire.find(&mention.tags["msgid"]).unwrap();
+        assert!(newest < wire.find(&reply.tags["msgid"]).unwrap());
+        state.handle(Event::Message(1, Message::parse("PART #work").unwrap()));
+        state.handle(Event::Message(1, Message::parse("CATCHUP").unwrap()));
+        while let Ok(frame) = output.try_recv() {
+            assert!(!frame.contains("CATCHUP CHANNEL"));
+        }
     }
 
     #[test]

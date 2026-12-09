@@ -32,7 +32,7 @@ that account joined. LIST and history TARGETS expose only authorized channels.
 
 Supported commands: CAP, AUTHENTICATE, PASS, NICK, USER, PING, PONG, QUIT, JOIN,
 PART, PRIVMSG, NOTICE, TAGMSG, NAMES, MODE, TOPIC, KICK, WHO, WHOIS, USERHOST, LIST, MOTD,
-CHATHISTORY, AWAY, LISTENER, REGAIN, PINS.
+CHATHISTORY, AWAY, LISTENER, REGAIN, PINS, CATCHUP.
 
 `USERHOST` accepts up to five separate nickname parameters (RFC1459 folding),
 omits unknown/unregistered users, and returns numeric 302 even for no matches.
@@ -45,7 +45,8 @@ Capabilities: `sasl=PLAIN` (CAP 302), `message-tags`, `server-time`, `account-ta
 `echo-message`, `batch`, `draft/chathistory`, `cap-notify`, `away-notify`, and
 `draft/multiline=max-bytes=65536,max-lines=1024` (values from configuration;
 CAP 302 only), `airc.dev/nick-regain`, `airc.dev/channel-pins`,
-`airc.dev/channel-pin-reads`, `airc.dev/system-messages` and `airc.dev/listener`. Capabilities are static;
+`airc.dev/channel-pin-reads`, `airc.dev/system-messages`, `airc.dev/listener` and
+`airc.dev/catch-up`. Capabilities are static;
 REQ is atomic, and CAP 302 implicitly enables cap-notify. Tags are filtered per
 recipient's negotiated capabilities. The server replaces client-provided account,
 time and msgid tags; only `+` client-only tags are relayed. `+typing` is advisory;
@@ -391,3 +392,34 @@ interoperability testing, not an implied RFC compliance claim.
 
 Evidence: [parser](../src/protocol.rs), [server state](../src/server/core.rs),
 [storage](../src/store.rs), [integration tests](../tests/collaboration.rs).
+
+## Catch-up
+
+A registered connection that negotiated `airc.dev/catch-up` and `batch` can send
+`CATCHUP` without arguments. Without the capability, the server replies
+`FAIL CATCHUP INVALID_STATE :<reason>`. Arguments receive
+`FAIL CATCHUP INVALID_PARAMS :<reason>`. A failed store read receives
+`FAIL CATCHUP UNAVAILABLE :<reason>`.
+
+The server opens `BATCH +<id> airc.dev/catch-up <time-or-*>` and ends it
+with `BATCH -<id>`. The argument is the UTC timestamp of the account's
+last departure record, or `*` when no record exists. In the latter case
+the batch is empty. With a record, it contains the following rows, each
+tagged `batch=<id>`:
+
+| Row | Meaning |
+| --- | --- |
+| `CATCHUP CHANNEL <channel> <messages> <mentions> <complete-or-incomplete>` | Counts of retained messages and mentions after the departure record in a joined, history-visible channel. `incomplete` means retention may have removed messages from the interval. |
+| `CATCHUP MENTION <channel> <msgid>` | One retained message that addresses this account, newest first within each channel. At most the server's history page size follows each channel row. The existing history page byte budget also limits the batch's IDs. The count can exceed the number of IDs returned. |
+
+The server includes a channel row even when its counts are zero. Counts
+exclude direct messages, which are live-only. The response is private to the
+requesting connection. A message addresses the requester under the named
+client's mention matching rules. A reply counts when its retained parent
+belongs to the requester's authenticated account. SYSTEM history is visible
+only with its own negotiated capability.
+
+The account record advances on the last registered disconnect, or on an
+orderly server shutdown for connected accounts. A timeout or output-queue
+disconnect uses the connection's last received line as the departure point.
+A crash can leave an older record. The record has no client read position.

@@ -87,6 +87,9 @@ moderation, restart persistence and TLS trust/hostname rejection. A state-actor
 test verifies a full output queue cancels the slow client while a draining peer
 continues receiving. [8](#source-8) [9](#source-9) [10](#source-10)
 
+[FACT] Schema 8 adds account departure records and per-channel retention markers. A departure stores UTC time and a global message sequence, including when that sequence is no longer retained.
+[28](#source-28)
+
 ## Sources
 
 1. <a id="source-1"></a> [src/config.rs](../../src/config.rs#L133-L332) — `load_with_digest` and `validate`; authentication/access at L334-L349, token generation and private writes at L365-L394.
@@ -117,3 +120,4 @@ continues receiving. [8](#source-8) [9](#source-9) [10](#source-10)
 25. <a id="source-25"></a> [src/store/channel_lifecycle.rs](../../src/store/channel_lifecycle.rs#L9-L152) — `migrate`, `archive` and `apply` implement lifecycle and protected row retention.
 26. <a id="source-26"></a> [src/store.rs](../../src/store.rs#L686-L772) — schema-6 reopen and interleaved ordinals regression.
 27. <a id="source-27"></a> [src/store/system.rs](../../src/store/system.rs#L11-L74) — schema-7 migration and independent retained kinds.
+28. <a id="source-28"></a> [src/store/catchup.rs](../../src/store/catchup.rs#L5-L41) — CATCHUP server behavior, verified at `3d9123e5` and accompanying changes.

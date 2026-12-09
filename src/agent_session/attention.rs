@@ -35,7 +35,7 @@ pub(super) enum WakeMode {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
-pub(super) enum Classification {
+pub(crate) enum Classification {
     Context,
     Message { channel: bool, addressed: bool },
     Critical,
@@ -72,7 +72,7 @@ impl Classification {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(super) struct Identity<'a> {
+pub(crate) struct Identity<'a> {
     pub nick: &'a str,
     pub account: &'a str,
 }
@@ -81,7 +81,7 @@ pub(super) struct Identity<'a> {
 /// session's authenticated account AND nickname (including confirmed echoes).
 /// A peer's `+reply` value or matching sender nickname alone does not prove that
 /// the referenced message is ours. This classification grants no authority.
-pub(super) fn classify(
+pub(crate) fn classify(
     message: &Message,
     identity: Identity<'_>,
     reply_to_own: bool,
