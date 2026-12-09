@@ -97,21 +97,31 @@ are unconfirmed, timeout closes the connection and reconnect never replays the
 claim. Marked peer AWAY remains readable and wakes `messages`, while
 `mentions` stays quiet. No wait changes explicit availability or read cursors. [11](#source-11) [13](#source-13) [14](#source-14)
 
+[FACT] A negotiated listener flag is independent of AWAY. A named worker reports
+on with a registered delivery consumer or armed waiter and off after five
+seconds with neither. Peer flags are discarded before named-session ingestion.
+The server sends changes and JOIN snapshots to capable peers in shared
+channels. JSONL v2 exposes negotiated support and peer frames. [16](#source-16)
+[17](#source-17) [18](#source-18)
+
 ## Sources
 
 1. <a id="source-1"></a> [src/bin/airc.rs](../../src/bin/airc.rs#L1-L537) — CLI dispatch, JSONL preservation and shutdown.
-2. <a id="source-2"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L519-L1904) — process lifecycle, bounded IPC, readiness/reads/sends and failure reporting.
+2. <a id="source-2"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L519-L1946) — process lifecycle, bounded IPC, readiness/reads/sends and failure reporting.
 3. <a id="source-3"></a> [src/agent_session/storage.rs](../../src/agent_session/storage.rs#L18-L136) — ownership, native lock, bounded decode and durable publication.
 4. <a id="source-4"></a> [src/agent_session/state.rs](../../src/agent_session/state.rs#L30-L1149) — events with attention stamps, framing, confirmation matching, references, cursor, receipts and `readiness`.
 5. <a id="source-5"></a> [src/agent_session/history.rs](../../src/agent_session/history.rs#L465-L694) — `recover`, bounded paging, live staging and overlap regression.
 6. <a id="source-6"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L188-L843) — named CLI, non-consuming wait/cancellation and network-fault scenarios.
 7. <a id="source-7"></a> [src/agent_session/state.rs](../../src/agent_session/state.rs#L1150-L1711) — state, identity, control escaping, framing, version and fixed-transcript tests.
-8. <a id="source-8"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L1906-L2003) — idle renewal, error termination, malformed readiness and request strictness tests.
+8. <a id="source-8"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L1948-L2045) — idle renewal, error termination, malformed readiness and request strictness tests.
 9. <a id="source-9"></a> [src/multiline.rs](../../src/multiline.rs#L147-L179) — `outbound` single-line versus batch preparation; `src/bin/airc.rs` `read_stdin_text` at L538–553.
 10. <a id="source-10"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L846-L1076) — multiline fallback recovery, multiline send/read/recovery and wake-class regressions.
 11. <a id="source-11"></a> [src/agent_session/attention.rs](../../src/agent_session/attention.rs#L1-L1221) — `classify`, `readiness`, debounce/high-water/gap rules and unit tests.
-12. <a id="source-12"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L45-L54) — `Wake` modes; reader-before-waiter evaluation in `serve` at L1606–1635.
+12. <a id="source-12"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L45-L54) — `Wake` modes; reader and waiter evaluation in `serve` at L1646–1687.
 
 13. <a id="source-13"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L496) — `WaitingAvailability`, `validate`, `call`, confirmed availability and timeout; `state.rs` `ingest` distinguishes marked peer state changes from ordinary context.
 14. <a id="source-14"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L1166-L1246) — explicit claims, self-confirmation and peer wakes; lost or timed-out acknowledgment at L1457–1504.
 15. <a id="source-15"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L1249-L1454) — topic wake and a buffered live transition during reconnect; server marker in `src/server/core.rs:1976–2090`.
+16. <a id="source-16"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L1278-L1315) — `ListenerPresence` and `serve` calls at L1672 and L1684. Listener flag verified at `3d9123e5` and accompanying changes.
+17. <a id="source-17"></a> [src/server/core.rs](../../src/server/core.rs#L2136-L2199) — registration check, connection state and peer snapshots.
+18. <a id="source-18"></a> [src/client.rs](../../src/client.rs#L417-L450) — incoming JOIN filter and reader filter at L518–520; negotiation result in `frontend_with_system` at L753.

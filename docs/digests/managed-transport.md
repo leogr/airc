@@ -90,8 +90,8 @@ successor, and startup purges only listed names.
 2. <a id="source-2"></a> [src/server/mod.rs](../../src/server/mod.rs#L61-L233) — `ControlOp`, `Listener`, `OwnedSocket`, locked no-replace `bind_unix`; `start_file`/`start_inner` at L241-L385; `session` explicit-kill and writer sentinel at L405-L467; lock and graceful-close tests at L470-L527.
 3. <a id="source-3"></a> [src/server/http.rs](../../src/server/http.rs#L23-L55) — generic `serve` over an Axum listener and per-request shared configuration; `accept` admission snapshot at L122-L218.
 4. <a id="source-4"></a> [src/server/control.rs](../../src/server/control.rs#L1-L165) — bounded control listener, request handling, reply cap and the reload re-read in `operation`.
-5. <a id="source-5"></a> [src/server/core.rs](../../src/server/core.rs#L95-L523) — `Channel` (`since`), `reloadable_baseline`, `status`, `reload`, `reloaded`, `close`; `admit_upload` at L2408–2432; reload tests from L2892.
-6. <a id="source-6"></a> [src/client.rs](../../src/client.rs#L23-L132) — Unix endpoint fields, absolute-base loading and `validate`; `artifact_origin`/`http_client` at L1643-L1669.
+5. <a id="source-5"></a> [src/server/core.rs](../../src/server/core.rs#L109-L557) — `Channel` (`since`), `reloadable_baseline`, `status`, `reload`, `reloaded`, `close`; `admit_upload` at L2595–2619; reload tests from L2948.
+6. <a id="source-6"></a> [src/client.rs](../../src/client.rs#L25-L134) — Unix endpoint fields, absolute-base loading and `validate`; `artifact_origin`/`http_client` at L1655-L1681.
 7. <a id="source-7"></a> [src/transport.rs](../../src/transport.rs#L42-L59) — `connect_unix`.
 8. <a id="source-8"></a> [src/lib.rs](../../src/lib.rs#L16-L57) — `FEATURES` and `feature_probe`; `features` commands in `src/bin/aircd.rs` and `src/bin/airc.rs`.
 9. <a id="source-9"></a> [tests/managed.rs](../../tests/managed.rs#L90-L1255) — transport, sockets, configuration, probe, control, channel addition, ACL removal and deletion tests.

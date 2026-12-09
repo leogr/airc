@@ -34,9 +34,9 @@ is taken over is not exercised deterministically. [6](#source-6)
 
 ## Sources
 
-1. <a id="source-1"></a> [Server nick rule](../../src/server/core.rs#L841-L891) — `nick` (NICK/REGAIN dispatch at L788–L792); `CAPS` at L20–L32.
+1. <a id="source-1"></a> [Server nick rule](../../src/server/core.rs#L909-L952) — `nick`; NICK/REGAIN dispatch at L844–849 and `CAPS` at L28–44.
 2. <a id="source-2"></a> [Capability name](../../src/protocol.rs#L9-L12) — `NICK_REGAIN`; feature `nick-regain` in `src/lib.rs` `FEATURES`.
-3. <a id="source-3"></a> [Session close](../../src/server/core.rs#L481-L504) — `close`.
-4. <a id="source-4"></a> [Client registration](../../src/client.rs#L44-L50) — `ClientConfig::regain`; `open_connection` capability check, request, post-SASL NICK/REGAIN and FAIL mapping at L284–L374 (`NICK_REGAIN` imported at L4).
-5. <a id="source-5"></a> [Closed event](../../src/client.rs#L688-L715) — `Ring::error`, `Ring::message`; `run_frontend_v2` closed event at L989–L1003.
+3. <a id="source-3"></a> [Session close](../../src/server/core.rs#L536-L557) — the `close` path.
+4. <a id="source-4"></a> [Client registration](../../src/client.rs#L46-L52) — `ClientConfig::regain`; `open_connection` capability check, request, post-SASL NICK/REGAIN and FAIL mapping within L261–414 (`NICK_REGAIN` imported at L6).
+5. <a id="source-5"></a> [Closed event](../../src/client.rs#L855-L927) — `Ring` and its error observation; the closed event at L1277–1289.
 6. <a id="source-6"></a> [Regain tests](../../tests/collaboration.rs#L605-L729) — `regain_peer`, `nick_regain_takes_over_only_the_same_accounts_session`, `regain_client_closes_the_taken_over_jsonl_view`.

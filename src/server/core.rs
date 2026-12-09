@@ -3,7 +3,10 @@ use crate::{
     attachments::{self, Published},
     config::Config,
     pins as pin_protocol,
-    protocol::{MAX_TAGS, Message, NICK_REGAIN, STATE_CHANGE_TAG, fold, valid_channel, valid_nick},
+    protocol::{
+        LISTENER_CAP, MAX_TAGS, Message, NICK_REGAIN, STATE_CHANGE_TAG, fold, valid_channel,
+        valid_nick,
+    },
     store::{Ban, HistoryVisibility, StageRefusal, Store, Trim, timestamp},
     system as system_protocol,
 };
@@ -32,6 +35,7 @@ const CAPS: &[&str] = &[
     "draft/chathistory",
     "cap-notify",
     "away-notify",
+    LISTENER_CAP,
     MULTILINE,
     NICK_REGAIN,
     pin_protocol::CAP,
@@ -82,6 +86,7 @@ struct Client {
     registered: bool,
     /// Explicit session availability; never inferred from activity or waiters.
     away: Option<String>,
+    listener: bool,
     negotiating: bool,
     cap302: bool,
     caps: BTreeSet<String>,
@@ -573,6 +578,7 @@ impl State {
                         account: None,
                         registered: false,
                         away: None,
+                        listener: false,
                         negotiating: false,
                         cap302: false,
                         caps: BTreeSet::new(),
@@ -845,6 +851,7 @@ impl State {
             "USER" => {
                 self.clients.get_mut(&id).unwrap().user = true;
             }
+            "LISTENER" => self.listener(id, p),
             _ if !self.clients[&id].registered => {
                 self.numeric(id, "451", &["Register first"]);
                 return Ok(());
@@ -1189,6 +1196,7 @@ impl State {
         if self.clients[&id].away.is_some() {
             self.notify_away(id, peers.iter().copied(), false);
         }
+        self.listener_snapshot(id, &peers);
         if op {
             let mut m = Message::new("MODE", [&name, "+o", &self.clients[&id].nick]);
             m.prefix = Some(self.config.server_name.clone());
@@ -2123,6 +2131,71 @@ impl State {
         if changed {
             self.notify_away(id, self.peers(id), true);
         }
+    }
+
+    fn listener(&mut self, id: u64, params: &[String]) {
+        let client = &self.clients[&id];
+        if !client.registered || !client.caps.contains(LISTENER_CAP) {
+            self.reply(
+                id,
+                "FAIL",
+                &[
+                    "LISTENER",
+                    "CAP_REQUIRED",
+                    "Register and negotiate airc.dev/listener",
+                ],
+            );
+            return;
+        }
+        let on = match params {
+            [value] if value == "on" => true,
+            [value] if value == "off" => false,
+            _ => {
+                self.reply(
+                    id,
+                    "FAIL",
+                    &[
+                        "LISTENER",
+                        "INVALID_PARAMS",
+                        "Use LISTENER on or LISTENER off",
+                    ],
+                );
+                return;
+            }
+        };
+        if client.listener == on {
+            return;
+        }
+        self.clients.get_mut(&id).unwrap().listener = on;
+        self.notify_listener(id, self.peers(id));
+    }
+
+    fn listener_snapshot(&mut self, id: u64, peers: &[u64]) {
+        if self.clients[&id].listener {
+            self.notify_listener(id, peers.iter().copied());
+        }
+        if self.clients[&id].caps.contains(LISTENER_CAP) {
+            for &peer in peers {
+                if peer != id && self.clients[&peer].listener {
+                    self.notify_listener(peer, [id]);
+                }
+            }
+        }
+    }
+
+    fn notify_listener(&mut self, id: u64, peers: impl IntoIterator<Item = u64>) {
+        let value = if self.clients[&id].listener {
+            "on"
+        } else {
+            "off"
+        };
+        let mut message = Message::new("LISTENER", [value]);
+        message.prefix = Some(self.prefix(id));
+        let recipients = peers
+            .into_iter()
+            .filter(|peer| *peer != id && self.clients[peer].caps.contains(LISTENER_CAP))
+            .collect::<BTreeSet<_>>();
+        self.broadcast(recipients, message);
     }
 
     fn notify_away(&mut self, id: u64, peers: impl IntoIterator<Item = u64>, changed: bool) {

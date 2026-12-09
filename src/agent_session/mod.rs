@@ -9,7 +9,7 @@ mod storage;
 
 use crate::{
     client::{self, ClientConfig},
-    protocol::read_line,
+    protocol::{LISTENER_CAP, Message, read_line},
 };
 use anyhow::{Context, Result, bail, ensure};
 use delivery::Rendering;
@@ -1275,6 +1275,45 @@ pub async fn worker(root: &Path, name: &str, config: &Path) -> Result<()> {
     result.and(saved)
 }
 
+#[derive(Default)]
+struct ListenerPresence {
+    reported: bool,
+    idle_since: Option<Instant>,
+}
+
+impl ListenerPresence {
+    fn update(
+        &mut self,
+        active: bool,
+        now: Instant,
+        grace: Duration,
+        report: impl FnOnce(bool) -> bool,
+    ) {
+        if active {
+            self.idle_since = None;
+        } else if self.reported && now.duration_since(*self.idle_since.get_or_insert(now)) < grace {
+            return;
+        }
+        if active != self.reported && report(active) {
+            self.reported = active;
+        }
+    }
+
+    fn refresh(&mut self, connection: &client::Connection, active: bool) {
+        if connection.capabilities.contains(LISTENER_CAP) {
+            self.update(active, Instant::now(), Duration::from_secs(5), |on| {
+                connection
+                    .outbound
+                    .try_send(vec![Message::new(
+                        "LISTENER",
+                        [if on { "on" } else { "off" }],
+                    )])
+                    .is_ok()
+            });
+        }
+    }
+}
+
 async fn serve(
     session: &str,
     store: &Storage,
@@ -1288,6 +1327,7 @@ async fn serve(
     let mut reader: Option<WaitingRead> = None;
     let mut waiter: Option<WaitingNotice> = None;
     let mut consumer: Option<Consumer> = None;
+    let mut presence = ListenerPresence::default();
     let mut delivering: Option<WaitingDelivery> = None;
     let mut showing: Option<WaitingShow> = None;
     let mut sender: Option<WaitingSend> = None;
@@ -1629,6 +1669,7 @@ async fn serve(
         if waiter.as_ref().is_some_and(|w| w.reply.is_closed()) {
             waiter = None;
         }
+        presence.refresh(connection, waiter.is_some() || consumer.is_some());
         if let Some(w) = &waiter {
             // Debounced by event times: 2 s of quiet, at most 10 s after the
             // first relevant event; critical events and gaps wake at once.
@@ -1640,6 +1681,7 @@ async fn serve(
             };
             if let Some(response) = decision {
                 let _ = waiter.take().unwrap().reply.send(response);
+                presence.refresh(connection, consumer.is_some());
             }
         }
         if let Some((msgid, found)) = state.take_lookup() {
@@ -2124,5 +2166,36 @@ mod tests {
             "{}",
             response.text
         );
+    }
+}
+
+#[cfg(test)]
+mod listener_presence_tests {
+    use super::*;
+
+    #[test]
+    fn listener_presence_coalesces_renewals_and_reports_ended_listeners() {
+        let start = Instant::now();
+        let grace = Duration::from_secs(5);
+        let mut presence = ListenerPresence::default();
+        let mut changes = Vec::new();
+        let mut update = |active, seconds| {
+            presence.update(active, start + Duration::from_secs(seconds), grace, |on| {
+                changes.push((seconds, on));
+                true
+            });
+        };
+        update(false, 0);
+        update(true, 1);
+        update(false, 60);
+        update(true, 61);
+        update(false, 120);
+        update(true, 121);
+        update(false, 123);
+        update(false, 127);
+        update(false, 128);
+        update(false, 129);
+        update(true, 130);
+        assert_eq!(changes, [(1, true), (128, false), (130, true)]);
     }
 }

@@ -3218,8 +3218,15 @@ async fn channel_pins_jsonl_v2_correlates_typed_replies() {
 
     let fixture = Fixture::new();
     let server = fixture.start().await;
-    let mut bob = Peer::login(&server, "bob", true).await;
+    let mut bob = Peer::login_caps(
+        &server,
+        "bob",
+        Some("echo-message message-tags airc.dev/listener"),
+    )
+    .await;
     bob.join().await;
+    bob.send("LISTENER on").await;
+    bob.through_pong("listening").await;
     bob.send("PRIVMSG #work :a decision").await;
     let msgid = bob.until("PRIVMSG").await.tags["msgid"].clone();
     bob.send("PRIVMSG #work :newer than the decision").await;
@@ -3234,6 +3241,7 @@ async fn channel_pins_jsonl_v2_correlates_typed_replies() {
     ));
     let mut output = BufReader::new(output);
     let ready = line(&mut output).await;
+    assert_eq!(ready["listener"], true);
     assert_eq!(ready["channel_pins"], true);
     assert_eq!(ready["channel_pin_reads"], true);
     let add = request(
@@ -3273,6 +3281,9 @@ async fn channel_pins_jsonl_v2_correlates_typed_replies() {
             break;
         }
     }
+    let listener = seen.iter().find(|e| e["command"] == "LISTENER").unwrap();
+    assert_eq!(listener["prefix"], "bob!bob@airc");
+    assert_eq!(listener["params"], json!(["on"]));
     let pins: Vec<_> = seen.iter().filter(|e| e["event"] == "pins").collect();
     assert_eq!(pins.len(), 5, "{pins:?}");
     assert_eq!(pins[0]["kind"], "ack");
@@ -3843,4 +3854,64 @@ mod system_local {
         task.await.unwrap().unwrap();
         server.shutdown().await.unwrap();
     }
+}
+
+#[tokio::test]
+async fn listener_is_negotiated_shared_and_connection_local() {
+    const CAP: &str = "airc.dev/listener";
+    let server = Fixture::new().start().await;
+    let mut human = Peer::login_caps(&server, "human", Some(CAP)).await;
+    let mut alice = Peer::login_caps(&server, "alice", Some(CAP)).await;
+    let mut bob = Peer::login(&server, "bob", false).await;
+    let mut outsider = Peer::login_caps(&server, "outsider", Some(CAP)).await;
+
+    human.join().await;
+    bob.join().await;
+    bob.send("LISTENER on").await;
+    assert_eq!(bob.until("FAIL").await.params[0], "LISTENER");
+    human.send("LISTENER maybe").await;
+    assert_eq!(human.until("FAIL").await.params[0], "LISTENER");
+    human.send("LISTENER on").await;
+    human.through_pong("human-on").await;
+    alice.send("LISTENER on").await;
+    alice.through_pong("alice-on").await;
+    alice.send("JOIN #work").await;
+
+    for (peer, prefix) in [
+        (&mut alice, "human!human@airc"),
+        (&mut human, "alice!alice@airc"),
+    ] {
+        let messages = peer.through_pong("snapshot").await;
+        let listener = messages.iter().find(|m| m.command == "LISTENER").unwrap();
+        assert_eq!(listener.prefix.as_deref(), Some(prefix));
+        assert_eq!(listener.params, ["on"]);
+        assert!(listener.tags.is_empty());
+    }
+    alice.send("LISTENER off").await;
+    assert_eq!(human.until("LISTENER").await.params, ["off"]);
+    alice.send("LISTENER off").await;
+    alice.through_pong("unchanged").await;
+    for peer in [&mut human, &mut bob, &mut outsider] {
+        assert!(
+            !peer
+                .through_pong("quiet")
+                .await
+                .iter()
+                .any(|m| m.command == "LISTENER")
+        );
+    }
+
+    alice.send("LISTENER on").await;
+    assert_eq!(human.until("LISTENER").await.params, ["on"]);
+    alice.send("QUIT").await;
+    human.until("QUIT").await;
+    let mut alice = Peer::login_caps(&server, "alice", Some(CAP)).await;
+    alice.join().await;
+    assert!(
+        !human
+            .through_pong("rejoined")
+            .await
+            .iter()
+            .any(|m| m.command == "LISTENER")
+    );
 }

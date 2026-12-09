@@ -32,7 +32,7 @@ that account joined. LIST and history TARGETS expose only authorized channels.
 
 Supported commands: CAP, AUTHENTICATE, PASS, NICK, USER, PING, PONG, QUIT, JOIN,
 PART, PRIVMSG, NOTICE, TAGMSG, NAMES, MODE, TOPIC, KICK, WHO, WHOIS, USERHOST, LIST, MOTD,
-CHATHISTORY, AWAY, REGAIN, PINS.
+CHATHISTORY, AWAY, LISTENER, REGAIN, PINS.
 
 `USERHOST` accepts up to five separate nickname parameters (RFC1459 folding),
 omits unknown/unregistered users, and returns numeric 302 even for no matches.
@@ -45,7 +45,7 @@ Capabilities: `sasl=PLAIN` (CAP 302), `message-tags`, `server-time`, `account-ta
 `echo-message`, `batch`, `draft/chathistory`, `cap-notify`, `away-notify`, and
 `draft/multiline=max-bytes=65536,max-lines=1024` (values from configuration;
 CAP 302 only), `airc.dev/nick-regain`, `airc.dev/channel-pins`,
-`airc.dev/channel-pin-reads` and `airc.dev/system-messages`. Capabilities are static;
+`airc.dev/channel-pin-reads`, `airc.dev/system-messages` and `airc.dev/listener`. Capabilities are static;
 REQ is atomic, and CAP 302 implicitly enables cap-notify. Tags are filtered per
 recipient's negotiated capabilities. The server replaces client-provided account,
 time and msgid tags; only `+` client-only tags are relayed. `+typing` is advisory;
@@ -128,6 +128,18 @@ reasons are explicit published metadata, not private task state. A permitted dir
 PRIVMSG to an away user also returns 301 without preventing delivery; NOTICE
 stays silent. These ephemeral facts are absent from message history. See the
 [AWAY wire definition](https://modern.ircdocs.horse/#away-message).
+
+### Listener presence
+
+`airc.dev/listener` is an opt-in capability. A registered connection that
+negotiated it may send `LISTENER on` or `LISTENER off`. Other requests receive
+`FAIL LISTENER CAP_REQUIRED` or `FAIL LISTENER INVALID_PARAMS` with an
+explanation. The flag starts off for each connection and ends at disconnect.
+The server sends prefixed `LISTENER on|off` changes once per eligible peer in
+a shared channel. At JOIN, capable peers receive the joiner's on flag, and a
+capable joiner receives the on flags of the other members. The server omits off
+flags from JOIN snapshots. This is connection state and does not enter history,
+carry a state-change tag, or grant authority.
 
 ### Multiline messages
 

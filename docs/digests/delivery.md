@@ -102,7 +102,7 @@ environment, show gaps and wrapped stdout, with fake adapters and launchers. [6]
 
 1. <a id="source-1"></a> [src/agent_session/state.rs](../../src/agent_session/state.rs#L704-L1145) — delivery methods; `VERSION`, `notice_due`, `upgrade` at L39, L81, L1223–1235.
 2. <a id="source-2"></a> [src/agent_session/delivery.rs](../../src/agent_session/delivery.rs#L1-L958) — batch, `Compact`, `Settings`, `Rendering`, header, `wrap`, tests.
-3. <a id="source-3"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L1372-L1514) — `serve` delivery and show operations; `revert_delivery` call at L1740.
+3. <a id="source-3"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L1412-L1554) — `serve` delivery and show operations; `revert_delivery` call at L1782.
 4. <a id="source-4"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L321-L366) — consumer status and refusals; `ConsumerSettings` at L191–208; `deliver` through `ProcessGroup` at L762–1069.
 5. <a id="source-5"></a> [src/agent_session/history.rs](../../src/agent_session/history.rs#L127-L151) — lookups; AROUND request at L210; test at L792.
 6. <a id="source-6"></a> [src/agent_session/state.rs](../../src/agent_session/state.rs#L2139-L2614) — delivery unit tests.

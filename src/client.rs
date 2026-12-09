@@ -2,7 +2,9 @@
 use crate::{
     multiline::{self, Assembler, Limits},
     pins,
-    protocol::{MAX_LINE, Message, NICK_REGAIN, fold, read_line, valid_channel, valid_nick},
+    protocol::{
+        LISTENER_CAP, MAX_LINE, Message, NICK_REGAIN, fold, read_line, valid_channel, valid_nick,
+    },
     system, transport,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -319,6 +321,7 @@ async fn open_connection(
                     "echo-message",
                     "account-tag",
                     "away-notify",
+                    LISTENER_CAP,
                     "draft/chathistory",
                     multiline::CAP,
                     NICK_REGAIN,
@@ -334,6 +337,7 @@ async fn open_connection(
                             .any(|s| s.split('=').next() == Some(name))
                     };
                     (*c != multiline::CAP || offered_multiline.is_some())
+                        && (*c != LISTENER_CAP || partial || want_pins)
                         && (!matches!(*c, pins::CAP | pins::READ_CAP)
                             || (want_pins && has(pins::CAP) && has("message-tags") && has("batch")))
                         && (*c != system::CAP
@@ -412,6 +416,9 @@ async fn open_connection(
         .filter(|_| capabilities.contains(multiline::CAP) && capabilities.contains("batch"));
     let mut assembler = negotiated.map(Assembler::new);
     let system_enabled = system::enabled(&capabilities);
+    // Named sessions report their own flag but keep peer flags out of history,
+    // notifications and counters. JSONL v1 never negotiates this extension.
+    let listener_events = !partial && capabilities.contains(LISTENER_CAP);
     let mut startup = Vec::new();
     let mut joined_channels = Vec::new();
     let mut refusals = Vec::new();
@@ -436,7 +443,9 @@ async fn open_connection(
                 write_message(&mut writer, Message::new("PONG", message.params)).await?;
                 continue;
             }
-            if !accept_system_frame(&message, &server_name, system_enabled) {
+            if (message.command == "LISTENER" && !listener_events)
+                || !accept_system_frame(&message, &server_name, system_enabled)
+            {
                 continue;
             }
             let target = message
@@ -506,7 +515,9 @@ async fn open_connection(
                     }
                     continue;
                 }
-                if !accept_system_frame(&m, &origin, system_enabled) {
+                if (m.command == "LISTENER" && !listener_events)
+                    || !accept_system_frame(&m, &origin, system_enabled)
+                {
                     continue;
                 }
                 let events = match &mut assembler {
@@ -739,6 +750,7 @@ pub async fn frontend_with_system(
     let mut ready = json!({"event":"ready","version":version,"epoch":epoch,"nick":config.nick,"account":config.account});
     if version == 2 {
         ready["multiline"] = json!(connection.multiline);
+        ready["listener"] = json!(connection.capabilities.contains(LISTENER_CAP));
         ready["channel_pins"] = json!(pins::enabled(&connection.capabilities));
         ready["channel_pin_reads"] = json!(pins::read_enabled(&connection.capabilities));
     }

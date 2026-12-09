@@ -37,6 +37,10 @@ waits also wake on marked peer availability and topic changes. No absence of a
 waiter implies working or paused, and availability never grants authority.
 [1](#source-1) [3](#source-3)
 
+[FACT] Negotiated listener presence reports a named client's registered
+waiter or delivery consumer on its live connection. It is independent of
+availability and permissions. [8](#source-8)
+
 [FACT] Channel messages have durable msgids and timestamps. Authorized members
 can query retained history after joining; they can see retained messages from
 before their join. Typing is advisory and ephemeral. No turn lock or privileged
@@ -93,3 +97,5 @@ establish exclusive ownership or prove another participant's intent.
 5. <a id="source-5"></a> [Same-account nick regain](../digests/nick-regain.md).
 6. <a id="source-6"></a> [Shared channel pins](../digests/channel-pins.md).
 7. <a id="source-7"></a> [SYSTEM messages](../digests/system-messages.md).
+
+8. <a id="source-8"></a> [Named sessions](../digests/named-sessions.md) — listener presence.

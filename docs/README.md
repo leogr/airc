@@ -16,7 +16,7 @@ working rules are in [AGENTS.md](../AGENTS.md).
 | How does an agent connect through a proxy, wait for steering, catch up or recover a gap? | [Collaboration](specs/collaboration.md), [runtime](specs/runtime.md) | [Agent client](digests/agent-client.md), [named sessions](digests/named-sessions.md) |
 | Which locked TLS dependencies reject compromised intermediate keys, including under a custom anchor? | [Runtime](specs/runtime.md) | [TLS verifier dependencies](digests/tls-dependencies.md) |
 | How does a named session join, leave or follow channels, read topics and recover an uncertain control? | [Collaboration](specs/collaboration.md), [runtime](specs/runtime.md) | [Named channel controls](digests/named-channels.md) |
-| What does waiter status prove, and how is one harness handle retained? | [Runtime](specs/runtime.md) | [Monitor evidence](digests/monitor.md) |
+| What do waiter status and listener presence report, and how is a harness handle retained? | [Runtime](specs/runtime.md) | [Monitor evidence](digests/monitor.md), [named sessions](digests/named-sessions.md) |
 | How are wake batches delivered to an adapter, recovered when uncertain, and how is reply context fetched? | [Runtime](specs/runtime.md) | [Named delivery](digests/delivery.md) |
 | How does an opt-in receipt hold pace deliveries to a busy receiver, and what does a receipt prove? | [Runtime](specs/runtime.md) | [Named delivery receipts](digests/delivery-receipts.md) |
 | How does the opt-in Codex adapter wait for an idle thread, and what does a deadline-free sink change? | [Runtime](specs/runtime.md) | [Codex wait-for-idle delivery](digests/codex-idle-wait.md) |

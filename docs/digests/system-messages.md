@@ -60,7 +60,7 @@ wakes and replay. [13](#source-13) [14](#source-14) [15](#source-15) [16](#sourc
 3. <a id="source-3"></a> [src/store/system.rs](../../src/store/system.rs#L11-L74) — migration, separate pruning and commit.
 4. <a id="source-4"></a> [src/store/history.rs](../../src/store/history.rs#L49-L353) — visibility-sensitive index, range and reference selection.
 5. <a id="source-5"></a> [src/agent_session/state.rs](../../src/agent_session/state.rs#L407-L448) — live and historical SYSTEM ingestion. `render_system` at L640–651 renders the header.
-6. <a id="source-6"></a> [src/client.rs](../../src/client.rs#L716-L1131) — explicit JSONL option, typed ring events with `origin` and pending correlation.
+6. <a id="source-6"></a> [src/client.rs](../../src/client.rs#L727-L1143) — explicit JSONL option, typed ring events with `origin` and pending correlation.
 7. <a id="source-7"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L234-L488) — raw wire and typed JSONL fixtures.
 8. <a id="source-8"></a> [src/store.rs](../../src/store.rs#L815-L970) — rollback and mixed retention fixtures.
 9. <a id="source-9"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L1169-L1242) — live SYSTEM and the two named wake modes.
@@ -69,6 +69,6 @@ wakes and replay. [13](#source-13) [14](#source-14) [15](#source-15) [16](#sourc
 12. <a id="source-12"></a> [src/server/core/system.rs](../../src/server/core/system.rs#L41-L293) — local buckets and `charge`; `local_system_publish`, `system_frames` and `relay_system` at L186–L293.
 13. <a id="source-13"></a> [src/server/core/system.rs](../../src/server/core/system.rs#L312-L478) — actor targets, store failure and rate tests.
 14. <a id="source-14"></a> [src/server/control.rs](../../src/server/control.rs#L233-L292) — one envelope rule table run through both paths.
-15. <a id="source-15"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L3430-L3846) — wire fan-out, refusals, departed caller, origin forging, restart and JSONL `origin`.
+15. <a id="source-15"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L3441-L3857) — wire fan-out, refusals, departed caller, origin forging, restart and JSONL `origin`.
 16. <a id="source-16"></a> [tests/managed.rs](../../tests/managed.rs#L1607-L1815) — reloaded membership, the running `aircd` binary and an archived channel.
 17. <a id="source-17"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L1085-L1167) — named wakes and quiet replay of a local record.

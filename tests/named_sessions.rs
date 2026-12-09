@@ -4769,3 +4769,73 @@ async fn unbounded_sink_holds_its_batch_and_its_group_stops_with_the_subscriber(
     f.ok(&["disconnect", "trial"]).await;
     server.shutdown().await.unwrap();
 }
+
+#[tokio::test]
+async fn named_listener_presence_tracks_wait_and_consumer() {
+    async fn report(reader: &mut BufReader<tokio::net::tcp::OwnedReadHalf>) -> Message {
+        timeout(Duration::from_secs(15), async {
+            loop {
+                let line = read_line(reader, 4608).await.unwrap().unwrap();
+                let message = Message::parse(&line).unwrap();
+                if message.command == "LISTENER" {
+                    return message;
+                }
+            }
+        })
+        .await
+        .expect("listener notification")
+    }
+
+    let f = Fixture::new();
+    let server = f.start().await;
+    let (reader, mut peer) = tokio::net::TcpStream::connect(server.address.unwrap())
+        .await
+        .unwrap()
+        .into_split();
+    let mut reader = BufReader::new(reader);
+    peer.write_all(format!(
+        "CAP LS 302\r\nCAP REQ :airc.dev/listener\r\nPASS human:{TOKEN}\r\nNICK human\r\nUSER human 0 * :observer\r\nCAP END\r\nJOIN #work\r\n"
+    ).as_bytes()).await.unwrap();
+    loop {
+        let line = read_line(&mut reader, 4608).await.unwrap().unwrap();
+        if Message::parse(&line).unwrap().command == "366" {
+            break;
+        }
+    }
+
+    f.connect(&server).await;
+    f.ok(&["read", "trial"]).await;
+    peer.write_all(b"LISTENER on\r\n").await.unwrap();
+    let (wake, ()) = tokio::join!(
+        f.ok(&["wait", "trial", "--timeout", "12", "--wake", "messages"]),
+        async {
+            assert_eq!(report(&mut reader).await.params, ["on"]);
+            peer.write_all(b"PRIVMSG #work :@alice wake the waiter\r\n")
+                .await
+                .unwrap();
+        }
+    );
+    assert!(wake.contains("Unread events"), "{wake}");
+    assert_eq!(report(&mut reader).await.params, ["off"]);
+    let read = f.ok(&["read", "trial"]).await;
+    assert!(
+        read.contains("wake the waiter") && !read.contains("LISTENER"),
+        "{read}"
+    );
+
+    let mut subscriber = tokio::process::Command::new(env!("CARGO_BIN_EXE_airc"))
+        .arg("--state-dir")
+        .arg(&f.root)
+        .args(["subscribe", "trial", "--", "true"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    assert_eq!(report(&mut reader).await.params, ["on"]);
+    subscriber.kill().await.unwrap();
+    assert_eq!(report(&mut reader).await.params, ["off"]);
+    f.ok(&["disconnect", "trial"]).await;
+    server.shutdown().await.unwrap();
+}

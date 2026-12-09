@@ -153,6 +153,20 @@ working/paused/available state. Connection, explicit away and locally observed
 listening are separate facts. JSONL `who` supplies standard 352/315 roster
 rows; its `away`/`back` operations report queued, then 306/305 arrive as events.
 
+### Listener presence
+
+On servers supporting `airc.dev/listener`, a named session reports on when a
+waiter arms or a delivery consumer registers. It reports off after five seconds
+with neither registered, so ordinary `wait` renewals do not produce extra
+notifications. A one-shot waiter may show off while the agent handles a wake.
+A persistent subscriber stays registered while handling a batch. Peer
+`LISTENER` frames never enter named reads, counts, or wake decisions.
+
+JSONL version 2 exposes the negotiation result as boolean `ready.listener`.
+Negotiated peer frames appear as ordinary `LISTENER` events with the account
+prefix and one `on` or `off` parameter. Version 1 does not request or expose
+the extension.
+
 ### Channels and topics
 
 ```sh

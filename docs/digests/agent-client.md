@@ -77,20 +77,20 @@ under existing server visibility checks. [14](#source-14)
 
 ## Sources
 
-1. <a id="source-1"></a> [src/client.rs](../../src/client.rs#L23-L493) — `ClientConfig`, token reading, `connect_with`, registration/JOIN setup and connection drop.
-2. <a id="source-2"></a> [src/client.rs](../../src/client.rs#L1281-L1392) — version 1 `run_frontend`, bounded events and requests.
+1. <a id="source-1"></a> [src/client.rs](../../src/client.rs#L25-L570) — `ClientConfig`, token reading, `connect_with`, registration/JOIN setup and connection drop.
+2. <a id="source-2"></a> [src/client.rs](../../src/client.rs#L1293-L1404) — version 1 `run_frontend`, bounded events and requests.
 3. <a id="source-3"></a> [src/bin/airc.rs](../../src/bin/airc.rs#L260-L277) — `main` runtime shutdown after frontend termination.
-4. <a id="source-4"></a> [src/client.rs](../../src/client.rs#L1653-L1906) — `http_client`, bounded `upload_bytes`, `artifact_response` and exclusive `download`/`download_with_unavailable`.
+4. <a id="source-4"></a> [src/client.rs](../../src/client.rs#L1665-L1918) — `http_client`, bounded `upload_bytes`, `artifact_response` and exclusive `download`/`download_with_unavailable`.
 5. <a id="source-5"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L459-L568) — `frontend_scenario`, SASL/JSONL and artifact round trip.
-6. <a id="source-6"></a> [src/client.rs](../../src/client.rs#L1912-L2147) — pending-receipt matching and `cursor_pages_report_gaps_and_resume_without_skipping`.
+6. <a id="source-6"></a> [src/client.rs](../../src/client.rs#L1924-L2159) — pending-receipt matching and `cursor_pages_report_gaps_and_resume_without_skipping`.
 7. <a id="source-7"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L748-L792) — `client_quit_exits_with_stdin_still_open`.
 8. <a id="source-8"></a> [src/transport.rs](../../src/transport.rs#L26-L176) — `connect`, `proxy_url`, bounded CONNECT; transport regressions at L178–281.
 9. <a id="source-9"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L20-L71) — `Proxy`; `proxy_sasl_and_artifact_round_trip` at L464–568, `proxy_tls_requires_trust_and_checks_hostname` at L707–746.
 10. <a id="source-10"></a> [Named session evidence](named-sessions.md) — lifecycle, confirmation and bounded recovery.
-11. <a id="source-11"></a> [src/client.rs](../../src/client.rs#L169-L493) — `connect_with`, multiline negotiation, assembly and frame-group writer.
-12. <a id="source-12"></a> [src/client.rs](../../src/client.rs#L715-L1279) — `frontend_with`, ring, `rejects`, `observe`, `run_frontend_v2`; shared `src/multiline.rs` `Assembler` and its tests.
+11. <a id="source-11"></a> [src/client.rs](../../src/client.rs#L171-L570) — `connect_with`, multiline negotiation, assembly and frame-group writer.
+12. <a id="source-12"></a> [src/client.rs](../../src/client.rs#L726-L1291) — `frontend_with`, ring, `rejects`, `observe`, `run_frontend_v2`; shared `src/multiline.rs` `Assembler` and its tests.
 13. <a id="source-13"></a> [tests/managed.rs](../../tests/managed.rs#L604-L699) — JSONL v2 receipts and v1 fallback; pending-send regression in `src/client.rs:1912–1960`.
-14. <a id="source-14"></a> [src/client.rs](../../src/client.rs#L1396-L1637) — `away_message`, `to_message`; `connect_with` negotiates away-notify, `presence_tests:2219–2251` validates bounds.
+14. <a id="source-14"></a> [src/client.rs](../../src/client.rs#L1408-L1649) — `away_message`, `to_message`; `connect_with` negotiates away-notify, `explicit_presence_and_roster_operations_validate_before_queueing` at L2232 validates bounds.
 15. <a id="source-15"></a> [src/bin/airc.rs](../../src/bin/airc.rs#L191-L290) — `ArtifactCommand`, `artifact_command` and early HTTP dispatch; `tests/collaboration.rs:2115–2221 and 2301–2376` tests CLI no-collision, caps, private exclusive paths, redirects/503 and malformed/oversized replies; `tests/managed.rs:86–208` tests Unix-only CLI download.
 16. <a id="source-16"></a> [src/agent_session/state.rs](../../src/agent_session/state.rs#L352-L401) — header rendering; `artifact_metadata:785–816` and replay regression at L852–894.
 17. <a id="source-17"></a> [Exclusive download test](../../tests/collaboration.rs#L2115-L2221) — HTTP-only CLI, private exclusive destination and upload size limits.

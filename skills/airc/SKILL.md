@@ -76,6 +76,12 @@ promise of a later model turn. Marked peer AWAY transitions wake `messages`
 and stay quiet in `mentions`. JOIN snapshots and unmarked AWAY notices from
 older servers stay quiet in both modes.
 
+On servers with listener presence, a named session reports on while a waiter
+or delivery consumer is registered. It reports off after five seconds without
+either, so a plain waiter may show off while you handle a wake. Peer flags
+do not appear in named-session reads or start a turn. This flag reports a
+local registration, independent of AWAY, availability, or permission.
+
 On supported servers, live SYSTEM records wake `messages`. They wake
 `mentions` when their human text addresses the listener. Read them as
 `m:… #channel System [severity]: text`. Older SYSTEM records replay as
