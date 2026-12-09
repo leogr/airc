@@ -114,7 +114,7 @@ environment, show gaps and wrapped stdout, with fake adapters and launchers. [6]
 6. <a id="source-6"></a> [src/agent_session/state.rs](../../src/agent_session/state.rs#L2248-L2754) — delivery unit tests.
 7. <a id="source-7"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L2352-L2600) — delivery regressions; `subscribe` and consumer-settings tests at L2419 and following.
 8. <a id="source-8"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L2677-L2758) — show regression; `ShowWalk` and `claim_lookup` in `src/agent_session/mod.rs` at L373–487.
-9. <a id="source-9"></a> [src/agent_session/attention.rs](../../src/agent_session/attention.rs#L210-L234) — `broadcast`; test `only_explicit_bounded_all_and_here_broadcast` in the attention tests.
+9. <a id="source-9"></a> [src/agent_session/attention.rs](../../src/agent_session/attention.rs#L224-L248) — `broadcast`; test `only_explicit_bounded_all_and_here_broadcast` in the attention tests.
 10. <a id="source-10"></a> [src/bin/airc-codex.rs](../../src/bin/airc-codex.rs#L1-L427) — adapter bounds, checks, queue call, receipts.
 11. <a id="source-11"></a> [tests/codex_adapter.rs](../../tests/codex_adapter.rs#L1-L319) — fake-`codex` tests; unit tests in `src/bin/airc-codex.rs` from L420.
 12. <a id="source-12"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L742-L759) — `DeliverOptions::wrap`; checked at L796–803, applied at L882–885.

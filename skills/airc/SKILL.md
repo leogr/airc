@@ -273,7 +273,8 @@ before any repeat upload, and never auto-resend.
 On a server advertising `airc.dev/catch-up`, fetched history stays quiet in
 `airc read` and recovery can deliver one `! CATCHUP` notice. The notice
 summarizes retained channel activity since the account's last departure and
-lists references. It excludes direct messages and can mark incomplete history.
+lists references. A multiline mention uses one shared reference. It excludes
+direct messages and can mark incomplete history.
 Use the notice's `airc catch-up SESSION REPORT-ID` command for its full list,
 and `airc show SESSION REF` for a single message. Use the channel named
 in the report with `--channel` if the reference is no longer local. Apply

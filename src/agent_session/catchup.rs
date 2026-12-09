@@ -140,7 +140,9 @@ impl Response {
         let introduction = if let Some(since) = &self.since {
             format!("CATCHUP [{report}] since {since}. DMs excluded.")
         } else if self.unavailable {
-            format!("CATCHUP [{report}] server report unavailable. Fetched history only.")
+            format!(
+                "CATCHUP [{report}] server report unavailable. Fetched history only. DMs excluded."
+            )
         } else {
             format!("CATCHUP [{report}] no server record. DMs excluded.")
         };

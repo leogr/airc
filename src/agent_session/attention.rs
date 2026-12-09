@@ -136,7 +136,21 @@ fn body_addressed(body: &str, identity: Identity<'_>) -> bool {
         !name.is_empty() && (explicit_mention(body, name) || leading_address(body, name))
     }) || ["all", "here"]
         .into_iter()
-        .any(|token| broadcast(body, token))
+        .any(|token| broadcast(body, token, false))
+}
+
+/// A history fallback line follows a newline in the same logical message.
+/// Explicit mentions still work, while a leading address is only on line one.
+#[cfg(unix)]
+pub(super) fn continuation_addressed(body: &str, identity: Identity<'_>, code: &mut bool) -> bool {
+    let code_at_start = *code;
+    *code ^= body.bytes().filter(|byte| *byte == b'`').count() % 2 != 0;
+    [identity.nick, identity.account]
+        .into_iter()
+        .any(|name| !name.is_empty() && explicit_mention(body, name))
+        || ["all", "here"]
+            .into_iter()
+            .any(|token| broadcast(body, token, code_at_start))
 }
 
 /// The server creates this tag on committed topic changes or actual AWAY
@@ -210,8 +224,7 @@ fn explicit_mention(body: &str, token: &str) -> bool {
 /// `@all`/`@here` only as a standalone word: not joined by `/` or other
 /// punctuation (as in `@all/@here` lists), quoted, or inside a backtick code
 /// span, so documentation and examples do not wake every listener.
-fn broadcast(body: &str, token: &str) -> bool {
-    let mut code = false;
+fn broadcast(body: &str, token: &str, mut code: bool) -> bool {
     let mut previous: Option<char> = None;
     for (start, c) in body.char_indices() {
         if c == '`' {
@@ -725,6 +738,28 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn fallback_continuation_respects_the_logical_first_line_and_code_span() {
+        let identity = Identity {
+            nick: "alice",
+            account: "account",
+        };
+        let mut code = true;
+        assert!(!continuation_addressed("@all example", identity, &mut code));
+        assert!(continuation_addressed(
+            "@alice even in code",
+            identity,
+            &mut code
+        ));
+        assert!(!continuation_addressed("`", identity, &mut code));
+        assert!(!continuation_addressed(
+            "Alice: continuation",
+            identity,
+            &mut code
+        ));
+        assert!(continuation_addressed("@here now", identity, &mut code));
     }
 
     #[test]

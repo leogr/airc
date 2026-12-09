@@ -470,42 +470,54 @@ fn history_text(message: &Message) -> Option<&str> {
     }
 }
 
-fn finish_fetched(pending: &mut Option<Message>, activity: &mut Fetched, state: &State) {
-    if let Some(message) = pending.take() {
-        let before = message
-            .tags
-            .get(CATCH_UP_BEFORE)
-            .is_some_and(String::is_empty);
-        let addressed = state.recovery_mention(&message);
-        let mut tags = message.tags;
-        let id = tags.remove("msgid").expect("fetched message has an ID");
-        activity.messages.push(FetchedMessage {
-            id,
-            before,
-            addressed,
-            parent: tags.remove("+reply"),
-        });
-    }
+struct PendingFetched {
+    first: Message,
+    addressed: bool,
+    code: bool,
 }
 
-/// A plain fallback continuation is contiguous inside its history page and
-/// retains the original target, sender and time without another msgid.
-fn extend_fetched(first: &mut Message, continuation: &Message) {
-    if matches!(first.command.as_str(), "PRIVMSG" | "NOTICE")
-        && first.command == continuation.command
-        && first.prefix == continuation.prefix
-        && first.params.first() == continuation.params.first()
-        && first.tags.get("time") == continuation.tags.get("time")
-        && first.tags.get("account") == continuation.tags.get("account")
-        && let Some(text) = history_text(continuation)
-    {
-        let body = &mut first.params[1];
-        // The fallback can insert a separator even for each concatenated line.
-        if body.len() + 1 + text.len()
-            <= crate::multiline::CLIENT_MAX_BYTES + crate::multiline::CLIENT_MAX_LINES
+impl PendingFetched {
+    fn new(first: &Message, state: &State) -> Self {
+        let addressed = state.recovery_mention(first);
+        let code = history_text(first)
+            .is_some_and(|text| text.bytes().filter(|byte| *byte == b'`').count() % 2 != 0);
+        Self {
+            first: first.clone(),
+            addressed,
+            code,
+        }
+    }
+
+    /// The fallback follows its first frame contiguously, keeping the target,
+    /// sender and time without another msgid. Keep only the matching state.
+    fn extend(&mut self, continuation: &Message, state: &State) {
+        let first = &self.first;
+        if matches!(first.command.as_str(), "PRIVMSG" | "NOTICE")
+            && first.command == continuation.command
+            && first.prefix == continuation.prefix
+            && first.params.first() == continuation.params.first()
+            && first.tags.get("time") == continuation.tags.get("time")
+            && first.tags.get("account") == continuation.tags.get("account")
+            && let Some(text) = history_text(continuation)
         {
-            body.push('\n');
-            body.push_str(text);
+            self.addressed |= crate::attention::continuation_addressed(
+                text,
+                crate::attention::Identity {
+                    nick: &state.nick,
+                    account: &state.account,
+                },
+                &mut self.code,
+            );
+        }
+    }
+
+    fn finish(mut self) -> FetchedMessage {
+        let tags = &mut self.first.tags;
+        FetchedMessage {
+            id: tags.remove("msgid").expect("fetched message has an ID"),
+            before: tags.get(CATCH_UP_BEFORE).is_some_and(String::is_empty),
+            addressed: self.addressed,
+            parent: tags.remove("+reply"),
         }
     }
 }
@@ -593,7 +605,7 @@ async fn recover_inner(
             let mut count = 0;
             let mut last = None;
             let mut lost = false;
-            let mut pending = None;
+            let mut pending: Option<PendingFetched> = None;
             loop {
                 let m = connection
                     .inbound
@@ -660,18 +672,20 @@ async fn recover_inner(
                         let fresh = seen.insert(id.clone());
                         observed_live = fresh && live_ids.contains(id);
                         if catchup {
-                            finish_fetched(&mut pending, &mut activity, state);
+                            if let Some(message) = pending.take() {
+                                activity.messages.push(message.finish());
+                            }
                             if history_text(&m).is_some() {
                                 if m.tags.get("account") == Some(&state.account) {
                                     fetched_own.insert(id.clone());
                                 }
                                 if !live_ids.contains(id) && fetched_ids.insert(id.clone()) {
-                                    pending = Some(m.clone());
+                                    pending = Some(PendingFetched::new(&m, state));
                                 }
                             }
                         }
                     } else if let Some(first) = pending.as_mut() {
-                        extend_fetched(first, &m);
+                        first.extend(&m, state);
                     }
                     if catchup && !observed_live {
                         state.ingest_catchup_history(&m);
@@ -692,7 +706,9 @@ async fn recover_inner(
                     live.push(m);
                 }
             }
-            finish_fetched(&mut pending, &mut activity, state);
+            if let Some(message) = pending.take() {
+                activity.messages.push(message.finish());
+            }
             if !state.joined(channel) {
                 state.context(format!(
                     "{channel}: history recovery stopped; no longer joined"

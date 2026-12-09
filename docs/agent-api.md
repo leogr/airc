@@ -319,7 +319,8 @@ the usual wake rules, including traffic received while history is fetched.
 Older servers retain the previous replay and wake behavior.
 
 The notice names the account departure time, retained per-channel counts,
-mentions, and any incomplete history. Direct messages are excluded. Fetched
+mentions, and any incomplete history. Multiline history counts as one message
+even when it arrives as fallback lines. Direct messages are excluded. Fetched
 mentions marked by the server as preceding the departure appear separately.
 With no departure record, counts come from the fetched history after the
 saved position, or one latest page without a saved position. If the server

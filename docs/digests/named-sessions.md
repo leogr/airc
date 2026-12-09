@@ -134,4 +134,4 @@ channels. JSONL v2 exposes negotiated support and peer frames. [16](#source-16)
 18. <a id="source-18"></a> [src/client.rs](../../src/client.rs#L420-L453) — incoming JOIN filter and reader filter at L521–523; negotiation result in `frontend_with_system` at L756.
 19. <a id="source-19"></a> [src/server/core/catchup.rs](../../src/server/core/catchup.rs#L10-L33) — CATCHUP server behavior, verified at `3d9123e5` and accompanying changes.
 20. <a id="source-20"></a> [src/server/mod.rs](../../src/server/mod.rs#L449-L486) — socket write timeout disposition, verified at `3662632` and accompanying changes.
-21. <a id="source-21"></a> [src/agent_session/history.rs](../../src/agent_session/history.rs#L473-L785) — named catch-up behavior, verified at `f3eac0e` and accompanying changes.
+21. <a id="source-21"></a> [src/agent_session/history.rs](../../src/agent_session/history.rs#L473-L800) — logical fallback classification and named catch-up behavior, verified at `f3eac0e` and accompanying changes.

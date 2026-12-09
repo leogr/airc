@@ -745,6 +745,56 @@ async fn catchup_counts_mentions_on_multiline_fallback_continuations() {
 }
 
 #[tokio::test]
+async fn catchup_large_fallback_classifies_the_final_continuation() {
+    let mut f = Fixture::new();
+    f.config.limits.multiline_bytes = 512 * 1024;
+    f.config.limits.multiline_lines = 1024;
+    f.start().await.shutdown().await.unwrap();
+    let id = uuid::Uuid::new_v4().to_string();
+    let time = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let body = format!(
+        "{}{} @alice",
+        format!("{}\n", "x".repeat(400)).repeat(699),
+        "x".repeat(393)
+    );
+    {
+        let db = rusqlite::Connection::open(&f.config.database).unwrap();
+        let mut row = Message::new("PRIVMSG", ["#work", &body]);
+        row.prefix = Some("human!human@airc".into());
+        row.tags.insert("account".into(), "human".into());
+        row.tags.insert("time".into(), time.clone());
+        row.tags.insert("msgid".into(), id.clone());
+        db.execute(
+            "INSERT INTO messages(id,channel,time,message) VALUES (?1,'#work',?2,?3)",
+            rusqlite::params![id, time, serde_json::to_string(&row).unwrap()],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO account_departures(account,time,seq) SELECT 'alice',?1,seq FROM messages WHERE id=?2",
+            rusqlite::params![time, id],
+        ).unwrap();
+    }
+    let server = f.start().await;
+    let (port, _proxy) = fault_proxy(&server, Fault::NoMultiline).await;
+    let mut config = f.client(&server, "alice");
+    config.port = port;
+    write_private(
+        &f.dir.path().join("alice.toml"),
+        toml::to_string(&config).unwrap().as_bytes(),
+    )
+    .unwrap();
+    f.connect(&server).await;
+    let report = f.ok(&["catch-up", "trial"]).await;
+    assert!(
+        report.contains("mentions from before the record 1"),
+        "{report}"
+    );
+    assert_eq!(report.matches(&shared(&id)).count(), 1, "{report}");
+    f.ok(&["disconnect", "trial"]).await;
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn catchup_counts_a_recovered_reply_to_the_accounts_fetched_parent() {
     let f = Fixture::new();
     let server = f.start().await;
