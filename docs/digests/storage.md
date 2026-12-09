@@ -1,6 +1,6 @@
 # Storage, transport and server lifecycle
 
-Verification: `63a1c94dc1c9fb77beb5b51408ebb8c7523bc9be` and accompanying changes. Re-read cited symbols when behavior changes.
+Verification: `63a1c94dc1c9fb77beb5b51408ebb8c7523bc9be` and accompanying changes. Re-read cited symbols when behavior changes. Citations re-read at `c13f980c`.
 
 [FACT] Strict TOML configuration validates identifiers, account/channel references,
 resource limits and remote plaintext opt-ins before listeners start. Relative
@@ -94,9 +94,9 @@ continues receiving. [8](#source-8) [9](#source-9) [10](#source-10)
 
 1. <a id="source-1"></a> [src/config.rs](../../src/config.rs#L133-L332) — `load_with_digest` and `validate`; authentication/access at L334-L349, token generation and private writes at L365-L394.
 2. <a id="source-2"></a> [src/server/mod.rs](../../src/server/mod.rs#L238-L388) — `start`/`start_inner`; `RunningServer` at L91–128 and `session` at L414–487.
-3. <a id="source-3"></a> [src/server/core.rs](../../src/server/core.rs#L80-L748) — session roles, batch state, event handling, timeouts, pruning and output queues.
+3. <a id="source-3"></a> [src/server/core.rs](../../src/server/core.rs#L71-L748) — session roles, batch state, event handling, timeouts, pruning and output queues.
 4. <a id="source-4"></a> [src/store.rs](../../src/store.rs#L69-L129) — `open` and schema ownership. `commit` at L263–312, history index selection and decoding at L401–449, periodic pruning at L469–486.
-5. <a id="source-5"></a> [src/server/core.rs](../../src/server/core.rs#L2562-L2636) — ACL checks, persistence and broadcast in `artifact`.
+5. <a id="source-5"></a> [src/server/core.rs](../../src/server/core.rs#L2562-L2632) — ACL checks, persistence and broadcast in `artifact`.
 6. <a id="source-6"></a> [src/transport.rs](../../src/transport.rs#L11-L107) — TLS acceptor and verified connection.
 7. <a id="source-7"></a> [src/server/http.rs](../../src/server/http.rs#L25-L186) — routes, authentication, transfer limits and response headers.
 8. <a id="source-8"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L701-L788) — artifact ACL, moderation and size tests.
@@ -107,9 +107,9 @@ continues receiving. [8](#source-8) [9](#source-9) [10](#source-10)
 13. <a id="source-13"></a> [src/server/core.rs](../../src/server/core.rs#L125-L166) — persisted channel and ban state loading.
 14. <a id="source-14"></a> [src/server/core.rs](../../src/server/core.rs#L1910-L2060) — ban queries and persist-before-broadcast mode mutation.
 
-15. <a id="source-15"></a> [src/server/core.rs](../../src/server/core.rs#L718-L748) — outgoing capability filtering; `relay` at L1345–1475, `client_batch` at L1666–1775, and `batch_line` at L1777–1863 strip/reject forged metadata; `tests/collaboration.rs:2474–2563` — atomic announcement fields and restart history, anti-forgery at L2082–2158.
+15. <a id="source-15"></a> [src/server/core.rs](../../src/server/core.rs#L718-L748) — outgoing capability filtering; `relay` at L1345–1472, `client_batch` at L1666–1775, and `batch_line` at L1777–1863 strip/reject forged metadata; `tests/collaboration.rs:2474–2563` — atomic announcement fields and restart history, anti-forgery at L2082–2158.
 16. <a id="source-16"></a> [src/store.rs](../../src/store.rs#L240-L398) — `publish`, `commit`, `sweep_staged`, `stage`, `staged`, `published`; schema 4 migration in `open`.
-17. <a id="source-17"></a> [src/server/core.rs](../../src/server/core.rs#L1477-L1556) — attachment publication checks, tag-count probe and `refuse_attachments`; `stage` at L2664–2727; `src/server/http.rs` L90–L200: staging route, `refused` markers, lost-reply 503.
+17. <a id="source-17"></a> [src/server/core.rs](../../src/server/core.rs#L1477-L1554) — attachment publication checks, tag-count probe and `refuse_attachments`; `stage` at L2664–2724; `src/server/http.rs` L90–L200: staging route, `refused` markers, lost-reply 503.
 18. <a id="source-18"></a> [src/attachments.rs](../../src/attachments.rs#L1-L210) — tag grammar, bounded offsets, marker positions, reserved encoding, record summary and detail.
 19. <a id="source-19"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L2474-L2900) — publication, refusals, multiline offsets, worst-case tag size, CLI staging, typed-refusal and old-server staging.
 20. <a id="source-20"></a> [src/store.rs](../../src/store.rs#L519-L528) — `purge`, called by `open` and `change_channels`.

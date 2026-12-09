@@ -1,6 +1,6 @@
 # Shared channel pins
 
-Verification: `a85ae6e12e9b12d61176f4493979ad9d7e23d3ba` and accompanying changes.
+Verification: `a85ae6e12e9b12d61176f4493979ad9d7e23d3ba` and accompanying changes. Citations re-read at `c13f980c`.
 
 [FACT] The static `airc.dev/channel-pins` capability requires both `batch`
 and `message-tags` in the resulting CAP set. LIST, STATE, ADD and REMOVE require
@@ -46,12 +46,12 @@ from the former member, and recreates the same name with an empty listing.
 
 ## Sources
 
-1. <a id="source-1"></a> [src/server/core.rs](../../src/server/core.rs#L1008-L1090) — `cap`; tag filtering in `send_frames` at L690.
+1. <a id="source-1"></a> [src/server/core.rs](../../src/server/core.rs#L1039-L1121) — `cap`; tag filtering in `send_frames` at L718–748.
 2. <a id="source-2"></a> [src/server/core/pins.rs](../../src/server/core/pins.rs#L44-L345) — `State::pins`, listing, state reads, mutation and invalidation.
-3. <a id="source-3"></a> [src/store.rs](../../src/store.rs#L67-L149) — `open`, `change_channels`; `commit` at L239–294 and `prune` at L450–459.
+3. <a id="source-3"></a> [src/store.rs](../../src/store.rs#L84-L189) — `open`, `change_channels`; `commit` at L263–312 and `prune` at L469–484.
 4. <a id="source-4"></a> [src/store/pins.rs](../../src/store/pins.rs#L6-L216) — schema, notification keys, mutations, reads and `snippet`.
-5. <a id="source-5"></a> [src/server/core.rs](../../src/server/core.rs#L2310-L2438) — `State::history` admission and pin snapshot.
-6. <a id="source-6"></a> [src/client.rs](../../src/client.rs#L181-L361) — `connect_options` negotiation; `frontend_with_system` at L736, `Ring::message` at L876 and `pin_request` at L1467.
+5. <a id="source-5"></a> [src/server/core.rs](../../src/server/core.rs#L2341-L2481) — `State::history` admission and pin snapshot.
+6. <a id="source-6"></a> [src/client.rs](../../src/client.rs#L182-L573) — `connect_options` negotiation; `frontend_with_system` at L739, `Ring::message` at L876 and `pin_request` at L1467.
 7. <a id="source-7"></a> [src/pins.rs](../../src/pins.rs#L35-L143) — `Events` and `history_snapshot`.
-8. <a id="source-8"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L2928-L3439) — pins wire, restart, v2 JSONL and schema-4 cases.
+8. <a id="source-8"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L2994-L3505) — pins wire, restart, v2 JSONL and schema-4 cases.
 9. <a id="source-9"></a> [tests/managed.rs](../../tests/managed.rs#L1052-L1214) — managed channel deletion and recreation.

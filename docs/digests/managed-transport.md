@@ -1,6 +1,6 @@
 # Managed transport and membership control
 
-Verification: `63a1c94dc1c9fb77beb5b51408ebb8c7523bc9be` and accompanying changes. Re-read cited symbols when behavior changes.
+Verification: `63a1c94dc1c9fb77beb5b51408ebb8c7523bc9be` and accompanying changes. Re-read cited symbols when behavior changes. Citations re-read at `c13f980c`.
 
 [FACT] Server configuration takes exactly one of `listen` and `listen_unix`, and
 for artifacts exactly one of `listen` and `listen_unix`. Unix IRC refuses TLS,
@@ -87,12 +87,12 @@ successor, and startup purges only listed names.
 ## Sources
 
 1. <a id="source-1"></a> [src/config.rs](../../src/config.rs#L14-L48) — `MAX_REMOVED_CHANNELS`, `Config` fields; `load_with_digest` at L142-L171, `validate` (Unix/control and `removed_channels` rules) at L173-L356, `unix_path` at L376-L387.
-2. <a id="source-2"></a> [src/server/mod.rs](../../src/server/mod.rs#L61-L233) — `ControlOp`, `Listener`, `OwnedSocket`, locked no-replace `bind_unix`; `start_file`/`start_inner` at L241-L385; `session` explicit-kill and writer sentinel at L405-L467; lock and graceful-close tests at L470-L527.
+2. <a id="source-2"></a> [src/server/mod.rs](../../src/server/mod.rs#L64-L237) — `ControlOp`, `Listener`, `OwnedSocket`, locked no-replace `bind_unix`; `start_file`/`start_inner` at L241-L385; `session` explicit-kill and writer sentinel at L405-L467; lock and graceful-close tests at L470-L527.
 3. <a id="source-3"></a> [src/server/http.rs](../../src/server/http.rs#L23-L55) — generic `serve` over an Axum listener and per-request shared configuration; `accept` admission snapshot at L122-L218.
 4. <a id="source-4"></a> [src/server/control.rs](../../src/server/control.rs#L1-L165) — bounded control listener, request handling, reply cap and the reload re-read in `operation`.
-5. <a id="source-5"></a> [src/server/core.rs](../../src/server/core.rs#L109-L557) — `Channel` (`since`), `reloadable_baseline`, `status`, `reload`, `reloaded`, `close`; `admit_upload` at L2595–2619; reload tests from L2948.
-6. <a id="source-6"></a> [src/client.rs](../../src/client.rs#L25-L134) — Unix endpoint fields, absolute-base loading and `validate`; `artifact_origin`/`http_client` at L1655-L1681.
+5. <a id="source-5"></a> [src/server/core.rs](../../src/server/core.rs#L112-L561) — `Channel` (`since`), `reloadable_baseline`, `status`, `reload`, `reloaded`, `close`; `admit_upload` at L2638–2659; reload tests from L3171.
+6. <a id="source-6"></a> [src/client.rs](../../src/client.rs#L26-L138) — Unix endpoint fields, absolute-base loading and `validate`; `artifact_origin`/`http_client` at L1655-L1681.
 7. <a id="source-7"></a> [src/transport.rs](../../src/transport.rs#L42-L59) — `connect_unix`.
-8. <a id="source-8"></a> [src/lib.rs](../../src/lib.rs#L16-L57) — `FEATURES` and `feature_probe`; `features` commands in `src/bin/aircd.rs` and `src/bin/airc.rs`.
+8. <a id="source-8"></a> [src/lib.rs](../../src/lib.rs#L18-L59) — `FEATURES` and `feature_probe`; `features` commands in `src/bin/aircd.rs` and `src/bin/airc.rs`.
 9. <a id="source-9"></a> [tests/managed.rs](../../tests/managed.rs#L90-L1255) — transport, sockets, configuration, probe, control, channel addition, ACL removal and deletion tests.
-10. <a id="source-10"></a> [src/store.rs](../../src/store.rs#L64-L150) — `open`, `change_channels`, and `channel_status`. `src/store/channel_lifecycle.rs` implements the schema migration and transitions.
+10. <a id="source-10"></a> [src/store.rs](../../src/store.rs#L84-L189) — `open`, `change_channels`, and `channel_status`. `src/store/channel_lifecycle.rs` implements the schema migration and transitions.

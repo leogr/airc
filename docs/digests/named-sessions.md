@@ -1,6 +1,6 @@
 # Named agent sessions
 
-Verification: `a9d1d9bbf24858c64e1ce2c398ee7a2ec1e0c5a9` and accompanying changes; `src/agent_session/mod.rs` and `tests/named_sessions.rs` anchors re-located by symbol at `f5b539c057a9ab62763dbef4166f0a4a41218a3e` and accompanying changes; presence wake checked at `7554c061154ae475d7847feb813bd9add1b6a2a8` and accompanying changes.
+Verification: `a9d1d9bbf24858c64e1ce2c398ee7a2ec1e0c5a9` and accompanying changes; `src/agent_session/mod.rs` and `tests/named_sessions.rs` anchors re-located by symbol at `f5b539c057a9ab62763dbef4166f0a4a41218a3e` and accompanying changes; presence wake checked at `7554c061154ae475d7847feb813bd9add1b6a2a8` and accompanying changes. Citations re-read at `c13f980c`.
 
 [FACT] The existing Rust binary supports explicit connect/read/wait/send/status/
 disconnect commands alongside unchanged JSONL version 1. A spawned local Unix
@@ -114,21 +114,21 @@ channels. JSONL v2 exposes negotiated support and peer frames. [16](#source-16)
 ## Sources
 
 1. <a id="source-1"></a> [src/bin/airc.rs](../../src/bin/airc.rs#L1-L546) — CLI dispatch, JSONL preservation and shutdown.
-2. <a id="source-2"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L524-L1969) — process lifecycle, bounded IPC, readiness/reads/sends and failure reporting.
+2. <a id="source-2"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L525-L1978) — process lifecycle, bounded IPC, readiness/reads/sends and failure reporting.
 3. <a id="source-3"></a> [src/agent_session/storage.rs](../../src/agent_session/storage.rs#L18-L136) — ownership, native lock, bounded decode and durable publication.
 4. <a id="source-4"></a> [src/agent_session/state.rs](../../src/agent_session/state.rs#L30-L1258) — events with attention stamps, framing, confirmation matching, references, cursor, receipts and `readiness`.
-5. <a id="source-5"></a> [src/agent_session/history.rs](../../src/agent_session/history.rs#L468-L820) — `recover`, bounded paging, live staging and overlap regression.
-6. <a id="source-6"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L188-L1162) — named CLI, non-consuming wait/cancellation and network-fault scenarios.
+5. <a id="source-5"></a> [src/agent_session/history.rs](../../src/agent_session/history.rs#L468-L836) — `recover`, bounded paging, live staging and overlap regression.
+6. <a id="source-6"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L195-L1219) — named CLI, non-consuming wait/cancellation and network-fault scenarios.
 7. <a id="source-7"></a> [src/agent_session/state.rs](../../src/agent_session/state.rs#L1259-L1820) — state, identity, control escaping, framing, version and fixed-transcript tests.
-8. <a id="source-8"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L1971-L2068) — idle renewal, error termination, malformed readiness and request strictness tests.
-9. <a id="source-9"></a> [src/multiline.rs](../../src/multiline.rs#L147-L179) — `outbound` single-line versus batch preparation; `src/bin/airc.rs` `read_stdin_text` at L538–553.
-10. <a id="source-10"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L1165-L1395) — multiline fallback recovery, multiline send/read/recovery and wake-class regressions.
-11. <a id="source-11"></a> [src/agent_session/attention.rs](../../src/agent_session/attention.rs#L1-L1272) — `classify` is shared with the server, including on non-Unix builds. Named-session `readiness` and its debounce, high-water and gap rules are Unix-only.
-12. <a id="source-12"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L46-L55) — `Wake` modes; reader and waiter evaluation in `serve` at L1669–1710.
+8. <a id="source-8"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L1980-L2096) — idle renewal, error termination, malformed readiness and request strictness tests.
+9. <a id="source-9"></a> [src/multiline.rs](../../src/multiline.rs#L147-L179) — `outbound` single-line versus batch preparation; `src/bin/airc.rs` `read_stdin_text` at L547–562.
+10. <a id="source-10"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L1222-L1452) — multiline fallback recovery, multiline send/read/recovery and wake-class regressions.
+11. <a id="source-11"></a> [src/agent_session/attention.rs](../../src/agent_session/attention.rs#L1-L1307) — `classify` is shared with the server, including on non-Unix builds. Named-session `readiness` and its debounce, high-water and gap rules are Unix-only.
+12. <a id="source-12"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L46-L55) — `Wake` modes; reader and waiter evaluation in `serve` at L1680–1709.
 
 13. <a id="source-13"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L501) — `WaitingAvailability`, `validate`, `call`, confirmed availability and timeout; `state.rs` `ingest` distinguishes marked peer state changes from ordinary context.
-14. <a id="source-14"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L1587-L1668) — explicit claims, self-confirmation and peer wakes; lost or timed-out acknowledgment at L1878–1926.
-15. <a id="source-15"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L1670-L1876) — topic wake and a buffered live transition during reconnect; server marker in `src/server/core.rs:2062–2165`.
+14. <a id="source-14"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L1637-L1718) — explicit claims, self-confirmation and peer wakes; lost or timed-out acknowledgment at L1928–1975.
+15. <a id="source-15"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L1720-L1926) — topic wake and a buffered live transition during reconnect; server marker in `src/server/core.rs:2062–2165`.
 16. <a id="source-16"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L1300-L1337) — `ListenerPresence` and `serve` calls at L1695 and L1707. Listener flag verified at `e33a00e8` and accompanying changes.
 17. <a id="source-17"></a> [src/server/core.rs](../../src/server/core.rs#L2167-L2231) — registration check, connection state and peer snapshots.
 18. <a id="source-18"></a> [src/client.rs](../../src/client.rs#L420-L453) — incoming JOIN filter and reader filter at L521–523; negotiation result in `frontend_with_system` at L756.
