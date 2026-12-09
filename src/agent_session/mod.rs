@@ -1,5 +1,4 @@
 //! Named, explicitly started local IRC clients. IPC never carries credentials.
-pub(crate) mod attention;
 mod channels;
 mod delivery;
 mod history;
@@ -8,6 +7,7 @@ mod state;
 mod storage;
 
 use crate::{
+    attention,
     client::{self, ClientConfig},
     protocol::{LISTENER_CAP, Message, read_line},
 };

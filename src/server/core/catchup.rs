@@ -1,6 +1,6 @@
 use super::{Client, State};
 use crate::{
-    agent_session::attention::{Classification, Identity, classify},
+    attention::{Classification, Identity, classify},
     protocol::{CATCH_UP, Message},
 };
 use anyhow::Result;

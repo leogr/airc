@@ -111,7 +111,7 @@ environment, show gaps and wrapped stdout, with fake adapters and launchers. [6]
 6. <a id="source-6"></a> [src/agent_session/state.rs](../../src/agent_session/state.rs#L2139-L2614) — delivery unit tests.
 7. <a id="source-7"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L2010-L2258) — delivery regressions; `subscribe` and consumer-settings tests at L2419 and following.
 8. <a id="source-8"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L2335-L2416) — show regression; `ShowWalk` and `claim_lookup` in `src/agent_session/mod.rs` at L373–487.
-9. <a id="source-9"></a> [src/agent_session/attention.rs](../../src/agent_session/attention.rs#L192-L215) — `broadcast`; test `only_explicit_bounded_all_and_here_broadcast` in the attention tests.
+9. <a id="source-9"></a> [src/agent_session/attention.rs](../../src/agent_session/attention.rs#L208-L232) — `broadcast`; test `only_explicit_bounded_all_and_here_broadcast` in the attention tests.
 10. <a id="source-10"></a> [src/bin/airc-codex.rs](../../src/bin/airc-codex.rs#L1-L427) — adapter bounds, checks, queue call, receipts.
 11. <a id="source-11"></a> [tests/codex_adapter.rs](../../tests/codex_adapter.rs#L1-L319) — fake-`codex` tests; unit tests in `src/bin/airc-codex.rs` from L420.
 12. <a id="source-12"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L727-L744) — `DeliverOptions::wrap`; checked at L796–803, applied at L882–885.
@@ -119,4 +119,4 @@ environment, show gaps and wrapped stdout, with fake adapters and launchers. [6]
 14. <a id="source-14"></a> [tests/claude_plugin.rs](../../tests/claude_plugin.rs#L1-L495) — launcher tests with a fake `airc`: reconnect, same-epoch refusals, unreadable epoch, termination while polling or in the grace.
 15. <a id="source-15"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L2474-L2559) — `subscribe_wrap_splits_long_stdout_lines_into_continuations`.
 16. <a id="source-16"></a> [src/server/core/catchup.rs](../../src/server/core/catchup.rs#L36-L149) — CATCHUP server behavior, verified at `3d9123e5` and accompanying changes.
-17. <a id="source-17"></a> [src/server/core.rs](../../src/server/core.rs#L2353-L2370) — history-side departure marker, verified at `3662632` and accompanying changes.
+17. <a id="source-17"></a> [src/server/core.rs](../../src/server/core.rs#L2423-L2440) — history-side departure marker, verified at `3662632` and accompanying changes.

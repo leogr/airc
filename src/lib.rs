@@ -1,6 +1,8 @@
 #[cfg(unix)]
 pub mod agent_session;
 pub mod attachments;
+#[path = "agent_session/attention.rs"]
+mod attention;
 pub mod client;
 pub mod config;
 pub mod multiline;

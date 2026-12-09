@@ -20,11 +20,15 @@
 
 use crate::protocol::{Message, STATE_CHANGE_TAG, valid_channel, valid_nick};
 use serde::{Deserialize, Serialize};
+#[cfg(unix)]
 use std::{fmt, time::Duration};
 
+#[cfg(unix)]
 const QUIET: Duration = Duration::from_secs(2);
+#[cfg(unix)]
 const MAX_BURST: Duration = Duration::from_secs(10);
 
+#[cfg(unix)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum WakeMode {
@@ -47,6 +51,7 @@ pub(super) const PEER_STATE_CHANGE: Classification = Classification::Message {
     addressed: false,
 };
 
+#[cfg(unix)]
 impl WakeMode {
     pub(super) fn name(self) -> &'static str {
         match self {
@@ -57,6 +62,7 @@ impl WakeMode {
     }
 }
 
+#[cfg(unix)]
 impl Classification {
     pub(super) fn relevant(self, mode: WakeMode) -> bool {
         match self {
@@ -288,6 +294,7 @@ fn boundary(c: char) -> bool {
 }
 
 /// Compact metadata beside a retained event; no text, msgid or extra event queue.
+#[cfg(unix)]
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Stamp {
@@ -300,6 +307,7 @@ pub(super) struct Stamp {
 
 /// All retained stamps in sequence order, including already-read events.
 /// A borrowed iterator may map the caller's event fields into copied `Stamp`s.
+#[cfg(unix)]
 pub(super) struct Snapshot<I> {
     pub cursor: u64,
     pub sequence: u64,
@@ -308,6 +316,7 @@ pub(super) struct Snapshot<I> {
     pub byte_capacity: usize,
 }
 
+#[cfg(unix)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Readiness {
     Pending,
@@ -315,6 +324,7 @@ pub(super) enum Readiness {
     TimedOut,
 }
 
+#[cfg(unix)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum SnapshotError {
     InvalidLimits,
@@ -324,6 +334,7 @@ pub(super) enum SnapshotError {
     RetentionExceeded,
 }
 
+#[cfg(unix)]
 impl fmt::Display for SnapshotError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
@@ -336,11 +347,13 @@ impl fmt::Display for SnapshotError {
     }
 }
 
+#[cfg(unix)]
 impl std::error::Error for SnapshotError {}
 
 /// Retention pressure: unread retained events at ceil(3 * capacity / 4) of
 /// either bound, without multiplication overflow. Only UNREAD retained events
 /// count; an old full transcript cannot force busy polling.
+#[cfg(unix)]
 pub(super) fn high_water(
     unread: usize,
     unread_bytes: usize,
@@ -354,6 +367,7 @@ pub(super) fn high_water(
 /// waiter. Work is bounded by `capacity + 1` stamps. A read advances only the
 /// caller's cursor; recomputing from its remaining events preserves later alerts.
 /// `deadline` is the current caller's deadline, not a new burst start time.
+#[cfg(unix)]
 pub(super) fn readiness(
     mode: WakeMode,
     snapshot: Snapshot<impl IntoIterator<Item = Stamp>>,
@@ -451,7 +465,7 @@ pub(super) fn readiness(
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use crate::protocol::fold;
