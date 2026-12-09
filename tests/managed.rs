@@ -13,9 +13,41 @@ use airc::{
 use std::{
     os::unix::fs::{FileTypeExt, PermissionsExt},
     path::{Path, PathBuf},
+    process::{Output, Stdio},
     time::Duration,
 };
-use tokio::io::{AsyncWriteExt, BufReader};
+use tokio::{
+    io::{AsyncWriteExt, BufReader},
+    process::{Child, Command},
+    sync::Mutex,
+};
+
+// A forked child inherits even close-on-exec socket locks until exec. Keep
+// process starts out of the window between releasing and reacquiring a lock.
+static PROCESS_SPAWN: Mutex<()> = Mutex::const_new(());
+
+async fn spawn(command: &mut Command) -> std::io::Result<Child> {
+    let _guard = PROCESS_SPAWN.lock().await;
+    command.spawn()
+}
+
+async fn command_output(command: &mut Command) -> std::io::Result<Output> {
+    spawn(
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped()),
+    )
+    .await?
+    .wait_with_output()
+    .await
+}
+
+async fn restart_file(server: server::RunningServer, file: &Path) -> server::RunningServer {
+    let _guard = PROCESS_SPAWN.lock().await;
+    server.shutdown().await.unwrap();
+    server::start_file(file).await.unwrap()
+}
 
 const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
@@ -176,13 +208,14 @@ async fn unix_mode_serves_irc_and_artifacts_without_tcp() {
     let cli_destination = dir.path().join("cli-copy.txt");
     let output = tokio::time::timeout(
         Duration::from_secs(10),
-        tokio::process::Command::new(env!("CARGO_BIN_EXE_airc"))
-            .args(["artifact", "download", "--config"])
-            .arg(&client_path)
-            .arg(uploaded["result"]["id"].as_str().unwrap())
-            .arg(&cli_destination)
-            .kill_on_drop(true)
-            .output(),
+        command_output(
+            Command::new(env!("CARGO_BIN_EXE_airc"))
+                .args(["artifact", "download", "--config"])
+                .arg(&client_path)
+                .arg(uploaded["result"]["id"].as_str().unwrap())
+                .arg(&cli_destination)
+                .kill_on_drop(true),
+        ),
     )
     .await
     .unwrap()
@@ -233,6 +266,7 @@ async fn unix_listeners_replace_only_stale_sockets() {
         "{error:#}"
     );
     assert!(irc.exists(), "live socket kept");
+    let _guard = PROCESS_SPAWN.lock().await;
     server.shutdown().await.unwrap();
     // A regular file or symlink is never removed.
     std::fs::write(&irc, "not a socket").unwrap();
@@ -343,13 +377,12 @@ fn removed_channels_are_explicit_canonical_bounded_and_disjoint() {
     assert!(mixed.validate().is_err());
 }
 
-#[test]
-fn both_binaries_print_the_same_feature_probe() {
+#[tokio::test]
+async fn both_binaries_print_the_same_feature_probe() {
     let mut probes = Vec::new();
     for binary in [env!("CARGO_BIN_EXE_aircd"), env!("CARGO_BIN_EXE_airc")] {
-        let output = std::process::Command::new(binary)
-            .arg("features")
-            .output()
+        let output = command_output(Command::new(binary).arg("features"))
+            .await
             .unwrap();
         assert!(output.status.success());
         let probe: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
@@ -899,11 +932,13 @@ async fn relative_configuration_names_resolve_unix_endpoints_from_the_file() {
     config.database = "state.db".into();
     std::fs::write(room.join("server.toml"), toml::to_string(&config).unwrap()).unwrap();
     // Run from a different working directory with a relative file name.
-    let output = std::process::Command::new(env!("CARGO_BIN_EXE_aircd"))
-        .args(["check", "--config", "room/server.toml"])
-        .current_dir(dir.path())
-        .output()
-        .unwrap();
+    let output = command_output(
+        Command::new(env!("CARGO_BIN_EXE_aircd"))
+            .args(["check", "--config", "room/server.toml"])
+            .current_dir(dir.path()),
+    )
+    .await
+    .unwrap();
     assert!(
         output.status.success(),
         "{}",
@@ -913,14 +948,16 @@ async fn relative_configuration_names_resolve_unix_endpoints_from_the_file() {
     write_private(&room.join("alice.token"), TOKEN.as_bytes()).unwrap();
     let client = "unix = \"endpoint/irc.sock\"\nartifact_unix = \"endpoint/artifacts.sock\"\naccount = \"alice\"\nnick = \"alice\"\ntoken_file = \"alice.token\"\n";
     std::fs::write(room.join("client.toml"), client).unwrap();
-    let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_airc"))
-        .args(["--config", "room/client.toml", "--jsonl", "2"])
-        .current_dir(dir.path())
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .unwrap();
+    let mut child = spawn(
+        Command::new(env!("CARGO_BIN_EXE_airc"))
+            .args(["--config", "room/client.toml", "--jsonl", "2"])
+            .current_dir(dir.path())
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .kill_on_drop(true),
+    )
+    .await
+    .unwrap();
     let mut stdout = BufReader::new(child.stdout.take().unwrap());
     let ready = tokio::time::timeout(Duration::from_secs(10), read_line(&mut stdout, 65536))
         .await
@@ -1175,9 +1212,8 @@ async fn reload_deletes_a_listed_channel_that_stays_deleted_after_restart() {
         .unwrap();
     assert_eq!(command_on(&mut bob, "403").await.params[1], "#ops");
     drop(bob);
-    server.shutdown().await.unwrap();
     // A fresh server on the same database keeps the deletion.
-    let server = server::start_file(&file).await.unwrap();
+    let server = restart_file(server, &file).await;
     let status = control(&socket, r#"{"op":"status"}"#).await;
     assert_eq!(status["result"]["applied_generation"], 2, "{status}");
     let mut bob = client::connect(&member(dir.path(), &config, "bob"))
@@ -1463,9 +1499,7 @@ async fn channel_archive_restores_the_original_history_and_purges_by_identity() 
     assert_eq!(purged["result"]["id"], id);
     drop(alice);
     drop(bob);
-    server.shutdown().await.unwrap();
-
-    let server = server::start_file(&file).await.unwrap();
+    let server = restart_file(server, &file).await;
     assert_eq!(
         control(&socket, load_status).await["result"]["state"],
         "purged"
@@ -1724,13 +1758,15 @@ async fn running_aircd_delivers_local_posts_to_opted_in_sessions_only() {
     config.channels[0].members.push("carol".into());
     let file = dir.path().join("server.toml");
     render(&file, &config);
-    let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_aircd"))
-        .args(["serve", "--config"])
-        .arg(&file)
-        .stderr(std::process::Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .unwrap();
+    let mut child = spawn(
+        Command::new(env!("CARGO_BIN_EXE_aircd"))
+            .args(["serve", "--config"])
+            .arg(&file)
+            .stderr(std::process::Stdio::piped())
+            .kill_on_drop(true),
+    )
+    .await
+    .unwrap();
     let mut stderr = tokio::io::BufReader::new(child.stderr.take().unwrap()).lines();
     let listening = tokio::time::timeout(Duration::from_secs(10), stderr.next_line())
         .await

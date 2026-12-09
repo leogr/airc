@@ -94,5 +94,5 @@ successor, and startup purges only listed names.
 6. <a id="source-6"></a> [src/client.rs](../../src/client.rs#L25-L134) — Unix endpoint fields, absolute-base loading and `validate`; `artifact_origin`/`http_client` at L1655-L1681.
 7. <a id="source-7"></a> [src/transport.rs](../../src/transport.rs#L42-L59) — `connect_unix`.
 8. <a id="source-8"></a> [src/lib.rs](../../src/lib.rs#L16-L57) — `FEATURES` and `feature_probe`; `features` commands in `src/bin/aircd.rs` and `src/bin/airc.rs`.
-9. <a id="source-9"></a> [tests/managed.rs](../../tests/managed.rs#L90-L1255) — transport, sockets, configuration, probe, control, channel addition, ACL removal and deletion tests.
+9. <a id="source-9"></a> [tests/managed.rs](../../tests/managed.rs#L122-L1291) — transport, sockets, configuration, probe, control, channel addition, ACL removal and deletion tests.
 10. <a id="source-10"></a> [src/store.rs](../../src/store.rs#L64-L150) — `open`, `change_channels`, and `channel_status`. `src/store/channel_lifecycle.rs` implements the schema migration and transitions.

@@ -89,9 +89,9 @@ under existing server visibility checks. [14](#source-14)
 10. <a id="source-10"></a> [Named session evidence](named-sessions.md) — lifecycle, confirmation and bounded recovery.
 11. <a id="source-11"></a> [src/client.rs](../../src/client.rs#L171-L570) — `connect_with`, multiline negotiation, assembly and frame-group writer.
 12. <a id="source-12"></a> [src/client.rs](../../src/client.rs#L726-L1291) — `frontend_with`, ring, `rejects`, `observe`, `run_frontend_v2`; shared `src/multiline.rs` `Assembler` and its tests.
-13. <a id="source-13"></a> [tests/managed.rs](../../tests/managed.rs#L604-L699) — JSONL v2 receipts and v1 fallback; pending-send regression in `src/client.rs:1912–1960`.
+13. <a id="source-13"></a> [tests/managed.rs](../../tests/managed.rs#L637-L732) — JSONL v2 receipts and v1 fallback; pending-send regression in `src/client.rs:1912–1960`.
 14. <a id="source-14"></a> [src/client.rs](../../src/client.rs#L1408-L1649) — `away_message`, `to_message`; `connect_with` negotiates away-notify, `explicit_presence_and_roster_operations_validate_before_queueing` at L2232 validates bounds.
-15. <a id="source-15"></a> [src/bin/airc.rs](../../src/bin/airc.rs#L191-L290) — `ArtifactCommand`, `artifact_command` and early HTTP dispatch; `tests/collaboration.rs:2115–2221 and 2301–2376` tests CLI no-collision, caps, private exclusive paths, redirects/503 and malformed/oversized replies; `tests/managed.rs:86–208` tests Unix-only CLI download.
+15. <a id="source-15"></a> [src/bin/airc.rs](../../src/bin/airc.rs#L191-L290) — `ArtifactCommand`, `artifact_command` and early HTTP dispatch; `tests/collaboration.rs:2115–2221 and 2301–2376` tests CLI no-collision, caps, private exclusive paths, redirects/503 and malformed/oversized replies; `tests/managed.rs:118–241` tests Unix-only CLI download.
 16. <a id="source-16"></a> [src/agent_session/state.rs](../../src/agent_session/state.rs#L352-L401) — header rendering; `artifact_metadata:785–816` and replay regression at L852–894.
 17. <a id="source-17"></a> [Exclusive download test](../../tests/collaboration.rs#L2115-L2221) — HTTP-only CLI, private exclusive destination and upload size limits.
 18. <a id="source-18"></a> [Unavailable download test](../../tests/collaboration.rs#L2224-L2298) — default and opt-in 404, authentication/service failures and successful empty download.

@@ -54,4 +54,4 @@ from the former member, and recreates the same name with an empty listing.
 6. <a id="source-6"></a> [src/client.rs](../../src/client.rs#L181-L361) — `connect_options` negotiation; `frontend_with_system` at L736, `Ring::message` at L876 and `pin_request` at L1467.
 7. <a id="source-7"></a> [src/pins.rs](../../src/pins.rs#L35-L143) — `Events` and `history_snapshot`.
 8. <a id="source-8"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L2928-L3439) — pins wire, restart, v2 JSONL and schema-4 cases.
-9. <a id="source-9"></a> [tests/managed.rs](../../tests/managed.rs#L1052-L1214) — managed channel deletion and recreation.
+9. <a id="source-9"></a> [tests/managed.rs](../../tests/managed.rs#L1089-L1250) — managed channel deletion and recreation.
