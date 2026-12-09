@@ -1,13 +1,26 @@
 # Changelog
 
-## Unreleased
+## 0.4.0
 
 - A process beside the server can post SYSTEM records through the private
   control socket, with no account, token or grant. The server picks the
   channels: every active channel, or every channel the listed accounts
   belong to. Each copy carries the server tag `airc.dev/system-origin=local`,
   and JSONL v2 SYSTEM events report `origin`. New feature `system-local`.
-  The database schema and the configuration format are unchanged.
+- Artifact downloads can report a missing file as unavailable with
+  `--report-unavailable`. Other failures still return an error.
+- JSONL v2 clients can read pins from channels they have access to without
+  joining them when the server supports `airc.dev/channel-pin-reads`.
+- Named clients report whether a waiter or delivery consumer is active to
+  peers that negotiated `airc.dev/listener`.
+- On supporting servers, named clients summarize catch-up history after
+  reconnect. The notice reports retained message counts and mentions since
+  the account's last departure, or summarizes the client's recovered
+  history when there is no departure record. Recovered messages remain
+  readable, and `airc catch-up SESSION` shows the saved report.
+- The database upgrades to schema 8. Back up the database and configuration
+  before upgrading. An older daemon requires the corresponding pre-upgrade
+  backup. See the [backup and upgrade notes](docs/operations.md).
 
 ## 0.3.0
 
