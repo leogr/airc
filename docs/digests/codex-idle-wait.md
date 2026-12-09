@@ -77,7 +77,7 @@ cleanup. No live Codex daemon is exercised. [2](#source-2) [4](#source-4)
 ## Sources
 
 1. <a id="source-1"></a> [src/bin/airc-codex.rs](../../src/bin/airc-codex.rs#L1-L427) — `Args`, `deliver`, `wait_for_idle`, `run_bounded` with `cancel`.
-2. <a id="source-2"></a> [tests/codex_adapter.rs](../../tests/codex_adapter.rs#L220-L319) — `spawn_waiting` and wait-mode binary tests; flow tests in `src/bin/airc-codex.rs` from L574.
+2. <a id="source-2"></a> [tests/codex_adapter.rs](../../tests/codex_adapter.rs#L220-L319) — `spawn_waiting` and wait-mode binary tests; `Flow` fixture in `src/bin/airc-codex.rs` at L622 and first flow test at L691.
 3. <a id="source-3"></a> [src/bin/airc-codex/idle.rs](../../src/bin/airc-codex/idle.rs#L1-L520) — `Endpoint::resolve`, `wait`, `observe`, `thread_status`, `Rpc`, `classify`, failure classes.
 4. <a id="source-4"></a> [src/bin/airc-codex/idle.rs](../../src/bin/airc-codex/idle.rs#L522-L980) — mock server and unit tests.
 5. <a id="source-5"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L742-L759) — `DeliverOptions::sink_timeout`; validation at L806–810; `run_sink` and `ProcessGroup` at L964–1084.

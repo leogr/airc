@@ -86,8 +86,8 @@ successor, and startup purges only listed names.
 
 ## Sources
 
-1. <a id="source-1"></a> [src/config.rs](../../src/config.rs#L14-L48) — `MAX_REMOVED_CHANNELS`, `Config` fields; `load_with_digest` at L142-L171, `validate` (Unix/control and `removed_channels` rules) at L173-L356, `unix_path` at L376-L387.
-2. <a id="source-2"></a> [src/server/mod.rs](../../src/server/mod.rs#L64-L237) — `ControlOp`, `Listener`, `OwnedSocket`, locked no-replace `bind_unix`; `start_file`/`start_inner` at L241-L385; `session` explicit-kill and writer sentinel at L405-L467; lock and graceful-close tests at L470-L527.
+1. <a id="source-1"></a> [src/config.rs](../../src/config.rs#L14-L48) — `MAX_REMOVED_CHANNELS`, `Config` fields; `load_with_digest` at L157–186, `validate` (Unix/control and `removed_channels` rules) at L188–413, `unix_path` at L440–451.
+2. <a id="source-2"></a> [src/server/mod.rs](../../src/server/mod.rs#L64-L237) — `ControlOp`, `Listener`, `OwnedSocket`, locked no-replace `bind_unix`; `start_file`/`start_inner` at L250 and L255; `session` explicit-kill and writer sentinel at L414–487; graceful-close test at L496 and stable socket-lock test at L580–594.
 3. <a id="source-3"></a> [src/server/http.rs](../../src/server/http.rs#L23-L55) — generic `serve` over an Axum listener and per-request shared configuration; `accept` admission snapshot at L122-L218.
 4. <a id="source-4"></a> [src/server/control.rs](../../src/server/control.rs#L1-L165) — bounded control listener, request handling, reply cap and the reload re-read in `operation`.
 5. <a id="source-5"></a> [src/server/core.rs](../../src/server/core.rs#L112-L561) — `Channel` (`since`), `reloadable_baseline`, `status`, `reload`, `reloaded`, `close`; `admit_upload` at L2638–2659; reload tests from L3171.

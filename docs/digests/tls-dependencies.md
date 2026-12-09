@@ -1,6 +1,6 @@
 # TLS verifier dependencies
 
-Verification: `685d73efb290538aa64e2cb18e4ffb53b114965b` and accompanying changes; Citations re-read at `c13f980c`.
+Verification: `b76ba355863cc3eb51900a313d7647d9190eedfa` and accompanying changes; Citations re-read at `c13f980c`.
 re-read cited symbols when behavior changes.
 
 [FACT] The committed lock selects rustls-webpki 0.103.16 and webpki-roots

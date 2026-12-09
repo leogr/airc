@@ -51,7 +51,7 @@ from the former member, and recreates the same name with an empty listing.
 3. <a id="source-3"></a> [src/store.rs](../../src/store.rs#L84-L189) — `open`, `change_channels`; `commit` at L263–312 and `prune` at L469–484.
 4. <a id="source-4"></a> [src/store/pins.rs](../../src/store/pins.rs#L6-L216) — schema, notification keys, mutations, reads and `snippet`.
 5. <a id="source-5"></a> [src/server/core.rs](../../src/server/core.rs#L2341-L2481) — `State::history` admission and pin snapshot.
-6. <a id="source-6"></a> [src/client.rs](../../src/client.rs#L182-L573) — `connect_options` negotiation; `frontend_with_system` at L739, `Ring::message` at L876 and `pin_request` at L1467.
+6. <a id="source-6"></a> [src/client.rs](../../src/client.rs#L182-L573) — `connect_options` negotiation; `frontend_with_system` at L739, `Ring::message` at L879 and `pin_request` at L1470.
 7. <a id="source-7"></a> [src/pins.rs](../../src/pins.rs#L35-L143) — `Events` and `history_snapshot`.
 8. <a id="source-8"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L2994-L3505) — pins wire, restart, v2 JSONL and schema-4 cases.
 9. <a id="source-9"></a> [tests/managed.rs](../../tests/managed.rs#L1052-L1214) — managed channel deletion and recreation.

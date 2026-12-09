@@ -92,13 +92,13 @@ continues receiving. [8](#source-8) [9](#source-9) [10](#source-10)
 
 ## Sources
 
-1. <a id="source-1"></a> [src/config.rs](../../src/config.rs#L133-L332) — `load_with_digest` and `validate`; authentication/access at L334-L349, token generation and private writes at L365-L394.
+1. <a id="source-1"></a> [src/config.rs](../../src/config.rs#L157-L413) — `load_with_digest` and `validate`; authentication/access at L415–429, token generation and private writes at L460–481.
 2. <a id="source-2"></a> [src/server/mod.rs](../../src/server/mod.rs#L238-L388) — `start`/`start_inner`; `RunningServer` at L91–128 and `session` at L414–487.
 3. <a id="source-3"></a> [src/server/core.rs](../../src/server/core.rs#L71-L748) — session roles, batch state, event handling, timeouts, pruning and output queues.
 4. <a id="source-4"></a> [src/store.rs](../../src/store.rs#L69-L129) — `open` and schema ownership. `commit` at L263–312, history index selection and decoding at L401–449, periodic pruning at L469–486.
 5. <a id="source-5"></a> [src/server/core.rs](../../src/server/core.rs#L2562-L2632) — ACL checks, persistence and broadcast in `artifact`.
 6. <a id="source-6"></a> [src/transport.rs](../../src/transport.rs#L11-L107) — TLS acceptor and verified connection.
-7. <a id="source-7"></a> [src/server/http.rs](../../src/server/http.rs#L25-L186) — routes, authentication, transfer limits and response headers.
+7. <a id="source-7"></a> [src/server/http.rs](../../src/server/http.rs#L25-L249) — routes, authentication, transfer limits and response headers at L243–249.
 8. <a id="source-8"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L701-L788) — artifact ACL, moderation and size tests.
 9. <a id="source-9"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L1111-L1249) — persistent topic/moderation and TLS rejection tests.
 10. <a id="source-10"></a> [src/server/core.rs](../../src/server/core.rs#L2815-L2877) — slow output isolation test.

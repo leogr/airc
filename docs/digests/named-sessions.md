@@ -119,19 +119,19 @@ channels. JSONL v2 exposes negotiated support and peer frames. [16](#source-16)
 4. <a id="source-4"></a> [src/agent_session/state.rs](../../src/agent_session/state.rs#L30-L1258) — events with attention stamps, framing, confirmation matching, references, cursor, receipts and `readiness`.
 5. <a id="source-5"></a> [src/agent_session/history.rs](../../src/agent_session/history.rs#L468-L836) — `recover`, bounded paging, live staging and overlap regression.
 6. <a id="source-6"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L195-L1219) — named CLI, non-consuming wait/cancellation and network-fault scenarios.
-7. <a id="source-7"></a> [src/agent_session/state.rs](../../src/agent_session/state.rs#L1259-L1820) — state, identity, control escaping, framing, version and fixed-transcript tests.
+7. <a id="source-7"></a> [src/agent_session/state.rs](../../src/agent_session/state.rs#L1259-L2308) — state, identity, framing, control escaping at L2130, version-one upgrade at L2227 and fixed transcript at L2285.
 8. <a id="source-8"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L1980-L2096) — idle renewal, error termination, malformed readiness and request strictness tests.
 9. <a id="source-9"></a> [src/multiline.rs](../../src/multiline.rs#L147-L179) — `outbound` single-line versus batch preparation; `src/bin/airc.rs` `read_stdin_text` at L547–562.
 10. <a id="source-10"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L1222-L1452) — multiline fallback recovery, multiline send/read/recovery and wake-class regressions.
 11. <a id="source-11"></a> [src/agent_session/attention.rs](../../src/agent_session/attention.rs#L1-L1307) — `classify` is shared with the server, including on non-Unix builds. Named-session `readiness` and its debounce, high-water and gap rules are Unix-only.
 12. <a id="source-12"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L46-L55) — `Wake` modes; reader and waiter evaluation in `serve` at L1680–1709.
 
-13. <a id="source-13"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L501) — `WaitingAvailability`, `validate`, `call`, confirmed availability and timeout; `state.rs` `ingest` distinguishes marked peer state changes from ordinary context.
+13. <a id="source-13"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L501) — `WaitingAvailability`; validation at L1094–1097, AWAY dispatch at L1629–1648 and acknowledgment at L1381–1398; `state.rs` `ingest` distinguishes marked peer state changes from ordinary context.
 14. <a id="source-14"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L1637-L1718) — explicit claims, self-confirmation and peer wakes; lost or timed-out acknowledgment at L1928–1975.
 15. <a id="source-15"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L1720-L1926) — topic wake and a buffered live transition during reconnect; server marker in `src/server/core.rs:2062–2165`.
 16. <a id="source-16"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L1300-L1337) — `ListenerPresence` and `serve` calls at L1695 and L1707. Listener flag verified at `e33a00e8` and accompanying changes.
 17. <a id="source-17"></a> [src/server/core.rs](../../src/server/core.rs#L2167-L2231) — registration check, connection state and peer snapshots.
 18. <a id="source-18"></a> [src/client.rs](../../src/client.rs#L420-L453) — incoming JOIN filter and reader filter at L521–523; negotiation result in `frontend_with_system` at L756.
-19. <a id="source-19"></a> [src/server/core/catchup.rs](../../src/server/core/catchup.rs#L10-L33) — CATCHUP server behavior, verified at `3d9123e5` and accompanying changes.
-20. <a id="source-20"></a> [src/server/mod.rs](../../src/server/mod.rs#L449-L486) — socket write timeout disposition, verified at `3662632` and accompanying changes.
+19. <a id="source-19"></a> [src/server/core/catchup.rs](../../src/server/core/catchup.rs#L10-L33) — departure selection and storage; `State::shutdown` at `src/server/core.rs:563–577` records orderly shutdown. Verified at `3d9123e5` and accompanying changes.
+20. <a id="source-20"></a> [src/server/mod.rs](../../src/server/mod.rs#L449-L486) — socket write timeout disposition; actor departure mapping and last-input tests at `src/server/core.rs:2981` and L3090. Verified at `f3eac0e2` and accompanying changes.
 21. <a id="source-21"></a> [src/agent_session/history.rs](../../src/agent_session/history.rs#L473-L800) — logical fallback classification and named catch-up behavior, verified at `f3eac0e` and accompanying changes.

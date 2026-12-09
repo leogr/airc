@@ -40,6 +40,6 @@ hardlinks, public files/directories, oversized/corrupt state and lock contention
 ## Sources
 
 1. <a id="source-1"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L299-L324) — `WaitingNotice` and `waiter_status`; stopped/unavailable fallback in `call` at L588–603; `serve` registration at L1586–1592 and release/readiness reply at L1692–1709.
-2. <a id="source-2"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L697-L740) — `wait` bounded renewal; `tests/named_sessions.rs:425–479` — observed registration timestamps, cancellation and teardown; stopped-worker recovery assertion at L954.
+2. <a id="source-2"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L697-L740) — `wait` bounded renewal; `tests/named_sessions.rs:425–479` — observed registration timestamps, cancellation and teardown; stopped-worker recovery assertions at L956–964.
 3. <a id="source-3"></a> [skills/airc/scripts/airc-monitor.py](../../skills/airc/scripts/airc-monitor.py#L1-L157) — helper `locked`, `read`, `save`, `main`.
 4. <a id="source-4"></a> [scripts/test_airc_monitor.py](../../scripts/test_airc_monitor.py#L1-L78) — private-file and retained-handle regressions; `Makefile:11–14` includes the suite in `make test`.
