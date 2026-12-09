@@ -3649,7 +3649,7 @@ async fn receipt_holds_expire_without_claiming_receipt() {
 #[tokio::test]
 async fn app_server_subscription_survives_receipt_expiry() {
     use futures_util::{SinkExt, StreamExt};
-    use tokio_tungstenite::{accept_async, tungstenite::Message as WsMessage};
+    use tokio_tungstenite::tungstenite::Message as WsMessage;
 
     let f = Fixture::new();
     let server = f.start().await;
@@ -3658,6 +3658,9 @@ async fn app_server_subscription_survives_receipt_expiry() {
     f.ok(&["read", "trial"]).await;
 
     let (socket, listener) = codex_socket::PrivateSocket::bind();
+    // The box's reporter can connect to inspect peer credentials and then
+    // close without sending a WebSocket upgrade to this mock daemon.
+    drop(UnixStream::connect(&socket.path).await.unwrap());
     let (submitted, mut submissions) = tokio::sync::mpsc::channel(3);
     let turn = "019a0000-0000-7000-8000-00000000c0df";
     let wrong_turn = "019a0000-0000-7000-8000-00000000c0e0";
@@ -3670,8 +3673,7 @@ async fn app_server_subscription_survives_receipt_expiry() {
             ("turn/steer", json!({"turnId":turn})),
             ("turn/steer", json!({"turnId":wrong_turn})),
         ] {
-            let (conn, _) = listener.accept().await.unwrap();
-            let mut ws = accept_async(conn).await.unwrap();
+            let mut ws = codex_socket::accept_websocket(&listener).await;
             loop {
                 let frame = ws.next().await.unwrap().unwrap().into_text().unwrap();
                 let req: serde_json::Value = serde_json::from_str(&frame).unwrap();

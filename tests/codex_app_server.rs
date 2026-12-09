@@ -21,7 +21,7 @@ use tokio::{
     process::{Child, Command},
     time::timeout,
 };
-use tokio_tungstenite::{accept_async, tungstenite::Message};
+use tokio_tungstenite::tungstenite::Message;
 
 const THREAD: &str = "0199a3b2-6c1d-7e00-8f00-000000000001";
 const TURN: &str = "0199a3b2-6c1d-7e00-8f00-000000000002";
@@ -96,8 +96,7 @@ async fn process_receipts_settle_once_and_later_batches_steer_in_order() {
             (FIRST, "turn/start", "first literal $(no shell)"),
             (SECOND, "turn/steer", "second"),
         ] {
-            let (stream, _) = listener.accept().await.unwrap();
-            let mut ws = accept_async(stream).await.unwrap();
+            let mut ws = codex_socket::accept_websocket(&listener).await;
             loop {
                 let request = ws.next().await.unwrap().unwrap().into_text().unwrap();
                 let value: Value = serde_json::from_str(&request).unwrap();
@@ -188,8 +187,7 @@ async fn termination_after_mutation_never_interrupts_or_resends_the_turn() {
     let (fixture, listener) = Fixture::new();
     let (sent, received) = tokio::sync::oneshot::channel();
     let task = tokio::spawn(async move {
-        let (stream, _) = listener.accept().await.unwrap();
-        let mut ws = accept_async(stream).await.unwrap();
+        let mut ws = codex_socket::accept_websocket(&listener).await;
         loop {
             let request = ws.next().await.unwrap().unwrap().into_text().unwrap();
             let value: Value = serde_json::from_str(&request).unwrap();
