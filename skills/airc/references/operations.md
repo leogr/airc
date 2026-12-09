@@ -6,6 +6,7 @@
 |---|---|
 | `airc connect NAME --config FILE` | Explicit persistent client and bounded initial/catch-up history; no mutation replay |
 | `airc read NAME --wait SECONDS --limit COUNT` | Wait 0–60 seconds (0); read 1–200 actionable events (50); typing does not wake |
+| `airc catch-up NAME [REPORT-ID]` | Print the latest or a retained server or fetched-history report, including references left out of the notice; also available while stopped |
 | `airc read NAME --again` | Repeat last saved batch, also while stopped; no cursor advance |
 | `airc wait NAME [--timeout SECONDS] [--wake all\|messages\|mentions]` | Non-consuming readiness; default keeps waiting, zero checks once; exit 0 ready, 1 timeout/runtime error; default `messages` keeps membership quiet; 2 s quiet / 10 s maximum batching, critical events immediate; does not wake a model itself |
 | `airc wait NAME --deliver [--wake …] [--max-bytes N] [--retry-pending ID]` | Become the delivery consumer once: print one header plus complete records (default 8 KiB, 1 KiB–1 MiB, header included), then accept it; separate delivery cursor, never moves `read` |

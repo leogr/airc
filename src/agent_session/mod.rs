@@ -1,4 +1,5 @@
 //! Named, explicitly started local IRC clients. IPC never carries credentials.
+mod catchup;
 mod channels;
 mod delivery;
 mod history;
@@ -95,6 +96,10 @@ pub enum Operation {
     },
     Back,
     Status,
+    CatchUp {
+        #[serde(default)]
+        report: Option<u64>,
+    },
     Disconnect,
     /// Channel controls carry a caller-generated ID, bound before any network write.
     Join {
@@ -596,6 +601,9 @@ pub async fn call(root: &Path, name: &str, operation: Operation) -> Result<Respo
                     "{}waiter: unknown (worker not running)\n",
                     state.describe(false)
                 )),
+                (Operation::CatchUp { report }, Some(state)) => {
+                    catchup_report(&state, report, name)
+                }
                 (Operation::Read { again: true, .. }, Some(state)) => Response::ok(state.last_read),
                 (Operation::Deliveries { show }, Some(state)) => {
                     deliveries(&state, None, show.as_deref())
@@ -612,6 +620,13 @@ pub async fn call(root: &Path, name: &str, operation: Operation) -> Result<Respo
         stream.peer_cred()?.uid() == store.uid,
         "session socket owner mismatch"
     );
+    // A catch-up report can list every reference across all joined channels.
+    // Its JSON string already fit the bounded state file, plus an IPC envelope.
+    let response_limit = if matches!(operation, Operation::CatchUp { .. }) {
+        storage::MAX_STATE as usize + 1024
+    } else {
+        MAX_RESPONSE
+    };
     let wait = match &operation {
         Operation::Read { wait, .. } | Operation::Wait { wait, .. } => *wait + 5,
         Operation::Send { .. } | Operation::Show { .. } => 60,
@@ -630,7 +645,7 @@ pub async fn call(root: &Path, name: &str, operation: Operation) -> Result<Respo
     let result = timeout(Duration::from_secs(wait), async {
         let mut stream = BufReader::new(stream);
         write_json(stream.get_mut(), &request).await?;
-        let line = read_line(&mut stream, MAX_RESPONSE)
+        let line = read_line(&mut stream, response_limit)
             .await?
             .context("session closed before replying")?;
         let response: Response = serde_json::from_str(&line)?;
@@ -1191,6 +1206,13 @@ fn validate(operation: &Operation) -> Result<()> {
     Ok(())
 }
 
+fn catchup_report(state: &State, report: Option<u64>, session: &str) -> Response {
+    match state.catchup_report(report, session) {
+        Ok(text) => Response::ok(text),
+        Err(error) => Response::error(error.to_string()),
+    }
+}
+
 /// The delivery summary with its receipt records, or one pending batch's text
 /// for inspection only.
 fn deliveries(state: &State, consumer: Option<&Consumer>, show: Option<&str>) -> Response {
@@ -1233,7 +1255,7 @@ pub async fn worker(root: &Path, name: &str, config: &Path) -> Result<()> {
         state.status = "connected; no automatic reconnect or resend".into();
         state.context(format!("connected as {}({}); epoch={}; history below is replay", config.nick, config.account, state.epoch));
         state.start_channels(&startup.server_name, &startup.joined, &startup.refusals);
-        history::recover(&mut connection, &mut state, &startup.joined).await?;
+        history::recover(&mut connection, &mut state, &startup.joined, &startup.server_name, name).await?;
         store.save(&state)?;
         match fs::remove_file(store.socket()) {
             Ok(()) => {}, Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}, Err(e) => return Err(e.into()),
@@ -1568,6 +1590,7 @@ async fn serve(
                             waiter = Some(WaitingNotice { armed_at: chrono::Utc::now(), until: Instant::now() + Duration::from_secs(wait), wake, reply: call.reply });
                         }
                     }
+                    Operation::CatchUp { report } => { let _ = call.reply.send(catchup_report(state, report, session)); }
                     Operation::Status => { let _ = call.reply.send(Response::ok(format!("{}{}{}", state.describe(true), waiter_status(waiter.as_ref()), consumer_status(consumer.as_ref())))); }
                     Operation::Disconnect => {
                         state.status = "explicitly disconnected".into();

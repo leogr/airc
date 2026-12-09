@@ -41,6 +41,7 @@ const VERSION: u8 = 3;
 /// refuses the state instead of silently dropping an active hold, while state
 /// that never used receipts stays readable by it.
 const RECEIPTS_VERSION: u8 = 4;
+const CATCHUP_VERSION: u8 = 5;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -69,6 +70,9 @@ pub(super) struct State {
     /// The single delivery consumer's cursor and pending batch (version 3).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     delivery: Option<Delivery>,
+    /// Full reports remain addressable while their notice can still be replayed.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    catchups: BTreeMap<u64, String>,
     /// Start of this worker's monotonic clock; restored events have no time.
     #[serde(skip)]
     clock: Option<Instant>,
@@ -146,9 +150,12 @@ impl Receipt {
 enum Replay {
     /// Explicit-connect recovery: replayed messages keep their attention.
     Recovery,
+    QuietRecovery,
     /// A fresh live JOIN's page: navigation context that never wakes for
     /// ordinary messages. `anchor` permits moving the recovery checkpoint.
-    Join { anchor: bool },
+    Join {
+        anchor: bool,
+    },
 }
 
 /// Render one chat line. Text after a newline continues on lines that start
@@ -185,6 +192,7 @@ impl State {
             status: "not connected".into(),
             channels: Some(Channels::seeded(&config.channels)?),
             delivery: None,
+            catchups: BTreeMap::new(),
             scanned: 0,
             notice_due: false,
             hold_until: None,
@@ -195,12 +203,20 @@ impl State {
     pub fn validate(&self) -> Result<()> {
         match (self.version, &self.channels) {
             (1, None) => {}
-            (2..=RECEIPTS_VERSION, Some(channels)) => channels.validate()?,
+            (2..=CATCHUP_VERSION, Some(channels)) => channels.validate()?,
             _ => anyhow::bail!("unsupported or malformed session state version"),
         }
         ensure!(
             self.version >= 3 || self.delivery.is_none(),
             "delivery state requires session state version 3"
+        );
+        ensure!(
+            (self.catchups.is_empty() || self.version >= CATCHUP_VERSION)
+                && self
+                    .catchups
+                    .keys()
+                    .all(|id| *id > 0 && *id <= self.sequence),
+            "invalid catch-up report state"
         );
         if let Some(delivery) = &self.delivery {
             ensure!(
@@ -294,10 +310,13 @@ impl State {
             class: Some(class),
             observed: self.elapsed(),
         });
-        let mut bytes: usize = self.events.iter().map(|e| e.text.len()).sum();
-        while self.events.len() > RETAIN || bytes > RETAIN_BYTES {
+        let event_bytes = |event: &Event| {
+            event.text.len() + self.catchups.get(&event.sequence).map_or(0, String::len)
+        };
+        let mut bytes: usize = self.events.iter().map(event_bytes).sum();
+        while self.events.len() > RETAIN || (bytes > RETAIN_BYTES && self.events.len() > 1) {
             let evicted = self.events.pop_front().unwrap();
-            bytes -= evicted.text.len();
+            bytes -= event_bytes(&evicted);
             // A pending batch already holds its own events; only later ones are lost.
             if let Some(delivery) = &mut self.delivery
                 && evicted.sequence
@@ -311,6 +330,7 @@ impl State {
                     .record(evicted.class.unwrap_or(Classification::Critical));
             }
         }
+        self.prune_catchups();
     }
 
     pub fn sequence(&self) -> u64 {
@@ -404,8 +424,80 @@ impl State {
         self.ingest_with(message, history.then_some(Replay::Recovery))
     }
 
+    pub fn ingest_catchup_history(&mut self, message: &Message) {
+        self.version = self.version.max(CATCHUP_VERSION);
+        self.ingest_with(message, Some(Replay::QuietRecovery));
+    }
+
+    pub fn recovery_mention(&self, message: &Message) -> bool {
+        matches!(
+            attention::classify(
+                message,
+                Identity {
+                    nick: &self.nick,
+                    account: &self.account
+                },
+                message
+                    .tags
+                    .get("+reply")
+                    .is_some_and(|id| self.own.contains(id)),
+            ),
+            Classification::Message {
+                addressed: true,
+                ..
+            }
+        )
+    }
+
+    pub fn record_catchup(&mut self, notice: String, report: String) {
+        self.version = self.version.max(CATCHUP_VERSION);
+        self.catchups.insert(self.sequence + 1, report);
+        self.record(notice, Classification::Critical);
+    }
+
+    pub fn catchup_report(&self, id: Option<u64>, session: &str) -> Result<&str> {
+        if let Some(id) = id {
+            self.catchups.get(&id).map(String::as_str)
+                .with_context(|| format!("catch-up report {id} is no longer retained; run airc catch-up {session} for the latest report"))
+        } else {
+            Ok(self
+                .catchups
+                .last_key_value()
+                .map_or("No catch-up report.\n", |(_, report)| report))
+        }
+    }
+
+    fn prune_catchups(&mut self) {
+        if self.catchups.len() <= 1 {
+            return;
+        }
+        let newest = self.catchups.last_key_value().map(|(id, _)| *id);
+        let oldest_event = self.events.front().map(|event| event.sequence);
+        let pending = self
+            .pending_delivery()
+            .map(|batch| (batch.after, batch.through));
+        let replayed: HashSet<u64> = self
+            .last_read
+            .lines()
+            .filter_map(|line| {
+                line.strip_prefix("! CATCHUP [")?
+                    .split_once(']')?
+                    .0
+                    .parse()
+                    .ok()
+            })
+            .collect();
+        self.catchups.retain(|id, _| {
+            Some(*id) == newest
+                || oldest_event.is_some_and(|first| *id >= first)
+                || pending.is_some_and(|(after, through)| after < *id && *id <= through)
+                || replayed.contains(id)
+        });
+    }
+
     fn ingest_with(&mut self, message: &Message, replay: Option<Replay>) -> Option<String> {
         let history = replay.is_some();
+        let quiet_recovery = replay == Some(Replay::QuietRecovery);
         let joined_page = matches!(replay, Some(Replay::Join { .. }));
         let duplicate = message
             .tags
@@ -417,7 +509,9 @@ impl State {
                     self.checkpoints
                         .insert(fold(record.target), record.msgid.to_owned());
                 }
-                let class = if history {
+                let class = if quiet_recovery {
+                    Classification::Recovered
+                } else if history {
                     Classification::Context
                 } else {
                     attention::system_class(
@@ -488,7 +582,9 @@ impl State {
                     .tags
                     .get("+reply")
                     .is_some_and(|id| self.own.contains(id));
-                let class = if joined_page {
+                let class = if quiet_recovery {
+                    Classification::Recovered
+                } else if joined_page {
                     Classification::Context
                 } else {
                     attention::classify(
@@ -730,6 +826,7 @@ impl State {
             text.push_str("No new events.\n");
         }
         self.last_read = text.clone();
+        self.prune_catchups();
         text
     }
 
@@ -899,7 +996,10 @@ impl State {
         for event in self.events.iter().filter(|e| e.sequence > after) {
             let class = event.class.unwrap_or(Classification::Critical);
             if !class.relevant(mode) {
-                if matches!(class, Classification::Message { .. }) {
+                if matches!(
+                    class,
+                    Classification::Recovered | Classification::Message { .. }
+                ) {
                     context += 1;
                 }
                 through = event.sequence;
@@ -909,6 +1009,11 @@ impl State {
             if records.len() + text.len() < budget {
                 records.push_str(&text);
                 records.push('\n');
+            } else if gap && events == 0 && text.starts_with("! CATCHUP ") && text.len() < budget {
+                // Send the loss separately when it would cut an otherwise complete record.
+                more = true;
+                through = event.sequence - 1;
+                break;
             } else if events > 0 {
                 // Complete records only; the rest follows in the next batch.
                 more = true;
@@ -951,7 +1056,11 @@ impl State {
             id: id.clone(),
             after,
             // A gap-only batch covers everything scanned or evicted so far.
-            through: if events == 0 { self.sequence } else { through },
+            through: if events == 0 && !more {
+                self.sequence
+            } else {
+                through
+            },
             created: now(),
             header,
             records,
@@ -960,7 +1069,7 @@ impl State {
         };
         let text = batch.render(Rendering::First);
         if batch.receipt.is_some() {
-            self.version = RECEIPTS_VERSION;
+            self.version = self.version.max(RECEIPTS_VERSION);
         }
         delivery.pending = Some(batch);
         self.notice_due = false;
@@ -1103,7 +1212,7 @@ impl State {
         let (count, bytes) = self
             .events
             .iter()
-            .filter(|e| e.sequence > floor)
+            .filter(|e| e.sequence > floor && e.class != Some(Classification::Recovered))
             .fold((0, 0), |(count, bytes), e| {
                 (count + 1, bytes + e.text.len())
             });
@@ -2463,6 +2572,37 @@ mod tests {
     }
 
     #[test]
+    fn catchup_report_survives_notice_eviction_while_delivery_can_retry_it() {
+        let mut s = delivering();
+        s.begin_delivery();
+        let first = s.sequence() + 1;
+        s.record_catchup(
+            format!("! CATCHUP [{first}] older notice"),
+            "older report".into(),
+        );
+        let (batch, _) = s
+            .prepare_delivery("trial", opts(WakeMode::Mentions, 1024))
+            .unwrap();
+        let next = s.sequence() + 1;
+        s.record_catchup(
+            format!("! CATCHUP [{next}] newer notice"),
+            "newer report".into(),
+        );
+        for _ in 0..RETAIN {
+            s.context("context");
+        }
+        assert!(s.events.front().unwrap().sequence > first);
+        assert_eq!(
+            s.catchup_report(Some(first), "trial").unwrap(),
+            "older report"
+        );
+        s.finish_delivery(&batch, "accepted").unwrap();
+        s.context("another event");
+        assert!(s.catchup_report(Some(first), "trial").is_err());
+        assert_eq!(s.catchup_report(None, "trial").unwrap(), "newer report");
+    }
+
+    #[test]
     fn evicted_relevant_events_report_a_gap_only_for_their_modes() {
         let mut s = delivering();
         s.begin_delivery();
@@ -3001,9 +3141,9 @@ mod tests {
         assert!(refused(&|v| {
             v["delivery"]["credits"][0]["id"] = pending.as_str().into();
         }));
-        // Version-3 state cannot carry receipts; versions above 4 are refused.
+        // Version-3 state cannot carry receipts; unknown versions are refused.
         assert!(refused(&|v| v["version"] = 3.into()));
-        assert!(refused(&|v| v["version"] = 5.into()));
+        assert!(refused(&|v| v["version"] = (CATCHUP_VERSION + 1).into()));
     }
 
     #[test]

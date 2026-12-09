@@ -41,6 +41,7 @@ pub(super) enum WakeMode {
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Classification {
     Context,
+    Recovered,
     Message { channel: bool, addressed: bool },
     Critical,
 }
@@ -68,6 +69,7 @@ impl Classification {
         match self {
             Self::Critical => true,
             Self::Context => mode == WakeMode::All,
+            Self::Recovered => false,
             Self::Message { addressed, .. } => mode != WakeMode::Mentions || addressed,
         }
     }
@@ -382,6 +384,7 @@ pub(super) fn readiness(
     }
 
     let mut retained_bytes = 0usize;
+    let mut first_unread = true;
     let mut unread_count = 0usize;
     let mut unread_bytes = 0usize;
     let mut previous_sequence: Option<u64> = None;
@@ -419,11 +422,14 @@ pub(super) fn readiness(
             continue;
         }
 
-        if unread_count == 0 && stamp.sequence - snapshot.cursor > 1 {
-            gap = true;
+        if first_unread {
+            gap = stamp.sequence - snapshot.cursor > 1;
+            first_unread = false;
         }
-        unread_count += 1;
-        unread_bytes += stamp.bytes;
+        if stamp.class != Classification::Recovered {
+            unread_count += 1;
+            unread_bytes += stamp.bytes;
+        }
         critical |= stamp.class == Classification::Critical;
         let relevant = stamp.class.relevant(mode);
         if relevant {
@@ -441,7 +447,7 @@ pub(super) fn readiness(
     if previous_sequence.is_some_and(|last| last != snapshot.sequence) {
         return Err(SnapshotError::InvalidSequence);
     }
-    gap |= unread_count == 0 && snapshot.sequence > snapshot.cursor;
+    gap |= first_unread && snapshot.sequence > snapshot.cursor;
     let high_water = high_water(
         unread_count,
         unread_bytes,

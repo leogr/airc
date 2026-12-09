@@ -509,6 +509,315 @@ async fn reconnect_retains_unread_state_and_reports_history_retention_gap() {
 }
 
 #[tokio::test]
+async fn catchup_wakes_once_with_references_and_keeps_history_readable() {
+    let f = Fixture::new();
+    let server = f.start().await;
+    let mut human = client::connect(&f.client(&server, "human")).await.unwrap();
+    f.connect(&server).await;
+    f.ok(&["read", "trial"]).await;
+    f.ok(&["disconnect", "trial"]).await;
+    let mention = send(&mut human, "@alice one offline task").await;
+    send(&mut human, "offline context").await;
+    f.connect(&server).await;
+    let delivered = f
+        .ok(&[
+            "wait",
+            "trial",
+            "--deliver",
+            "--wake",
+            "mentions",
+            "--max-bytes",
+            "1024",
+            "--timeout",
+            "8",
+        ])
+        .await;
+    let reference = shared(&mention.tags["msgid"]);
+    assert!(delivered.contains("CATCHUP"), "{delivered}");
+    assert!(delivered.contains(&reference), "{delivered}");
+    assert!(!delivered.contains("one offline task"), "{delivered}");
+    let read = f.ok(&["read", "trial"]).await;
+    assert!(
+        read.contains("history") && read.contains("one offline task"),
+        "{read}"
+    );
+    let full = f.ok(&["catch-up", "trial"]).await;
+    assert!(
+        full.contains(&reference) && full.contains("#work"),
+        "{full}"
+    );
+    f.ok(&["disconnect", "trial"]).await;
+    assert_eq!(f.ok(&["catch-up", "trial"]).await, full);
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn catchup_counts_initial_history_without_a_departure_and_stays_quiet_without_activity() {
+    let f = Fixture::new();
+    let server = f.start().await;
+    let mut human = client::connect(&f.client(&server, "human")).await.unwrap();
+    let mention = send(&mut human, "@alice before first connect").await;
+    f.connect(&server).await;
+    let full = f.ok(&["catch-up", "trial"]).await;
+    assert!(
+        full.contains("no server record") && full.contains("(latest page): messages 1, mentions 1"),
+        "{full}"
+    );
+    assert!(full.contains(&shared(&mention.tags["msgid"])), "{full}");
+    f.ok(&["read", "trial"]).await;
+    f.ok(&["disconnect", "trial"]).await;
+    f.connect(&server).await;
+    let quiet = f
+        .cli(&[
+            "wait",
+            "trial",
+            "--deliver",
+            "--wake",
+            "mentions",
+            "--timeout",
+            "0",
+        ])
+        .await;
+    assert!(
+        !quiet.status.success() && text(&quiet).contains("wait timed out"),
+        "{}",
+        text(&quiet)
+    );
+    f.ok(&["disconnect", "trial"]).await;
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn catchup_lists_pre_departure_mentions_with_and_without_saved_positions() {
+    for saved in [false, true] {
+        let mut f = Fixture::new();
+        f.config.limits.history_per_channel = 64;
+        f.config.limits.history_page = 20;
+        let server = f.start().await;
+        f.config.listen = server.address;
+        if saved {
+            let mut human = client::connect(&f.client(&server, "human")).await.unwrap();
+            send(&mut human, "checkpoint").await;
+            f.connect(&server).await;
+            f.ok(&["read", "trial"]).await;
+            f.ok(&["disconnect", "trial"]).await;
+        }
+        server.shutdown().await.unwrap();
+
+        let time = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let after = if saved { 21 } else { 1 };
+        let seeded: Vec<_> = (0..=after)
+            .map(|id| uuid::Uuid::from_u128(id).to_string())
+            .collect();
+        {
+            let db = rusqlite::Connection::open(&f.config.database).unwrap();
+            for id in &seeded {
+                let mut row = Message::new("PRIVMSG", ["#work", "@alice tied timestamp"]);
+                row.prefix = Some("human!human@airc".into());
+                row.tags.insert("account".into(), "human".into());
+                row.tags.insert("time".into(), time.clone());
+                row.tags.insert("msgid".into(), id.clone());
+                db.execute(
+                    "INSERT INTO messages(id,channel,time,message) VALUES (?1,'#work',?2,?3)",
+                    rusqlite::params![id, time, serde_json::to_string(&row).unwrap()],
+                )
+                .unwrap();
+            }
+            db.execute(
+                "INSERT INTO account_departures(account,time,seq) SELECT 'alice',?1,seq FROM messages WHERE id=?2
+                 ON CONFLICT(account) DO UPDATE SET time=excluded.time,seq=excluded.seq",
+                rusqlite::params![time, seeded[0]],
+            ).unwrap();
+        }
+        let server = f.start().await;
+        f.connect(&server).await;
+        let notice = f
+            .ok(&[
+                "wait",
+                "trial",
+                "--deliver",
+                "--wake",
+                "mentions",
+                "--max-bytes",
+                "1024",
+                "--timeout",
+                "8",
+            ])
+            .await;
+        assert!(
+            notice.contains("CATCHUP") && !notice.contains("record truncated"),
+            "{notice}"
+        );
+        if saved {
+            assert!(
+                notice.contains("Full list: airc catch-up trial"),
+                "{notice}"
+            );
+        }
+        let full = f.ok(&["catch-up", "trial"]).await;
+        assert!(
+            full.contains(&format!("messages {after}, mentions {after}")),
+            "{full}"
+        );
+        assert!(full.contains("mentions from before the record 1"), "{full}");
+        assert_eq!(full.matches(&shared(&seeded[0])).count(), 1, "{full}");
+        assert_eq!(
+            full.matches(&shared(&seeded[1])).count(),
+            usize::from(!saved),
+            "{full}"
+        );
+        assert!(full.contains(&shared(&seeded[after as usize])), "{full}");
+        f.ok(&["disconnect", "trial"]).await;
+        server.shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn catchup_counts_mentions_on_multiline_fallback_continuations() {
+    for before_departure in [false, true] {
+        let f = Fixture::new();
+        let server = f.start().await;
+        let (port, _proxy) = fault_proxy(&server, Fault::NoMultiline).await;
+        let mut alice = f.client(&server, "alice");
+        alice.port = port;
+        write_private(
+            &f.dir.path().join("alice.toml"),
+            toml::to_string(&alice).unwrap().as_bytes(),
+        )
+        .unwrap();
+        if before_departure {
+            f.connect(&server).await;
+        }
+        let human_config = f.dir.path().join("human.toml");
+        write_private(
+            &human_config,
+            toml::to_string(&f.client(&server, "human"))
+                .unwrap()
+                .as_bytes(),
+        )
+        .unwrap();
+        f.ok(&[
+            "connect",
+            "writer",
+            "--config",
+            human_config.to_str().unwrap(),
+        ])
+        .await;
+        let sent = f
+            .cli_stdin(
+                &["send", "writer", "#work", "--stdin"],
+                "first line\n@alice continuation",
+            )
+            .await;
+        assert!(sent.status.success(), "{}", text(&sent));
+        let reference = text(&sent)
+            .split_whitespace()
+            .find(|word| word.starts_with("m:"))
+            .unwrap()
+            .trim_end_matches(';')
+            .to_string();
+        if before_departure {
+            f.ok(&["disconnect", "trial"]).await;
+        }
+        // A separate local client exercises recreation without a saved position.
+        f.ok(&[
+            "connect",
+            "fresh",
+            "--config",
+            f.path(&server).to_str().unwrap(),
+        ])
+        .await;
+        let report = f.ok(&["catch-up", "fresh"]).await;
+        let expected = if before_departure {
+            "mentions from before the record 1"
+        } else {
+            "mentions 1"
+        };
+        assert!(
+            report.contains(expected) && report.contains(&reference),
+            "{report}"
+        );
+        assert_eq!(report.matches(&reference).count(), 1, "{report}");
+        f.ok(&["disconnect", "fresh"]).await;
+        f.ok(&["disconnect", "writer"]).await;
+        server.shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn catchup_counts_a_recovered_reply_to_the_accounts_fetched_parent() {
+    let f = Fixture::new();
+    let server = f.start().await;
+    let mut human = client::connect(&f.client(&server, "human")).await.unwrap();
+    f.connect(&server).await;
+    f.ok(&["send", "trial", "#work", "parent"]).await;
+    let parent = next(&mut human, "PRIVMSG").await;
+    let mut reply = Message::new("PRIVMSG", ["#work", "done"]);
+    reply
+        .tags
+        .insert("+reply".into(), parent.tags["msgid"].clone());
+    human.outbound.send(vec![reply]).await.unwrap();
+    let reply = next(&mut human, "PRIVMSG").await;
+    f.ok(&["disconnect", "trial"]).await;
+    f.ok(&[
+        "connect",
+        "fresh",
+        "--config",
+        f.path(&server).to_str().unwrap(),
+    ])
+    .await;
+    let report = f.ok(&["catch-up", "fresh"]).await;
+    assert!(
+        report.contains("mentions from before the record 1"),
+        "{report}"
+    );
+    assert_eq!(
+        report.matches(&shared(&reply.tags["msgid"])).count(),
+        1,
+        "{report}"
+    );
+    assert!(!report.contains(&shared(&parent.tags["msgid"])), "{report}");
+    f.ok(&["disconnect", "fresh"]).await;
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn catchup_older_notice_still_opens_its_report_after_another_reconnect() {
+    let mut f = Fixture::new();
+    f.config.limits.history_per_channel = 64;
+    let server = f.start().await;
+    let mut human = client::connect(&f.client(&server, "human")).await.unwrap();
+    f.connect(&server).await;
+    f.ok(&["read", "trial"]).await;
+    f.ok(&["disconnect", "trial"]).await;
+    let first = send(&mut human, "@alice first from previous report").await;
+    for _ in 0..24 {
+        send(&mut human, "@alice more in previous report").await;
+    }
+    f.connect(&server).await;
+    f.ok(&["disconnect", "trial"]).await;
+    let latest = send(&mut human, "@alice newest report").await;
+    f.connect(&server).await;
+    let replay = f.ok(&["read", "trial"]).await;
+    let first_ref = shared(&first.tags["msgid"]);
+    assert!(!replay.contains(&first_ref), "{replay}");
+    let command = replay
+        .lines()
+        .find(|line| line.contains("Full list: airc catch-up trial"))
+        .expect(&replay);
+    let id = command.split_whitespace().last().unwrap();
+    let previous = f.ok(&["catch-up", "trial", id]).await;
+    assert!(previous.contains(&first_ref), "{previous}");
+    let current = f.ok(&["catch-up", "trial"]).await;
+    assert!(
+        current.contains(&shared(&latest.tags["msgid"])),
+        "{current}"
+    );
+    f.ok(&["disconnect", "trial"]).await;
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn discarded_ipc_read_is_recoverable_and_stale_socket_is_not_a_live_session() {
     let f = Fixture::new();
     let server = f.start().await;
@@ -631,6 +940,7 @@ enum Fault {
     DelaySetup,
     /// Keep a reconnect's history batch open until a live AWAY is forwarded.
     PresenceDuringRecovery,
+    NoMultiline,
 }
 
 struct FaultProxy(
@@ -680,7 +990,16 @@ async fn fault_proxy(server: &RunningServer, fault: Fault) -> (u16, FaultProxy) 
                             let mut history_end = None;
                             let mut transition_forwarded = false;
                             while let Ok(Some(line)) = read_line(&mut remote, 4608).await {
-                                let message = Message::parse(&line).unwrap();
+                                let mut message = Message::parse(&line).unwrap();
+                                if matches!(fault, Fault::NoMultiline)
+                                    && message.command == "CAP"
+                                    && message.params.get(1).is_some_and(|p| p == "LS")
+                                    && let Some(caps) = message.params.last_mut()
+                                {
+                                    *caps = caps.split_whitespace().filter(|cap| !cap.starts_with("draft/multiline=")).collect::<Vec<_>>().join(" ");
+                                    if write.write_all(message.encode().unwrap().as_bytes()).await.is_err() { break; }
+                                    continue;
+                                }
                                 if inject && matches!(fault, Fault::PresenceDuringRecovery) {
                                     if opening.is_none() && message.command == "BATCH"
                                         && message.params.get(1).is_some_and(|p| p == "chathistory")
@@ -1142,20 +1461,43 @@ async fn system_local_named_wakes_like_any_system_record_and_never_on_replay() {
         "{read}"
     );
 
-    // A record committed while the session was away replays as quiet context.
+    // An offline SYSTEM record is readable history. The catch-up notice
+    // wakes once without replaying the record's text into delivery.
     f.ok(&["disconnect", "trial"]).await;
     post(&socket, "@alice box stop qa-1 done").await;
     f.connect(&server).await;
-    for wake in ["messages", "mentions"] {
-        let quiet = f
-            .cli(&["wait", "trial", "--wake", wake, "--timeout", "2"])
-            .await;
-        assert!(
-            stdout(&quiet).contains("wait timed out"),
-            "{wake}: {}",
-            stdout(&quiet)
-        );
-    }
+    let summary = f
+        .ok(&[
+            "wait",
+            "trial",
+            "--deliver",
+            "--wake",
+            "messages",
+            "--timeout",
+            "8",
+        ])
+        .await;
+    assert!(
+        summary.contains("CATCHUP") && summary.contains("mentions 1"),
+        "{summary}"
+    );
+    assert!(!summary.contains("box stop qa-1"), "{summary}");
+    let quiet = f
+        .cli(&[
+            "wait",
+            "trial",
+            "--deliver",
+            "--wake",
+            "mentions",
+            "--timeout",
+            "0",
+        ])
+        .await;
+    assert!(
+        !quiet.status.success() && text(&quiet).contains("wait timed out"),
+        "{}",
+        text(&quiet)
+    );
     let read = f.ok(&["read", "trial"]).await;
     assert!(read.contains("history"), "{read}");
     assert!(

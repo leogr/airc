@@ -3,7 +3,8 @@ use crate::{
     multiline::{self, Assembler, Limits},
     pins,
     protocol::{
-        LISTENER_CAP, MAX_LINE, Message, NICK_REGAIN, fold, read_line, valid_channel, valid_nick,
+        CATCH_UP, LISTENER_CAP, MAX_LINE, Message, NICK_REGAIN, fold, read_line, valid_channel,
+        valid_nick,
     },
     system, transport,
 };
@@ -328,6 +329,7 @@ async fn open_connection(
                     pins::CAP,
                     pins::READ_CAP,
                     system::CAP,
+                    CATCH_UP,
                 ]
                 .into_iter()
                 .filter(|c| {
@@ -345,6 +347,7 @@ async fn open_connection(
                                 && has("message-tags")
                                 && has("server-time")
                                 && has("batch")))
+                        && (*c != CATCH_UP || (partial && has("batch")))
                         && has(c)
                 })
                 .collect::<Vec<_>>()

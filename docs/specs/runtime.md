@@ -77,7 +77,9 @@ connected when channels are refused. [6](#source-6)
 Delivery uses a separate durable cursor and one connection-bound consumer:
 batches are pending before any sink sees them, are accepted only on sink
 success, and are never replayed without an explicit ID. Context lookups have no
-cursor or replay side effects. [8](#source-8) Records, `show` and `--reply` name
+cursor or replay side effects. Named catch-up keeps fetched history readable
+and delivers a bounded notice with a separately saved report when supported
+by the server. [8](#source-8) Records, `show` and `--reply` name
 messages by shared `m:` references that decode to the exact msgid without local
 state, so every client spells and resolves them alike; local `@N` numbers are
 refused, and saved older records show the shared reference or `unavailable`.

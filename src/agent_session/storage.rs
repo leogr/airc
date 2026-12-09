@@ -9,7 +9,7 @@ use std::{
 use tokio::net::UnixStream;
 
 /// Retained events, the last read and receipts, including JSON escaping.
-const MAX_STATE: u64 = 16 * 1024 * 1024;
+pub(super) const MAX_STATE: u64 = 16 * 1024 * 1024;
 /// A session socket path stays below this many bytes (`sun_path` headroom).
 pub(super) const SOCKET_PATH_BYTES: usize = 100;
 

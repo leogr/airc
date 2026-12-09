@@ -119,6 +119,12 @@ enum Command {
         #[arg(long, value_parser = clap::value_parser!(u8).range(1..=8))]
         chain: Option<u8>,
     },
+    /// Print the most recent catch-up report without advancing any cursor.
+    CatchUp {
+        session: String,
+        /// Inspect this report ID instead of the latest report.
+        report: Option<u64>,
+    },
     /// Show the delivery cursor, pending batch and consumer, or recover a pending
     /// batch by its exact ID (refused while a consumer runs).
     Deliveries {
@@ -398,6 +404,9 @@ async fn run(args: Args) -> Result<()> {
                         },
                     )
                     .await?
+                }
+                Command::CatchUp { session, report } => {
+                    sessions::call(&root, &session, Operation::CatchUp { report }).await?
                 }
                 Command::Deliveries {
                     session,

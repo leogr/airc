@@ -1,7 +1,10 @@
-use super::state::State;
+use super::{
+    catchup::{self, Fetched, FetchedMessage},
+    state::State,
+};
 use crate::{
     client::Connection,
-    protocol::{Message, fold},
+    protocol::{CATCH_UP, CATCH_UP_BEFORE, Message, fold},
 };
 use anyhow::{Context, Result, bail, ensure};
 use std::{
@@ -467,16 +470,58 @@ fn history_text(message: &Message) -> Option<&str> {
     }
 }
 
+fn finish_fetched(pending: &mut Option<Message>, activity: &mut Fetched, state: &State) {
+    if let Some(message) = pending.take() {
+        let before = message
+            .tags
+            .get(CATCH_UP_BEFORE)
+            .is_some_and(String::is_empty);
+        let addressed = state.recovery_mention(&message);
+        let mut tags = message.tags;
+        let id = tags.remove("msgid").expect("fetched message has an ID");
+        activity.messages.push(FetchedMessage {
+            id,
+            before,
+            addressed,
+            parent: tags.remove("+reply"),
+        });
+    }
+}
+
+/// A plain fallback continuation is contiguous inside its history page and
+/// retains the original target, sender and time without another msgid.
+fn extend_fetched(first: &mut Message, continuation: &Message) {
+    if matches!(first.command.as_str(), "PRIVMSG" | "NOTICE")
+        && first.command == continuation.command
+        && first.prefix == continuation.prefix
+        && first.params.first() == continuation.params.first()
+        && first.tags.get("time") == continuation.tags.get("time")
+        && first.tags.get("account") == continuation.tags.get("account")
+        && let Some(text) = history_text(continuation)
+    {
+        let body = &mut first.params[1];
+        // The fallback can insert a separator even for each concatenated line.
+        if body.len() + 1 + text.len()
+            <= crate::multiline::CLIENT_MAX_BYTES + crate::multiline::CLIENT_MAX_LINES
+        {
+            body.push('\n');
+            body.push_str(text);
+        }
+    }
+}
+
 // Recovery is bounded even while a channel remains busy. It cannot prove an
 // unlimited complete history; notices explain absent references and truncation.
 pub(super) async fn recover(
     connection: &mut Connection,
     state: &mut State,
     channels: &[String],
+    server: &str,
+    session: &str,
 ) -> Result<()> {
     tokio::time::timeout(
         Duration::from_secs(20),
-        recover_inner(connection, state, channels),
+        recover_inner(connection, state, channels, server, session),
     )
     .await
     .context("history recovery timed out; session was not started, reconnect explicitly")?
@@ -486,14 +531,19 @@ async fn recover_inner(
     connection: &mut Connection,
     state: &mut State,
     channels: &[String],
+    server: &str,
+    session: &str,
 ) -> Result<()> {
+    let catchup = connection.capabilities.contains(CATCH_UP);
+    let mut fetched = BTreeMap::new();
+    let mut fetched_own = HashSet::new();
     let anchors = state.checkpoints.clone();
     // Keep recovery deduplication independent of the 512 reply-reference ring:
     // catching up other channels can evict a reference before live is drained.
     // Bounded by configured channels (128) * pages (6) * page size (20) + 512.
     let mut seen = state.remembered_ids();
     let mut live = Vec::new();
-    let mut live_system = HashSet::new();
+    let mut live_ids = HashSet::new();
     // Startup JOIN responses are already in the connection's bounded queue.
     // Membership evidence is tracked as each live event is buffered, so a
     // KICK stops that channel's recovery at once.
@@ -503,10 +553,10 @@ async fn recover_inner(
             "live events exceeded recovery buffer; reconnect explicitly"
         );
         state.track(&message);
-        if message.command == "SYSTEM"
+        if (catchup || message.command == "SYSTEM")
             && let Some(id) = message.tags.get("msgid")
         {
-            live_system.insert(id.clone());
+            live_ids.insert(id.clone());
         }
         live.push(message);
     }
@@ -516,6 +566,11 @@ async fn recover_inner(
         }
         let mut reference = anchors.get(&fold(channel)).map(|id| format!("msgid={id}"));
         let mut latest = reference.is_none();
+        let mut fetched_ids = HashSet::new();
+        let mut activity = Fetched {
+            initial: latest,
+            ..Fetched::default()
+        };
         if latest {
             state.context(format!("{channel}: initial bounded history window (up to 20 messages); earlier context may exist"));
         }
@@ -538,6 +593,7 @@ async fn recover_inner(
             let mut count = 0;
             let mut last = None;
             let mut lost = false;
+            let mut pending = None;
             loop {
                 let m = connection
                     .inbound
@@ -551,10 +607,16 @@ async fn recover_inner(
                         bail!("uncorrelated history failure during recovery; reconnect explicitly");
                     }
                     if state.joined(channel) {
-                        state.notice(format!(
+                        let gap = format!(
                             "GAP: history unavailable for {channel}: {}",
                             m.params.join(" ")
-                        ));
+                        );
+                        if catchup {
+                            activity.incomplete = true;
+                            state.context(gap);
+                        } else {
+                            state.notice(gap);
+                        }
                     }
                     lost = !latest && m.params.get(1).is_some_and(|v| v == "HISTORY_LOST");
                     break;
@@ -595,25 +657,42 @@ async fn recover_inner(
                         last = Some(id.clone());
                         // The live frame can have arrived before its copy in
                         // the fetched page. Keep one record with the live wake.
-                        observed_live = seen.insert(id.clone())
-                            && m.command == "SYSTEM"
-                            && live_system.contains(id);
+                        let fresh = seen.insert(id.clone());
+                        observed_live = fresh && live_ids.contains(id);
+                        if catchup {
+                            finish_fetched(&mut pending, &mut activity, state);
+                            if history_text(&m).is_some() {
+                                if m.tags.get("account") == Some(&state.account) {
+                                    fetched_own.insert(id.clone());
+                                }
+                                if !live_ids.contains(id) && fetched_ids.insert(id.clone()) {
+                                    pending = Some(m.clone());
+                                }
+                            }
+                        }
+                    } else if let Some(first) = pending.as_mut() {
+                        extend_fetched(first, &m);
                     }
-                    state.ingest(&m, !observed_live);
+                    if catchup && !observed_live {
+                        state.ingest_catchup_history(&m);
+                    } else {
+                        state.ingest(&m, !observed_live);
+                    }
                 } else {
                     ensure!(
                         live.len() < 512,
                         "live events exceeded recovery buffer; reconnect explicitly"
                     );
                     state.track(&m);
-                    if m.command == "SYSTEM"
+                    if (catchup || m.command == "SYSTEM")
                         && let Some(id) = m.tags.get("msgid")
                     {
-                        live_system.insert(id.clone());
+                        live_ids.insert(id.clone());
                     }
                     live.push(m);
                 }
             }
+            finish_fetched(&mut pending, &mut activity, state);
             if !state.joined(channel) {
                 state.context(format!(
                     "{channel}: history recovery stopped; no longer joined"
@@ -630,7 +709,15 @@ async fn recover_inner(
                 break;
             }
             if page == 5 {
-                state.notice(format!("GAP: {channel} catch-up capped at 6 history pages; additional history may be missing"));
+                let gap = format!(
+                    "GAP: {channel} catch-up capped at 6 history pages; additional history may be missing"
+                );
+                if catchup {
+                    activity.incomplete = true;
+                    state.context(gap);
+                } else {
+                    state.notice(gap);
+                }
                 break;
             }
             reference = last.map(|id| format!("msgid={id}"));
@@ -639,8 +726,47 @@ async fn recover_inner(
                 "history response has no message reference"
             );
         }
+        if catchup && state.joined(channel) {
+            fetched.insert(channel.clone(), activity);
+        }
     }
+    let report = if catchup {
+        connection
+            .outbound
+            .send(vec![Message::new("CATCHUP", Vec::<String>::new())])
+            .await
+            .context("disconnected during catch-up request")?;
+        let mut response = catchup::Response::default();
+        loop {
+            let frame = connection
+                .inbound
+                .recv()
+                .await
+                .context("disconnected during catch-up response")?;
+            match response.ingest(&frame, server)? {
+                Some(true) => break,
+                Some(false) => {}
+                None => {
+                    ensure!(
+                        live.len() < 512,
+                        "live events exceeded recovery buffer; reconnect explicitly"
+                    );
+                    state.track(&frame);
+                    live.push(frame);
+                }
+            }
+        }
+        Some(response)
+    } else {
+        None
+    };
     replay_live(state, live, seen);
+    let id = state.sequence() + 1;
+    if let Some((notice, full)) =
+        report.and_then(|report| report.render(fetched, &fetched_own, session, id))
+    {
+        state.record_catchup(notice, full);
+    }
     Ok(())
 }
 

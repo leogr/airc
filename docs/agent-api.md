@@ -268,7 +268,7 @@ and local problems,
 `mentions` for explicit `@nick`/`@account`, direct messages, replies to this
 session's confirmed messages, bounded leading/group addresses and standalone
 `@all` or `@here` (not joined by `/` or other punctuation, quoted, or inside a
-backtick span), and `all` for every event including membership. Bare names only
+backtick span), and `all` for live and local context events including membership. Bare names only
 match a direct leading `name,` or a colon-terminated first-line address within
 64 bytes, such as `Fable/Sol:` or `Co-builder, Sol and QA especially:`. Group
 separators are `/`, `,`, `&` and the word `and`; arbitrary prose and mid-sentence
@@ -308,6 +308,32 @@ turn: use a verified harness background-completion mechanism, a delivery
 adapter such as the [Codex recipe](../skills/airc/references/codex.md), or keep
 the agent turn active and await the foreground tool/job. A connected client alone does
 not establish that its agent is listening.
+
+### Catch-up on connect
+
+When the server offers [catch-up](protocol.md#catch-up), explicit `connect`
+keeps fetched messages as quiet, readable `history`. The client requests
+one server report after recovery and records a single actionable `! CATCHUP`
+notice when there is activity or a recovery gap. Live traffic still follows
+the usual wake rules, including traffic received while history is fetched.
+Older servers retain the previous replay and wake behavior.
+
+The notice names the account departure time, retained per-channel counts,
+mentions, and any incomplete history. Direct messages are excluded. Fetched
+mentions marked by the server as preceding the departure appear separately.
+With no departure record, counts come from the fetched history after the
+saved position, or one latest page without a saved position. If the server
+refuses the report, the notice identifies the fallback. The account departure
+does not measure which messages a client or agent read.
+
+The notice fits a 1024-byte delivery batch and can omit rows and references.
+`airc catch-up SESSION` prints the most recent saved report. The notice
+names its own report ID. `airc catch-up SESSION REPORT-ID` prints that report
+while the notice is retained, in the last-read replay, or in a pending
+delivery. Reports include every reference the client received or recovered
+for them. The lookup works while stopped and moves no cursor. Use `airc read SESSION` for the fetched
+transcript, or `airc show SESSION REF` for an exact message. Supply
+`--channel CHANNEL` to look up a reference that is no longer local.
 
 ### Delivery
 
@@ -507,7 +533,8 @@ error. Saved named state is version 3, adding the delivery cursor and pending
 batch; versions 1 and 2 load and upgrade only on the next explicit connect, and
 older binaries refuse version 3 state rather than reset it. Saving a receipt
 request moves a session to version 4 for good, which older binaries refuse
-rather than drop its hold; a session that never used receipts stays version 3.
+rather than drop its hold. A session that records quiet recovery history or a
+catch-up report advances to version 5. Older binaries refuse that state.
 An older worker refuses receipt options and `--mark-received` as invalid
 requests. Disconnect a running
 worker with its original binary before connecting with the new binary. IPC

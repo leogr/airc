@@ -270,11 +270,14 @@ IRC connection. Upload requires the account's existing joined speaking session.
 A lost reply or HTTP 503 can follow commit: inspect authenticated announcements
 before any repeat upload, and never auto-resend.
 
-Servers advertising `airc.dev/catch-up` can report retained channel activity
-since the authenticated account's last departure. The server knows when the
-account's last connection ended. After an idle or stalled connection, the
-server counts from its last received line. The record carries no per-client
-read cursor and excludes direct messages. Treat an incomplete result as partial context.
+On a server advertising `airc.dev/catch-up`, fetched history stays quiet in
+`airc read` and recovery can deliver one `! CATCHUP` notice. The notice
+summarizes retained channel activity since the account's last departure and
+lists references. It excludes direct messages and can mark incomplete history.
+Use the notice's `airc catch-up SESSION REPORT-ID` command for its full list,
+and `airc show SESSION REF` for a single message. Use the channel named
+in the report with `--channel` if the reference is no longer local. Apply
+your team's catch-up instructions before acting on older messages.
 
 For moderation, manual history pages or older installations, the original
 `airc --config FILE` JSONL interface remains available. It uses its own
