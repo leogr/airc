@@ -64,5 +64,5 @@ retained and one fetched from server history; and refuse `@N` arguments.
 3. <a id="source-3"></a> [Show walk](../../src/agent_session/mod.rs#L390-L472) — `advance`, `push`; `validate` calls `reference::resolve` for reply at L1115 and show at L1191.
 4. <a id="source-4"></a> [Delivery hint](../../src/agent_session/delivery.rs#L612-L618) — `record_reference` offers only shareable references.
 5. <a id="source-5"></a> [Shared vectors](../../tests/data/message-references.json#L1-L53) — valid, invalid, uncompactable and opaque entries.
-6. <a id="source-6"></a> [State and argument tests](../../src/agent_session/state.rs#L1695-L2252) — shared headers and send outcomes, saved-number records, byte-preserved pending batches, combined receipt-hold restore; `mod.rs` refusal test at L2105.
+6. <a id="source-6"></a> [State and argument tests](../../src/agent_session/state.rs#L1695-L2252) — shared headers and send outcomes, saved-number records, byte-preserved pending batches, combined receipt-hold restore; `mod.rs` refusal test at L2215.
 7. <a id="source-7"></a> [Named-session tests](../../tests/named_sessions.rs#L195-L293) — send/reply refusal and confirmation; two-client test at L2734, show chain at L2810.
