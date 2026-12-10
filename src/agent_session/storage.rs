@@ -13,6 +13,15 @@ pub(super) const MAX_STATE: u64 = 16 * 1024 * 1024;
 /// A session socket path stays below this many bytes (`sun_path` headroom).
 pub(super) const SOCKET_PATH_BYTES: usize = 100;
 
+#[derive(Debug)]
+pub(super) struct SaveFailed;
+
+impl std::fmt::Display for SaveFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("save named session state")
+    }
+}
+
 pub(super) struct Storage {
     pub dir: PathBuf,
     pub uid: u32,
@@ -91,6 +100,10 @@ impl Storage {
     }
 
     pub fn save(&self, state: &State) -> Result<()> {
+        self.save_state(state).context(SaveFailed)
+    }
+
+    fn save_state(&self, state: &State) -> Result<()> {
         let bytes = serde_json::to_vec(state)?;
         ensure!(
             bytes.len() as u64 <= MAX_STATE,
