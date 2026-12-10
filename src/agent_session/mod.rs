@@ -23,7 +23,7 @@ use std::{
     process::Stdio,
     time::Duration,
 };
-use storage::Storage;
+use storage::{SaveFailed, Storage};
 use tokio::{
     io::{AsyncWriteExt, BufReader},
     net::{UnixListener, UnixStream},
@@ -1288,11 +1288,21 @@ pub async fn worker(root: &Path, name: &str, config: &Path) -> Result<()> {
     .await?;
     let result = serve(name, &store, &mut state, &mut connection, listener).await;
     drop(connection);
+    finish_worker(&store, &mut state, result)
+}
+
+fn finish_worker(store: &Storage, state: &mut State, result: Result<()>) -> Result<()> {
     if let Err(e) = &result {
         state.status = format!("stopped: {e:#}; pending sends may be uncertain");
         state.notice(state.status.clone());
     }
-    let saved = store.save(&state);
+    // A failed save can leave the in-memory state ahead of the persisted state.
+    // Shutdown must not publish that mutation after its operation lost the reply.
+    let saved = if result.as_ref().is_err_and(|error| error.is::<SaveFailed>()) {
+        Ok(())
+    } else {
+        store.save(state)
+    };
     let _ = fs::remove_file(store.socket());
     result.and(saved)
 }
@@ -1532,7 +1542,7 @@ async fn serve(
                         }
                         let response = match state.finish_delivery(&id, "accepted") {
                             Ok(text) => {
-                                store.save(state)?;
+                                store.save(state).context("save accepted delivery")?;
                                 if let Some(c) = consumer.as_mut() {
                                     c.accepted_at = Some(Instant::now());
                                 }
@@ -1980,6 +1990,106 @@ async fn write_json(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn failed_accept_save_is_not_replayed_at_writable_shutdown() {
+        let root = tempfile::tempdir().unwrap();
+        fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let store = Storage::open(root.path(), "trial").unwrap();
+        let token = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let server_config: crate::config::Config = toml::from_str(&format!(
+            r##"
+server_name = "test.airc"
+listen = "127.0.0.1:0"
+database = {}
+[[accounts]]
+name = "alice"
+token_sha256 = "{}"
+[[channels]]
+name = "#work"
+members = ["alice"]
+"##,
+            serde_json::to_string(&root.path().join("irc.db")).unwrap(),
+            crate::config::token_hash(token),
+        ))
+        .unwrap();
+        let server = crate::server::start(server_config).await.unwrap();
+        let token_file = root.path().join("token");
+        crate::config::write_private(&token_file, token.as_bytes()).unwrap();
+        let config = ClientConfig {
+            host: "127.0.0.1".into(),
+            port: server.address.unwrap().port(),
+            tls: false,
+            allow_insecure: false,
+            ca_certificate: None,
+            proxy: None,
+            account: "alice".into(),
+            nick: "alice".into(),
+            token_file,
+            channels: vec!["#work".into()],
+            artifact_url: None,
+            unix: None,
+            artifact_unix: None,
+            regain: false,
+        };
+        let mut connection = client::connect(&config).await.unwrap();
+        let mut state = State::new(&config).unwrap();
+        state.set_receipt_store(root.path());
+        state.begin_delivery();
+        state.notice("pending test record");
+        let (id, _) = state
+            .prepare_delivery(
+                "trial",
+                delivery::Options {
+                    wake: attention::WakeMode::Mentions,
+                    max_bytes: 8192,
+                    min_interval: 0,
+                    wrap: delivery::Wrap::Off,
+                    receipt: Some(delivery::ReceiptOptions {
+                        timeout: 600,
+                        scope: uuid::Uuid::new_v4(),
+                    }),
+                },
+            )
+            .unwrap();
+        store.save(&state).unwrap();
+
+        // Leave the socket and persisted batch intact, but make the path used
+        // by the first save unavailable even when the test runs as root.
+        let listener = UnixListener::bind(store.socket()).unwrap();
+        let mut stream = BufReader::new(UnixStream::connect(store.socket()).await.unwrap());
+        let offline = root.path().join("offline");
+        fs::rename(&store.dir, &offline).unwrap();
+        let (result, reply) = tokio::join!(
+            serve("trial", &store, &mut state, &mut connection, listener),
+            exchange(&mut stream, Operation::Accept { id: id.clone() }, 5),
+        );
+        let error = result.unwrap_err();
+        assert!(
+            format!("{error:#}").contains("save accepted delivery"),
+            "{error:#}"
+        );
+        assert_eq!(
+            error.downcast_ref::<std::io::Error>().unwrap().kind(),
+            std::io::ErrorKind::NotFound
+        );
+        assert!(reply.is_err());
+        assert!(state.pending_delivery().is_none() && state.holding());
+
+        fs::rename(&offline, &store.dir).unwrap();
+        // Exercise the real shutdown path after the original store is writable.
+        drop(connection);
+        assert!(finish_worker(&store, &mut state, Err(error)).is_err());
+
+        let mut recovered = store.load().unwrap().unwrap();
+        recovered.begin_epoch();
+        assert_eq!(
+            recovered.pending_delivery().map(|batch| batch.id.as_str()),
+            Some(id.as_str())
+        );
+        assert!(!recovered.holding());
+        server.shutdown().await.unwrap();
+    }
 
     #[tokio::test]
     async fn indefinite_wait_renews_only_a_successful_idle_response() {
