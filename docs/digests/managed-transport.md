@@ -1,6 +1,6 @@
 # Managed transport and membership control
 
-Verification: `83ff26e015e277b6e5fe28fc09fd166b517e4d66` and accompanying changes. Re-read cited symbols when behavior changes.
+Verification: `b436241e91eab80d8e1cd51238b871c99851996e` and accompanying changes. Re-read cited symbols when behavior changes.
 
 [FACT] Server configuration takes exactly one of `listen` and `listen_unix`, and
 for artifacts exactly one of `listen` and `listen_unix`. Unix IRC refuses TLS,
@@ -84,11 +84,12 @@ nothing, later requests add no rows, a stale batch never posts into a
 successor, and startup purges only listed names.
 [9](#source-9) [2](#source-2) [5](#source-5) [10](#source-10)
 
-[FACT] The archive test ages SQLite records between shutdown and its first
-restart, then checks restored history and artifact access, durable purge, and a
-new identity on recreation. Both restarts share a guard with CLI launches to
-prevent a forked child from retaining the old socket locks during rebinding.
-[11](#source-11)
+[FACT] The stale-socket test holds a guard shared with CLI launches from fixture
+listener creation through replacement and the live-owner, file and symlink
+refusal checks. Both archive restarts use the same guard. The first restart
+ages SQLite records after shutdown, and the test checks restored history and
+artifact access, durable purge, and a new identity on recreation.
+[9](#source-9) [11](#source-11)
 
 ## Sources
 

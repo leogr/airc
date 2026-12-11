@@ -22,8 +22,8 @@ use tokio::{
     sync::Mutex,
 };
 
-// A forked child inherits even close-on-exec socket locks until exec. Keep
-// process starts out of the window between releasing and reacquiring a lock.
+// Until exec, a forked child can keep listeners and their locks alive.
+// Serialize process launches with tests that reuse a listener path.
 static PROCESS_SPAWN: Mutex<()> = Mutex::const_new(());
 
 async fn spawn(command: &mut Command) -> std::io::Result<Child> {
@@ -253,7 +253,8 @@ async fn unix_listeners_replace_only_stale_sockets() {
     let dir = tempfile::tempdir().unwrap();
     let config = unix_config(dir.path());
     let irc = config.listen_unix.clone().unwrap();
-    // A socket whose listener exited is stale and replaced.
+    // Keep a fork from inheriting the listener used to create the stale socket.
+    let _guard = PROCESS_SPAWN.lock().await;
     drop(std::os::unix::net::UnixListener::bind(&irc).unwrap());
     let server = server::start(config.clone()).await.unwrap();
     let error = server::start(config.clone())
@@ -266,7 +267,6 @@ async fn unix_listeners_replace_only_stale_sockets() {
         "{error:#}"
     );
     assert!(irc.exists(), "live socket kept");
-    let _guard = PROCESS_SPAWN.lock().await;
     server.shutdown().await.unwrap();
     // A regular file or symlink is never removed.
     std::fs::write(&irc, "not a socket").unwrap();
