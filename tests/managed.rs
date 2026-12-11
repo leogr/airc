@@ -1357,19 +1357,23 @@ async fn channel_archive_restores_the_original_history_and_purges_by_identity() 
             .is_err()
     );
     drop(bob);
-    server.shutdown().await.unwrap();
-    let db = rusqlite::Connection::open(&config.database).unwrap();
-    // Simulate 60 elapsed days at the retention predicates without changing
-    // the machine clock or rewriting the original wire frames in storage.
-    let aged = (chrono::Utc::now() - chrono::Duration::days(60))
-        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-    db.execute("UPDATE messages SET time=?1 WHERE channel='#ops'", [&aged])
-        .unwrap();
-    db.execute("UPDATE artifacts SET time=?1 WHERE channel='#ops'", [&aged])
-        .unwrap();
-    drop(db);
+    let server = {
+        // Keep forks serialized until the same socket paths are rebound.
+        let _guard = PROCESS_SPAWN.lock().await;
+        server.shutdown().await.unwrap();
+        let db = rusqlite::Connection::open(&config.database).unwrap();
+        // Simulate 60 elapsed days at the retention predicates without changing
+        // the machine clock or rewriting the original wire frames in storage.
+        let aged = (chrono::Utc::now() - chrono::Duration::days(60))
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        db.execute("UPDATE messages SET time=?1 WHERE channel='#ops'", [&aged])
+            .unwrap();
+        db.execute("UPDATE artifacts SET time=?1 WHERE channel='#ops'", [&aged])
+            .unwrap();
+        drop(db);
 
-    let server = server::start_file(&file).await.unwrap();
+        server::start_file(&file).await.unwrap()
+    };
     let archived = control(&socket, load_status).await;
     assert_eq!(archived["result"]["state"], "archived");
     assert_eq!(archived["result"]["id"], id);

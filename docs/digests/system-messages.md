@@ -70,5 +70,5 @@ wakes and replay. [13](#source-13) [14](#source-14) [15](#source-15) [16](#sourc
 13. <a id="source-13"></a> [src/server/core/system.rs](../../src/server/core/system.rs#L312-L478) — actor targets, store failure and rate tests.
 14. <a id="source-14"></a> [src/server/control.rs](../../src/server/control.rs#L233-L292) — one envelope rule table run through both paths.
 15. <a id="source-15"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L3441-L3857) — wire fan-out, refusals, departed caller, origin forging, restart and JSONL `origin`.
-16. <a id="source-16"></a> [tests/managed.rs](../../tests/managed.rs#L1641-L1851) — reloaded membership, the running `aircd` binary and an archived channel.
+16. <a id="source-16"></a> [tests/managed.rs](../../tests/managed.rs#L1647-L1855) — reloaded membership, the running `aircd` binary and an archived channel.
 17. <a id="source-17"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L1085-L1167) — named wakes and quiet replay of a local record.

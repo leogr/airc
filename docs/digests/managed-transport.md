@@ -1,6 +1,6 @@
 # Managed transport and membership control
 
-Verification: `63a1c94dc1c9fb77beb5b51408ebb8c7523bc9be` and accompanying changes. Re-read cited symbols when behavior changes.
+Verification: `83ff26e015e277b6e5fe28fc09fd166b517e4d66` and accompanying changes. Re-read cited symbols when behavior changes.
 
 [FACT] Server configuration takes exactly one of `listen` and `listen_unix`, and
 for artifacts exactly one of `listen` and `listen_unix`. Unix IRC refuses TLS,
@@ -84,6 +84,12 @@ nothing, later requests add no rows, a stale batch never posts into a
 successor, and startup purges only listed names.
 [9](#source-9) [2](#source-2) [5](#source-5) [10](#source-10)
 
+[FACT] The archive test ages SQLite records between shutdown and its first
+restart, then checks restored history and artifact access, durable purge, and a
+new identity on recreation. Both restarts share a guard with CLI launches to
+prevent a forked child from retaining the old socket locks during rebinding.
+[11](#source-11)
+
 ## Sources
 
 1. <a id="source-1"></a> [src/config.rs](../../src/config.rs#L14-L48) — `MAX_REMOVED_CHANNELS`, `Config` fields; `load_with_digest` at L142-L171, `validate` (Unix/control and `removed_channels` rules) at L173-L356, `unix_path` at L376-L387.
@@ -94,5 +100,6 @@ successor, and startup purges only listed names.
 6. <a id="source-6"></a> [src/client.rs](../../src/client.rs#L25-L134) — Unix endpoint fields, absolute-base loading and `validate`; `artifact_origin`/`http_client` at L1655-L1681.
 7. <a id="source-7"></a> [src/transport.rs](../../src/transport.rs#L42-L59) — `connect_unix`.
 8. <a id="source-8"></a> [src/lib.rs](../../src/lib.rs#L16-L57) — `FEATURES` and `feature_probe`; `features` commands in `src/bin/aircd.rs` and `src/bin/airc.rs`.
-9. <a id="source-9"></a> [tests/managed.rs](../../tests/managed.rs#L122-L1291) — transport, sockets, configuration, probe, control, channel addition, ACL removal and deletion tests.
+9. <a id="source-9"></a> [tests/managed.rs](../../tests/managed.rs#L126-L1263) — transport, sockets, configuration, probe, control, channel addition, ACL removal and deletion tests.
 10. <a id="source-10"></a> [src/store.rs](../../src/store.rs#L64-L150) — `open`, `change_channels`, and `channel_status`. `src/store/channel_lifecycle.rs` implements the schema migration and transitions.
+11. <a id="source-11"></a> [tests/managed.rs](../../tests/managed.rs#L1265-L1518) — `channel_archive_restores_the_original_history_and_purges_by_identity`; `PROCESS_SPAWN`, `spawn` and `restart_file` at L25–L50.
