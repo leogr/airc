@@ -421,8 +421,11 @@ only with its own negotiated capability.
 
 The account record advances on the last registered disconnect, or on an
 orderly server shutdown for connected accounts. An idle timeout, socket write timeout or output-queue disconnect uses the
-connection's last received line as the departure point.
-A crash can leave an older record. The record has no client read position.
+connection's last received line as the departure point. After a crash, a
+surviving checkpoint can become the departure. The server samples the lowest
+last-input sequence across the account's registered connections on periodic
+ticks. The boundary can lag input and count activity seen before the crash.
+The record has no client read position.
 
 With both `airc.dev/catch-up` and `batch` negotiated, each authorized
 CHATHISTORY message at or before that account's departure sequence carries

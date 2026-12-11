@@ -242,19 +242,32 @@ pub(super) fn bind_unix(path: &Path) -> Result<(tokio::net::UnixListener, OwnedS
 }
 
 pub async fn start(config: Config) -> Result<RunningServer> {
-    start_inner(config, None).await
+    start_inner(
+        config,
+        None,
+        #[cfg(test)]
+        None,
+    )
+    .await
 }
 
 /// Start from a configuration file. Only such a server can reload membership,
 /// and its status reports the SHA-256 of the exact file bytes it applied.
 pub async fn start_file(path: &Path) -> Result<RunningServer> {
     let (config, digest) = Config::load_with_digest(path)?;
-    start_inner(config, Some((std::fs::canonicalize(path)?, digest))).await
+    start_inner(
+        config,
+        Some((std::fs::canonicalize(path)?, digest)),
+        #[cfg(test)]
+        None,
+    )
+    .await
 }
 
 async fn start_inner(
     mut config: Config,
     source: Option<(PathBuf, String)>,
+    #[cfg(test)] checkpoint_observer: Option<crate::store::CheckpointObserver>,
 ) -> Result<RunningServer> {
     config.validate()?;
     let baseline = core::reloadable_baseline(&config)?;
@@ -282,6 +295,12 @@ async fn start_inner(
     let artifact_address = http_listener.as_ref().and_then(Listener::tcp);
     let artifact_unix = http_listener.as_ref().and_then(Listener::unix);
     let store = crate::store::Store::open(&config)?;
+    #[cfg(test)]
+    let store = {
+        let mut store = store;
+        store.checkpoint_observer = checkpoint_observer;
+        store
+    };
     let config = Arc::new(config);
     let (tx, mut rx) = mpsc::channel(256);
     let (stop, mut stopping) = watch::channel(false);

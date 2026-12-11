@@ -7,7 +7,7 @@ use crate::{
         CATCH_UP, CATCH_UP_BEFORE, LISTENER_CAP, MAX_TAGS, Message, NICK_REGAIN, STATE_CHANGE_TAG,
         fold, valid_channel, valid_nick,
     },
-    store::{Ban, HistoryVisibility, StageRefusal, Store, Trim, timestamp},
+    store::{Ban, Departure, HistoryVisibility, StageRefusal, Store, Trim, timestamp},
     system as system_protocol,
 };
 use anyhow::{Result, ensure};
@@ -25,6 +25,9 @@ use tokio::sync::{mpsc, watch};
 mod catchup;
 mod pins;
 mod system;
+
+#[cfg(test)]
+mod catchup_tests;
 
 const CAPS: &[&str] = &[
     "sasl",
@@ -103,6 +106,8 @@ struct Client {
     created: Instant,
     active: Instant,
     active_departure: (chrono::DateTime<chrono::Utc>, i64),
+    /// First registered input at this sequence, or the registration boundary.
+    checkpoint_departure: Option<(chrono::DateTime<chrono::Utc>, i64)>,
 }
 #[derive(Default, Clone, Copy)]
 struct Role {
@@ -174,6 +179,9 @@ pub(super) struct State {
     store: Store,
     clients: BTreeMap<u64, Client>,
     channels: BTreeMap<String, Channel>,
+    /// Invalidated on a write failure and reloaded before the next comparison.
+    provisional_departures: Option<BTreeMap<String, Departure>>,
+    last_checkpoint_attempt: Option<Instant>,
     system_rates: system::Rates,
     batch: u64,
     /// Random per process, so a status from a replaced server never matches.
@@ -216,6 +224,8 @@ impl State {
             store,
             clients: BTreeMap::new(),
             channels,
+            provisional_departures: Some(BTreeMap::new()),
+            last_checkpoint_attempt: None,
             system_rates: system::Rates::new(),
             batch: 0,
             incarnation: uuid::Uuid::new_v4().to_string(),
@@ -565,18 +575,23 @@ impl State {
             .clients
             .values()
             .filter(|c| c.registered)
-            .filter_map(|c| c.account.as_deref())
+            .filter_map(|c| c.account.clone())
             .collect();
         let time = chrono::Utc::now();
         for c in self.clients.values() {
             let _ = c.kill.send(true);
         }
-        for account in accounts {
-            self.record_departure(account, time, self.store.latest_message_seq);
+        if !accounts.is_empty() {
+            self.finalize_departures(
+                accounts.iter().map(String::as_str),
+                time,
+                self.store.latest_message_seq,
+            );
         }
     }
 
     pub fn handle(&mut self, event: Event) {
+        let tick = matches!(event, Event::Tick);
         match event {
             Event::Connect {
                 id,
@@ -606,6 +621,7 @@ impl State {
                         created: Instant::now(),
                         active: Instant::now(),
                         active_departure: (chrono::Utc::now(), self.store.latest_message_seq),
+                        checkpoint_departure: None,
                     },
                 );
             }
@@ -622,12 +638,7 @@ impl State {
                 write_timed_out,
             ),
             Event::Message(id, message) if self.clients.contains_key(&id) => {
-                let client = self.clients.get_mut(&id).unwrap();
-                client.active = Instant::now();
-                client.active_departure = (chrono::Utc::now(), self.store.latest_message_seq);
-                if self.command(id, message).is_err() {
-                    self.numeric(id, "400", &["Request could not be completed"]);
-                }
+                self.input(id, message, chrono::Utc::now());
             }
             Event::Tick => {
                 let expired: Vec<_> = self
@@ -698,14 +709,40 @@ impl State {
             }
             _ => {}
         }
-        let dead: Vec<_> = self
-            .clients
-            .iter()
-            .filter(|(_, c)| *c.kill.borrow())
-            .map(|(id, _)| *id)
-            .collect();
-        for id in dead {
-            self.disconnect(id, "Output queue exceeded", true);
+        // A QUIT can itself fill another client's output queue.
+        loop {
+            let dead: Vec<_> = self
+                .clients
+                .iter()
+                .filter(|(_, c)| *c.kill.borrow())
+                .map(|(id, _)| *id)
+                .collect();
+            if dead.is_empty() {
+                break;
+            }
+            for id in dead {
+                self.disconnect(id, "Output queue exceeded", true);
+            }
+        }
+        if tick {
+            self.checkpoint(Instant::now());
+        }
+    }
+
+    fn input(&mut self, id: u64, message: Message, time: chrono::DateTime<chrono::Utc>) {
+        let client = self.clients.get_mut(&id).unwrap();
+        let seq = self.store.latest_message_seq;
+        client.active = Instant::now();
+        client.active_departure = (time, seq);
+        if client.registered
+            && client
+                .checkpoint_departure
+                .is_none_or(|(_, last)| last != seq)
+        {
+            client.checkpoint_departure = Some(client.active_departure);
+        }
+        if self.command(id, message).is_err() {
+            self.numeric(id, "400", &["Request could not be completed"]);
         }
     }
 
@@ -997,7 +1034,9 @@ impl State {
             );
             return;
         }
-        self.clients.get_mut(&id).unwrap().registered = true;
+        let c = self.clients.get_mut(&id).unwrap();
+        c.registered = true;
+        c.checkpoint_departure = Some(c.active_departure);
         self.numeric(id, "001", &["Welcome to AIRC"]);
         self.numeric(id, "002", &["Your host is AIRC"]);
         self.numeric(
@@ -2876,15 +2915,14 @@ mod tests {
         assert!(state.clients.contains_key(&2));
     }
 
-    fn batch_state(lines: &[&str]) -> (State, mpsc::Receiver<String>, tempfile::TempDir) {
-        let directory = tempfile::tempdir().unwrap();
-        let config = Arc::new(Config {
+    pub(super) fn batch_config(directory: &std::path::Path) -> Config {
+        Config {
             server_name: "test.airc".into(),
             listen: Some("127.0.0.1:0".parse().unwrap()),
             listen_unix: None,
             control_unix: None,
             membership_generation: None,
-            database: directory.path().join("state.db"),
+            database: directory.join("state.db"),
             allow_insecure: false,
             allow_private_messages: false,
             removed_channels: Vec::new(),
@@ -2905,7 +2943,12 @@ mod tests {
                 moderated: false,
             }],
             artifacts: None,
-        });
+        }
+    }
+
+    fn batch_state(lines: &[&str]) -> (State, mpsc::Receiver<String>, tempfile::TempDir) {
+        let directory = tempfile::tempdir().unwrap();
+        let config = Arc::new(batch_config(directory.path()));
         let store = Store::open(&config).unwrap();
         let mut state = State::new(config, store).unwrap();
         let (out, output) = mpsc::channel(64);

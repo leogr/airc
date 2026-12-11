@@ -1,6 +1,6 @@
 # Storage, transport and server lifecycle
 
-Verification: `63a1c94dc1c9fb77beb5b51408ebb8c7523bc9be` and accompanying changes. Re-read cited symbols when behavior changes.
+Verification: `c13f980c7909745a8663f7d2ce35a5b013df6b88` and accompanying changes for departures and checkpoints. Baseline for other facts: `63a1c94dc1c9fb77beb5b51408ebb8c7523bc9be` and accompanying changes.
 
 [FACT] Strict TOML configuration validates identifiers, account/channel references,
 resource limits and remote plaintext opt-ins before listeners start. Relative
@@ -87,21 +87,30 @@ moderation, restart persistence and TLS trust/hostname rejection. A state-actor
 test verifies a full output queue cancels the slow client while a draining peer
 continues receiving. [8](#source-8) [9](#source-9) [10](#source-10)
 
-[FACT] Schema 8 adds account departure records and per-channel retention markers. A departure stores UTC time and a global message sequence, including when that sequence is no longer retained.
-[28](#source-28)
+[FACT] Schema 8 adds departures and per-channel retention markers. Schema 9
+adds one provisional checkpoint per account. Startup promotes surviving
+checkpoints and clears them in the opening transaction. Both fields survive
+promotion, including sequences whose message rows expired. [4](#source-4) [28](#source-28)
+
+[FACT] On ticks at least ten seconds apart, the actor batches changed sequence
+pairs using the lowest registered-session last-input sequence, with ties by
+connection ID. The stored UTC persists on a sequence tie. Final departures
+replace the completed pair and clear the checkpoint atomically. After a write
+error the next eligible tick rereads the table, promoting survivors for offline
+accounts. [28](#source-28) [29](#source-29) [30](#source-30) [31](#source-31)
 
 ## Sources
 
 1. <a id="source-1"></a> [src/config.rs](../../src/config.rs#L133-L332) — `load_with_digest` and `validate`; authentication/access at L334-L349, token generation and private writes at L365-L394.
-2. <a id="source-2"></a> [src/server/mod.rs](../../src/server/mod.rs#L238-L388) — `start`/`start_inner`; `RunningServer` at L91–128 and `session` at L414–487.
-3. <a id="source-3"></a> [src/server/core.rs](../../src/server/core.rs#L80-L748) — session roles, batch state, event handling, timeouts, pruning and output queues.
-4. <a id="source-4"></a> [src/store.rs](../../src/store.rs#L69-L129) — `open` and schema ownership. `commit` at L263–312, history index selection and decoding at L401–449, periodic pruning at L469–486.
+2. <a id="source-2"></a> [src/server/mod.rs](../../src/server/mod.rs#L244-L413) — `start`/`start_inner`; `RunningServer` at L91–128 and `session` at L433–507.
+3. <a id="source-3"></a> [src/server/core.rs](../../src/server/core.rs#L80-L785) — session roles, batch state, event handling, timeouts, pruning and output queues.
+4. <a id="source-4"></a> [src/store.rs](../../src/store.rs#L91-L162) — `open` and schema ownership. `commit` at L276–325, history index selection and decoding at L415–463, periodic pruning at L482–496.
 5. <a id="source-5"></a> [src/server/core.rs](../../src/server/core.rs#L2562-L2636) — ACL checks, persistence and broadcast in `artifact`.
 6. <a id="source-6"></a> [src/transport.rs](../../src/transport.rs#L11-L107) — TLS acceptor and verified connection.
 7. <a id="source-7"></a> [src/server/http.rs](../../src/server/http.rs#L25-L186) — routes, authentication, transfer limits and response headers.
 8. <a id="source-8"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L701-L788) — artifact ACL, moderation and size tests.
 9. <a id="source-9"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L1111-L1249) — persistent topic/moderation and TLS rejection tests.
-10. <a id="source-10"></a> [src/server/core.rs](../../src/server/core.rs#L2815-L2877) — slow output isolation test.
+10. <a id="source-10"></a> [src/server/core.rs](../../src/server/core.rs#L2854-L2916) — `slow_output_disconnects_only_that_client`.
 11. <a id="source-11"></a> [src/bin/aircd.rs](../../src/bin/aircd.rs#L69-L145) — `init` private directory, credentials and configuration creation.
 12. <a id="source-12"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L1432-L1527) — schema-1 migration retains history, topic/moderation and artifacts; newer schema refusal preserves data.
 13. <a id="source-13"></a> [src/server/core.rs](../../src/server/core.rs#L125-L166) — persisted channel and ban state loading.
@@ -120,4 +129,7 @@ continues receiving. [8](#source-8) [9](#source-9) [10](#source-10)
 25. <a id="source-25"></a> [src/store/channel_lifecycle.rs](../../src/store/channel_lifecycle.rs#L9-L152) — `migrate`, `archive` and `apply` implement lifecycle and protected row retention.
 26. <a id="source-26"></a> [src/store.rs](../../src/store.rs#L699-L785) — schema-6 reopen and interleaved ordinals regression.
 27. <a id="source-27"></a> [src/store/system.rs](../../src/store/system.rs#L11-L77) — schema-7 migration and independent retained kinds.
-28. <a id="source-28"></a> [src/store/catchup.rs](../../src/store/catchup.rs#L6-L64) — CATCHUP server behavior, verified at `3d9123e5` and accompanying changes.
+28. <a id="source-28"></a> [src/store/catchup.rs](../../src/store/catchup.rs#L7-L141) — migrations, startup recovery, checkpoints and departure storage.
+29. <a id="source-29"></a> [src/server/core/catchup.rs](../../src/server/core/catchup.rs#L15-L125) — `record_last_departure`, `finalize_departures`, `checkpoint` and `checkpoint_departures`.
+30. <a id="source-30"></a> [src/server/core.rs](../../src/server/core.rs#L573-L747) — `shutdown`, tick ordering and `input`; `register` seeds the first pair at L1022–1041.
+31. <a id="source-31"></a> [src/store/catchup.rs](../../src/store/catchup.rs#L210-L224) — `finalize` upserts the exact or promoted departure and clears its checkpoint.

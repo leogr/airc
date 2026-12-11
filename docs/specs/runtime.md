@@ -5,15 +5,26 @@ tasks use bounded channels; each client has an independent output queue and
 write deadline. A full queue disconnects that client. Partial input frames retain
 their read future across concurrent output. [1](#source-1)
 
-[FACT] SQLite schema 8 stores account departure records, channel lifecycle,
+[FACT] SQLite schema 9 stores account departures and checkpoints, channel lifecycle,
 protected member and SYSTEM history, topics/moderation, bans, shared pins,
 artifacts with their owner and
 publishing message, and unannounced
 staged artifacts that expire after 10 minutes. Older schemas upgrade
-transactionally while retaining existing data. Older binaries refuse a schema-8
+transactionally while retaining existing data. Older binaries refuse a schema-9
 database, so a rollback needs a backup taken before the upgrade. A pin is
 deleted in the same transaction as its original message or channel.
 [1](#source-1) [14](#source-14) [15](#source-15)
+
+[FACT] The last registered disconnect or orderly shutdown records an actual
+departure. During a connection, the server saves provisional checkpoints
+separately, using the lowest last-input message sequence across the account's
+registered sessions. On startup it promotes surviving checkpoints to departures.
+Live catch-up and history use the completed departure while sessions are active.
+[1](#source-1)
+
+[DERIVED] After a crash, the reported boundary can lag an account's latest input
+and overcount subsequent activity. History still recovers from saved msgids
+within retention limits. [1](#source-1) [4](#source-4)
 
 [FACT] Outbound
 queues and history pages are bounded by encoded bytes as well as counts.

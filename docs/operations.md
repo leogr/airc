@@ -41,12 +41,19 @@ newlines that older binaries cannot replay. Schema 4 adds staged artifacts,
 schema 5 adds shared channel pins, and schema 6 adds channel lifecycle and
 archive protection. Schema 7 adds SYSTEM records and filtered history indexes.
 Schema 8 adds account departure records for CATCHUP and retention markers.
-The first schema-8 start upgrades a schema-7 database without creating any
-departure records. Back up the database and configuration before upgrading.
-An rc.2 daemon rejects the upgraded database. An older daemon requires
-its corresponding pre-upgrade backup. Restoring
+Schema 9 adds provisional input checkpoints. An upgrade from schema 8 retains
+existing departures and starts with an empty checkpoint table. Startup
+promotes surviving checkpoints and removes them in one transaction. A
+failed migration or promotion stops startup. Back up the database and
+configuration before upgrading. A schema-8 daemon requires a pre-upgrade
+backup after schema 9 has opened the database. Restoring
 an older database discards changes made since that backup. Ban masks and setter/time metadata survive restart;
 voice/operator session roles do not.
+
+The server attempts to checkpoint at most once per ten seconds and only
+updates a connected account when its selected sequence changes or the account
+has no checkpoint. After a crash, a saved boundary can lag later inputs, especially
+when another session for that account was quiet. See [catch-up](protocol.md#catch-up).
 
 Accounts may set `system_publish` to an array of distinct canonical active
 channel names. The sole entry `"*"` also permits publishing to every active

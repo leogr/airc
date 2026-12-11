@@ -121,6 +121,6 @@ environment, show gaps and wrapped stdout, with fake adapters and launchers. [6]
 13. <a id="source-13"></a> [integrations/claude-plugin/scripts/airc-delivery](../../integrations/claude-plugin/scripts/airc-delivery#L1-L103) — launcher and its resubscribe loop, run by `monitors/monitors.json`.
 14. <a id="source-14"></a> [tests/claude_plugin.rs](../../tests/claude_plugin.rs#L1-L495) — launcher tests with a fake `airc`: reconnect, same-epoch refusals, unreadable epoch, termination while polling or in the grace.
 15. <a id="source-15"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L2816-L2901) — `subscribe_wrap_splits_long_stdout_lines_into_continuations`.
-16. <a id="source-16"></a> [src/server/core/catchup.rs](../../src/server/core/catchup.rs#L36-L149) — CATCHUP server behavior, verified at `3d9123e5` and accompanying changes.
-17. <a id="source-17"></a> [src/server/core.rs](../../src/server/core.rs#L2423-L2440) — history-side departure marker, verified at `3662632` and accompanying changes.
+16. <a id="source-16"></a> [src/server/core/catchup.rs](../../src/server/core/catchup.rs#L127-L238) — `catchup` and `catchup_frames`, verified at `c13f980c7909745a8663f7d2ce35a5b013df6b88` and accompanying changes.
+17. <a id="source-17"></a> [src/server/core.rs](../../src/server/core.rs#L2464-L2477) — history-side departure marker, verified at `c13f980c7909745a8663f7d2ce35a5b013df6b88` and accompanying changes.
 18. <a id="source-18"></a> [src/agent_session/catchup.rs](../../src/agent_session/catchup.rs#L133-L237) — named catch-up behavior, verified at `f3eac0e` and accompanying changes.

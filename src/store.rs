@@ -8,14 +8,21 @@ mod history;
 mod pins;
 mod system;
 
+pub(crate) use catchup::Departure;
 pub(crate) use history::{HistoryVisibility, Trim, timestamp};
 pub(crate) use pins::PinChange;
+
+#[cfg(test)]
+pub(crate) type CheckpointObserver =
+    tokio::sync::mpsc::Sender<std::collections::BTreeMap<String, Departure>>;
 
 pub struct Store {
     db: Connection,
     retention: usize,
     days: u32,
     pub(crate) latest_message_seq: i64,
+    #[cfg(test)]
+    pub(crate) checkpoint_observer: Option<CheckpointObserver>,
 }
 
 /// History index row: selection never decodes message bodies.
@@ -96,7 +103,7 @@ impl Store {
         // Version 3 adds no columns: it marks rows that may hold multiline text,
         // which older binaries cannot replay, so they refuse the database.
         // Version 4 adds staged artifacts and artifact owner/message columns.
-        ensure!(version <= 8, "database schema is newer than this binary");
+        ensure!(version <= 9, "database schema is newer than this binary");
         db.execute_batch("PRAGMA locking_mode=EXCLUSIVE; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;")?;
         let tx = db.transaction()?;
         tx.execute_batch("CREATE TABLE IF NOT EXISTS messages (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, channel TEXT NOT NULL, time TEXT NOT NULL, message TEXT NOT NULL);
@@ -125,7 +132,11 @@ impl Store {
         if version < 8 {
             catchup::migrate(&tx)?;
         }
-        tx.execute_batch("PRAGMA user_version=8;")?;
+        if version < 9 {
+            catchup::install_checkpoints(&tx)?;
+        }
+        catchup::recover_checkpoints(&tx)?;
+        tx.execute_batch("PRAGMA user_version=9;")?;
         // Expired staged rows never become visible; drop them with their bytes.
         tx.execute("DELETE FROM staged WHERE expires < ?1", [now()])?;
         // Startup honors the same explicit deletion intent as reload, so a
@@ -144,6 +155,8 @@ impl Store {
             latest_message_seq,
             retention: config.limits.history_per_channel,
             days: config.limits.history_days,
+            #[cfg(test)]
+            checkpoint_observer: None,
         })
     }
 
@@ -186,7 +199,7 @@ impl Store {
         Ok(loaded)
     }
 
-    /// Fault injection for staging tests only.
+    /// Execute fixture SQL and inject store failures in tests.
     #[cfg(test)]
     pub(crate) fn execute_for_test(&self, sql: &str) -> Result<()> {
         self.db.execute_batch(sql)?;
@@ -804,6 +817,7 @@ mod tests {
     }
 
     fn schema_seven(store: &Store) {
+        schema_eight(store);
         store
             .db
             .execute_batch(
@@ -813,6 +827,13 @@ mod tests {
              ALTER TABLE channels DROP COLUMN system_pruned_seq;
              PRAGMA user_version=7;",
             )
+            .unwrap();
+    }
+
+    fn schema_eight(store: &Store) {
+        store
+            .db
+            .execute_batch("DROP TABLE account_checkpoints; PRAGMA user_version=8;")
             .unwrap();
     }
 
@@ -1084,7 +1105,7 @@ mod tests {
             .db
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 8);
+        assert_eq!(version, 9);
     }
 
     #[test]
@@ -1310,6 +1331,146 @@ mod tests {
     }
 
     #[test]
+    fn catchup_migrates_schema_eight_and_promotes_checkpoints_atomically() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = config(dir.path());
+        config.channels.push(crate::config::Channel {
+            name: "#work".into(),
+            members: vec!["alice".into()],
+            operators: vec![],
+            moderated: false,
+        });
+        config.limits.history_per_channel = 2;
+        let mut store = Store::open(&config).unwrap();
+        let old = Departure {
+            time: "2026-01-01T00:00:00.000Z".into(),
+            seq: 0,
+        };
+        store
+            .finalize_departures([("alice", &old), ("offline", &old)])
+            .unwrap();
+        for _ in 0..3 {
+            store.append("#work", &mut message("alice"), None).unwrap();
+        }
+        schema_eight(&store);
+        drop(store);
+
+        let mut store = Store::open(&config).unwrap();
+        assert_eq!(store.latest_message_seq, 3);
+        assert_eq!(store.departure("alice").unwrap(), Some(old.clone()));
+        assert!(store.departure("first-login").unwrap().is_none());
+        assert!(store.checkpoints().unwrap().is_empty());
+        let saved = Departure {
+            time: "2026-01-02T00:00:00.000Z".into(),
+            seq: 2,
+        };
+        let checkpoints = std::collections::BTreeMap::from([
+            ("alice".into(), saved.clone()),
+            ("first-login".into(), saved.clone()),
+        ]);
+        store.checkpoint_departures(&checkpoints, &[]).unwrap();
+        store
+            .execute_for_test(
+                "CREATE TRIGGER fail_recovery BEFORE DELETE ON account_checkpoints
+             BEGIN SELECT RAISE(ABORT,'checkpoint recovery failed'); END;",
+            )
+            .unwrap();
+        drop(store);
+
+        assert!(Store::open(&config).is_err());
+        {
+            let db = Connection::open(&config.database).unwrap();
+            let counts: (i64, i64) = db
+                .query_row(
+                    "SELECT (SELECT COUNT(*) FROM account_departures WHERE seq=0),
+                        (SELECT COUNT(*) FROM account_checkpoints WHERE seq=2)",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!(counts, (2, 2));
+            assert_eq!(
+                db.query_row("SELECT COUNT(*) FROM account_departures", [], |row| row
+                    .get::<_, i64>(0))
+                    .unwrap(),
+                2
+            );
+            db.execute_batch("DROP TRIGGER fail_recovery;").unwrap();
+        }
+        for _ in 0..2 {
+            let store = Store::open(&config).unwrap();
+            assert!(store.checkpoints().unwrap().is_empty());
+            assert_eq!(store.departure("alice").unwrap(), Some(saved.clone()));
+            assert_eq!(store.departure("first-login").unwrap(), Some(saved.clone()));
+            assert_eq!(store.departure("offline").unwrap(), Some(old.clone()));
+            assert!(store.departure("never-connected").unwrap().is_none());
+            let marker = store
+                .db
+                .query_row(
+                    "SELECT member_pruned_seq FROM channels WHERE name='#work'",
+                    [],
+                    |row| row.get::<_, i64>(0),
+                )
+                .unwrap();
+            assert_eq!(marker, 1);
+            assert_eq!(
+                store
+                    .history("#work")
+                    .unwrap()
+                    .iter()
+                    .map(|row| row.seq)
+                    .collect::<Vec<_>>(),
+                [2, 3]
+            );
+            assert_eq!(store.latest_message_seq, 3);
+        }
+        let mut store = Store::open(&config).unwrap();
+        store.append("#work", &mut message("alice"), None).unwrap();
+        assert_eq!(store.latest_message_seq, 4);
+    }
+
+    #[test]
+    #[ignore = "manual WAL/FULL write-cost measurement"]
+    fn catchup_checkpoint_write_cost() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = config(dir.path());
+        config.channels.push(crate::config::Channel {
+            name: "#work".into(),
+            members: vec!["alice".into()],
+            operators: vec![],
+            moderated: false,
+        });
+        let mut store = Store::open(&config).unwrap();
+        let mut payload = message("alice");
+        store.append("#work", &mut message("alice"), None).unwrap();
+        let mut rows: std::collections::BTreeMap<_, _> = (0..4096)
+            .map(|index| {
+                (
+                    format!("account{index}"),
+                    Departure {
+                        time: now(),
+                        seq: 1,
+                    },
+                )
+            })
+            .collect();
+        store.checkpoint_departures(&rows, &[]).unwrap();
+        for row in rows.values_mut() {
+            row.seq = 2;
+        }
+        let start = std::time::Instant::now();
+        store.checkpoint_departures(&rows, &[]).unwrap();
+        let batch = start.elapsed();
+        let start = std::time::Instant::now();
+        store.append("#work", &mut payload, None).unwrap();
+        let message = start.elapsed();
+        assert_eq!(store.checkpoints().unwrap(), rows);
+        eprintln!(
+            "WAL/FULL checkpoint batch (4096 updated rows): {batch:?}; message commit: {message:?}"
+        );
+    }
+
+    #[test]
     fn schema_four_adds_staging_and_artifact_ownership() {
         let dir = tempfile::tempdir().unwrap();
         let store = open(dir.path());
@@ -1317,7 +1478,7 @@ mod tests {
             .db
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 8);
+        assert_eq!(version, 9);
         drop(store);
         // Opening the migrated database again leaves the schema intact.
         let store = open(dir.path());

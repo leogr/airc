@@ -2,6 +2,7 @@ use super::{HistoryVisibility, Store};
 use crate::protocol::Message;
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, params};
+use std::collections::BTreeMap;
 
 pub(super) fn migrate(db: &Connection) -> Result<()> {
     db.execute_batch(
@@ -20,9 +21,30 @@ pub(super) fn migrate(db: &Connection) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn install_checkpoints(db: &Connection) -> Result<()> {
+    db.execute_batch(
+        "CREATE TABLE account_checkpoints (
+             account TEXT NOT NULL PRIMARY KEY, time TEXT NOT NULL, seq INTEGER NOT NULL
+         );",
+    )?;
+    Ok(())
+}
+
+/// Called only inside the opening transaction, with exclusive store ownership.
+pub(super) fn recover_checkpoints(db: &Connection) -> Result<()> {
+    db.execute_batch(
+        "INSERT INTO account_departures(account,time,seq)
+         SELECT account,time,seq FROM account_checkpoints WHERE true
+         ON CONFLICT(account) DO UPDATE SET time=excluded.time,seq=excluded.seq;
+         DELETE FROM account_checkpoints;",
+    )?;
+    Ok(())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Departure {
     pub time: String,
-    seq: i64,
+    pub seq: i64,
 }
 
 impl Departure {
@@ -39,13 +61,67 @@ pub(crate) struct ChannelCatchup {
 }
 
 impl Store {
-    pub(crate) fn record_departure(&self, account: &str, time: &str, seq: i64) -> Result<()> {
-        self.db.execute(
-            "INSERT INTO account_departures(account,time,seq) VALUES (?1,?2,?3)
-             ON CONFLICT(account) DO UPDATE SET time=excluded.time,seq=excluded.seq",
-            params![account, time, seq],
-        )?;
+    pub(crate) fn finalize_departures<'a>(
+        &mut self,
+        departures: impl IntoIterator<Item = (&'a str, &'a Departure)>,
+    ) -> Result<()> {
+        let tx = self.db.transaction()?;
+        finalize(&tx, departures)?;
+        tx.commit()?;
         Ok(())
+    }
+
+    pub(crate) fn checkpoints(&self) -> Result<BTreeMap<String, Departure>> {
+        let mut query = self
+            .db
+            .prepare("SELECT account,time,seq FROM account_checkpoints")?;
+        let rows = query.query_map([], |row| {
+            Ok((
+                row.get(0)?,
+                Departure {
+                    time: row.get(1)?,
+                    seq: row.get(2)?,
+                },
+            ))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub(crate) fn checkpoint_departures(
+        &mut self,
+        changed: &BTreeMap<String, Departure>,
+        offline: &[(&str, &Departure)],
+    ) -> Result<()> {
+        let tx = self.db.transaction()?;
+        if !changed.is_empty() {
+            let mut upsert = tx.prepare(
+                "INSERT INTO account_checkpoints(account,time,seq) VALUES (?1,?2,?3)
+                 ON CONFLICT(account) DO UPDATE SET time=excluded.time,seq=excluded.seq",
+            )?;
+            for (account, sample) in changed {
+                upsert.execute(params![account, sample.time, sample.seq])?;
+            }
+        }
+        if !offline.is_empty() {
+            finalize(&tx, offline.iter().copied())?;
+        }
+        tx.commit()?;
+        #[cfg(test)]
+        if let Some(observer) = &self.checkpoint_observer {
+            observer
+                .try_send(changed.clone())
+                .expect("checkpoint test observer must keep up");
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn record_departure(&mut self, account: &str, time: &str, seq: i64) -> Result<()> {
+        let departure = Departure {
+            time: time.to_owned(),
+            seq,
+        };
+        self.finalize_departures([(account, &departure)])
     }
 
     pub(crate) fn departure(&self, account: &str) -> Result<Option<Departure>> {
@@ -129,4 +205,20 @@ impl Store {
         }
         Ok(result)
     }
+}
+
+fn finalize<'a>(
+    db: &Connection,
+    departures: impl IntoIterator<Item = (&'a str, &'a Departure)>,
+) -> Result<()> {
+    let mut upsert = db.prepare(
+        "INSERT INTO account_departures(account,time,seq) VALUES (?1,?2,?3)
+         ON CONFLICT(account) DO UPDATE SET time=excluded.time,seq=excluded.seq",
+    )?;
+    let mut clear = db.prepare("DELETE FROM account_checkpoints WHERE account=?1")?;
+    for (account, departure) in departures {
+        upsert.execute(params![account, departure.time, departure.seq])?;
+        clear.execute([account])?;
+    }
+    Ok(())
 }

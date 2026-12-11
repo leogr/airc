@@ -105,8 +105,11 @@ The server sends changes and JOIN snapshots to capable peers in shared
 channels. JSONL v2 exposes negotiated support and peer frames. [16](#source-16)
 [17](#source-17) [18](#source-18)
 
-[FACT] The server records the authenticated account’s last registered departure and records connected accounts at orderly shutdown. An idle timeout, socket write timeout or output-queue disconnect uses the last input snapshot.
-[19](#source-19) [20](#source-20)
+[FACT] CATCHUP and opted-in history use the same completed departure.
+Following startup recovery that departure can be a promoted input checkpoint.
+Named recovery fetches history by saved per-channel msgids independently of
+that boundary and lists fetched mentions at or before it separately.
+[19](#source-19) [20](#source-20) [21](#source-21) [22](#source-22) [23](#source-23)
 
 [FACT] On catch-up-capable servers, named recovery makes fetched chat history quiet, buffers live traffic through one CATCHUP response, and records the notice after replaying that live traffic. Without the capability it keeps legacy replay behavior.
 [21](#source-21)
@@ -132,6 +135,8 @@ channels. JSONL v2 exposes negotiated support and peer frames. [16](#source-16)
 16. <a id="source-16"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L1300-L1337) — `ListenerPresence` and `serve` calls at L1695 and L1707. Listener flag verified at `e33a00e8` and accompanying changes.
 17. <a id="source-17"></a> [src/server/core.rs](../../src/server/core.rs#L2167-L2231) — registration check, connection state and peer snapshots.
 18. <a id="source-18"></a> [src/client.rs](../../src/client.rs#L420-L453) — incoming JOIN filter and reader filter at L521–523; negotiation result in `frontend_with_system` at L756.
-19. <a id="source-19"></a> [src/server/core/catchup.rs](../../src/server/core/catchup.rs#L10-L33) — CATCHUP server behavior, verified at `3d9123e5` and accompanying changes.
-20. <a id="source-20"></a> [src/server/mod.rs](../../src/server/mod.rs#L449-L486) — socket write timeout disposition, verified at `3662632` and accompanying changes.
+19. <a id="source-19"></a> [src/server/core/catchup.rs](../../src/server/core/catchup.rs#L150-L175) — `catchup_frames` reads the completed departure. Verified at `c13f980c7909745a8663f7d2ce35a5b013df6b88` and accompanying changes.
+20. <a id="source-20"></a> [src/server/core.rs](../../src/server/core.rs#L2464-L2477) — the same lookup in `history`, verified at `c13f980c7909745a8663f7d2ce35a5b013df6b88` and accompanying changes.
 21. <a id="source-21"></a> [src/agent_session/history.rs](../../src/agent_session/history.rs#L473-L800) — logical fallback classification and named catch-up behavior, verified at `f3eac0e` and accompanying changes.
+22. <a id="source-22"></a> [Storage and server lifecycle](storage.md#source-28) — checkpoint promotion.
+23. <a id="source-23"></a> [src/agent_session/catchup.rs](../../src/agent_session/catchup.rs#L133-L175) — `render`, report counts and older mentions.

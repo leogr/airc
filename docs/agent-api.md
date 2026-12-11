@@ -322,6 +322,9 @@ The notice names the account departure time, retained per-channel counts,
 mentions, and any incomplete history. Multiline history counts as one message
 even when it arrives as fallback lines. Direct messages are excluded. Fetched
 mentions marked by the server as preceding the departure appear separately.
+After a server crash, the departure may come from a saved input checkpoint.
+An older checkpoint can increase the reported counts. The client continues
+to fetch retained history from its saved channel msgids.
 With no departure record, counts come from the fetched history after the
 saved position, or one latest page without a saved position. If the server
 refuses the report, the notice identifies the fallback. The account departure

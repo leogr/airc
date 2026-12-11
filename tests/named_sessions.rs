@@ -588,7 +588,7 @@ async fn catchup_counts_initial_history_without_a_departure_and_stays_quiet_with
 }
 
 #[tokio::test]
-async fn catchup_lists_pre_departure_mentions_with_and_without_saved_positions() {
+async fn catchup_lists_pre_checkpoint_mentions_with_and_without_saved_positions() {
     for saved in [false, true] {
         let mut f = Fixture::new();
         f.config.limits.history_per_channel = 64;
@@ -624,10 +624,11 @@ async fn catchup_lists_pre_departure_mentions_with_and_without_saved_positions()
                 .unwrap();
             }
             db.execute(
-                "INSERT INTO account_departures(account,time,seq) SELECT 'alice',?1,seq FROM messages WHERE id=?2
-                 ON CONFLICT(account) DO UPDATE SET time=excluded.time,seq=excluded.seq",
+                "INSERT INTO account_checkpoints(account,time,seq)
+                 SELECT 'alice',?1,seq FROM messages WHERE id=?2",
                 rusqlite::params![time, seeded[0]],
-            ).unwrap();
+            )
+            .unwrap();
         }
         let server = f.start().await;
         f.connect(&server).await;
@@ -667,6 +668,11 @@ async fn catchup_lists_pre_departure_mentions_with_and_without_saved_positions()
             "{full}"
         );
         assert!(full.contains(&shared(&seeded[after as usize])), "{full}");
+        let history = f.ok(&["read", "trial"]).await;
+        assert!(
+            history.contains("history") && history.contains("@alice tied timestamp"),
+            "{history}"
+        );
         f.ok(&["disconnect", "trial"]).await;
         server.shutdown().await.unwrap();
     }

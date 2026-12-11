@@ -275,6 +275,9 @@ On a server advertising `airc.dev/catch-up`, fetched history stays quiet in
 summarizes retained channel activity since the account's last departure and
 lists references. A multiline mention uses one shared reference. It excludes
 direct messages and can mark incomplete history.
+After a server crash, the departure can be a saved input checkpoint. It can
+lag the latest input and increase the reported counts. Quiet history still
+recovers from saved channel msgids within retention limits.
 Use the notice's `airc catch-up SESSION REPORT-ID` command for its full list,
 and `airc show SESSION REF` for a single message. Use the channel named
 in the report with `--channel` if the reference is no longer local. Apply
