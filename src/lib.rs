@@ -57,3 +57,8 @@ pub fn feature_probe() -> serde_json::Value {
         "features": FEATURES,
     })
 }
+
+// Until exec, a forked child can keep another test's socket lock alive.
+// Serialize library test process launches with the immediate rebind assertion.
+#[cfg(all(test, unix))]
+pub(crate) static TEST_PROCESS_SPAWN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());

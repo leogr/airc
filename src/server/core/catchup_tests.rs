@@ -636,16 +636,19 @@ mod process {
                     .unwrap();
             }
             let listener = UnixListener::bind(dir.path().join("control.sock")).unwrap();
-            let mut child = Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "--exact",
-                    "server::core::catchup_tests::process::checkpoint_child",
-                    "--nocapture",
-                ])
-                .env(CHILD_DIRECTORY, dir.path())
-                .kill_on_drop(true)
-                .spawn()
-                .unwrap();
+            let mut child = {
+                let _guard = crate::TEST_PROCESS_SPAWN.lock().await;
+                Command::new(std::env::current_exe().unwrap())
+                    .args([
+                        "--exact",
+                        "server::core::catchup_tests::process::checkpoint_child",
+                        "--nocapture",
+                    ])
+                    .env(CHILD_DIRECTORY, dir.path())
+                    .kill_on_drop(true)
+                    .spawn()
+                    .unwrap()
+            };
             let (control, _) = timeout(IO_DEADLINE, listener.accept())
                 .await
                 .unwrap()

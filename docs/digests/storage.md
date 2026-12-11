@@ -99,6 +99,11 @@ replace the completed pair and clear the checkpoint atomically. After a write
 error the next eligible tick rereads the table, promoting survivors for offline
 accounts. [28](#source-28) [29](#source-29) [30](#source-30) [31](#source-31)
 
+[FACT] The library's socket-ownership test holds a shared guard from the first
+bind through immediate reacquisition. The checkpoint child and shell-word
+tests acquire the same guard when launching processes.
+[32](#source-32) [33](#source-33) [34](#source-34)
+
 ## Sources
 
 1. <a id="source-1"></a> [src/config.rs](../../src/config.rs#L133-L332) — `load_with_digest` and `validate`; authentication/access at L334-L349, token generation and private writes at L365-L394.
@@ -133,3 +138,6 @@ accounts. [28](#source-28) [29](#source-29) [30](#source-30) [31](#source-31)
 29. <a id="source-29"></a> [src/server/core/catchup.rs](../../src/server/core/catchup.rs#L15-L125) — `record_last_departure`, `finalize_departures`, `checkpoint` and `checkpoint_departures`.
 30. <a id="source-30"></a> [src/server/core.rs](../../src/server/core.rs#L573-L747) — `shutdown`, tick ordering and `input`; `register` seeds the first pair at L1022–1041.
 31. <a id="source-31"></a> [src/store/catchup.rs](../../src/store/catchup.rs#L210-L224) — `finalize` upserts the exact or promoted departure and clears its checkpoint.
+32. <a id="source-32"></a> [src/server/mod.rs](../../src/server/mod.rs#L598-L614) — `socket_ownership_is_serialized_by_a_stable_lock`; shared `TEST_PROCESS_SPAWN` in `src/lib.rs:61–64`. Guard verified at `c584ea4e3f77bcda64aa054191d611a582736ecc` and accompanying changes.
+33. <a id="source-33"></a> [src/server/core/catchup_tests.rs](../../src/server/core/catchup_tests.rs#L638-L651) — process-death parent acquires the guard for each child launch.
+34. <a id="source-34"></a> [src/agent_session/delivery.rs](../../src/agent_session/delivery.rs#L865-L876) — `shell_words_never_expand_split_or_execute` guards each shell invocation.

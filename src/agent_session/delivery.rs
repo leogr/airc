@@ -864,11 +864,14 @@ mod tests {
         assert_eq!(shell_word(""), "''");
         // A POSIX shell turns each word back into exactly the original bytes.
         for text in ["/a b", "/it's", "/$(touch pwned)`touch pwned`", "/q\"\\'"] {
-            let out = std::process::Command::new("sh")
-                .args(["-c", &format!("printf %s {}", shell_word(text))])
-                .current_dir(std::env::temp_dir())
-                .output()
-                .unwrap();
+            let out = {
+                let _guard = crate::TEST_PROCESS_SPAWN.blocking_lock();
+                std::process::Command::new("sh")
+                    .args(["-c", &format!("printf %s {}", shell_word(text))])
+                    .current_dir(std::env::temp_dir())
+                    .output()
+                    .unwrap()
+            };
             assert_eq!(String::from_utf8(out.stdout).unwrap(), text);
         }
         assert!(valid_store("/srv/a b'c", "space"));

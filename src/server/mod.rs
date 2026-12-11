@@ -599,6 +599,7 @@ mod tests {
     async fn socket_ownership_is_serialized_by_a_stable_lock() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("irc.sock");
+        let _guard = crate::TEST_PROCESS_SPAWN.lock().await;
         let first = bind_unix(&path).unwrap();
         // A second starter cannot even inspect or replace the path meanwhile.
         let error = bind_unix(&path).err().expect("second owner refused");
