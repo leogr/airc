@@ -122,9 +122,10 @@ retention can report a gap). A busy thread given a burst that fits therefore
 receives the held batch, then one consolidated batch; a larger backlog takes
 more. Idle is not reserved, so this is backpressure, not a queue cap.
 [8](#source-8) [11](#source-11)
-They renew bounded idle requests and stop on errors/disconnects. Agent turn
-scheduling remains the harness's responsibility. Status exposes only the worker's
-current registration; optional private handle bookkeeping never proves a wake.
+
+[FACT] Named waiters renew bounded idle requests and stop on errors or disconnects.
+The harness handles agent turn scheduling. Status exposes the worker's current
+registration. Optional private handle bookkeeping records the job handle.
 [4](#source-4) [7](#source-7)
 
 [FACT] Optional Codex app-server delivery starts input on an idle loaded thread

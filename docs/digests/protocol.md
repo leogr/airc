@@ -1,6 +1,6 @@
 # Protocol and permissions
 
-Verification: `746c56ea0381d96ebec93f9660011236794b2d40` and accompanying changes. Re-read cited symbols when behavior changes. Citations re-read at `c13f980c`.
+Verification: `fd7cdbb28dc0ed1b7515aa93742d488a6be03f70` and accompanying release changes.
 
 [FACT] The parser accepts UTF-8, bounds the non-tag IRC message to 512 bytes,
 limits parameters to 15, decodes tag escapes, and rejects embedded CR/LF/NUL.
@@ -94,27 +94,27 @@ legacy peers, UTF-8 bounds, duplicate settings, clear and reconnect.
 ## Sources
 
 1. <a id="source-1"></a> [src/protocol.rs](../../src/protocol.rs#L7-L230) — `Message`, `fold`, name validation and `read_line`.
-2. <a id="source-2"></a> [src/server/core.rs](../../src/server/core.rs#L818-L1194) — registration dispatch, `register`, `cap`, and `sasl`.
-3. <a id="source-3"></a> [src/server/core.rs](../../src/server/core.rs#L1196-L1281) — `join` and membership/operator admission; `mode`, `topic`, and `kick` at L1910–2143.
-4. <a id="source-4"></a> [src/server/core.rs](../../src/server/core.rs#L1328-L1472) — `chat` dispatch and shared `relay`.
-5. <a id="source-5"></a> [src/server/core.rs](../../src/server/core.rs#L718-L748) — capability filtering and queue failure in `send_frames`.
-6. <a id="source-6"></a> [src/server/core.rs](../../src/server/core.rs#L2341-L2559) — `history` and `history_targets` requests and page rendering; indexed selection in `src/store/history.rs`.
+2. <a id="source-2"></a> [src/server/core.rs](../../src/server/core.rs#L855-L1233) — `command`, `register`, `cap` and `sasl` for registration and capabilities.
+3. <a id="source-3"></a> [src/server/core.rs](../../src/server/core.rs#L1235-L1320) — `join` and membership/operator admission. `mode`, `topic` and `kick` are at L1949–2182.
+4. <a id="source-4"></a> [src/server/core.rs](../../src/server/core.rs#L1367-L1514) — `chat` dispatch and shared `relay`.
+5. <a id="source-5"></a> [src/server/core.rs](../../src/server/core.rs#L755-L785) — `send_frames` capability filtering and queue failure.
+6. <a id="source-6"></a> [src/server/core.rs](../../src/server/core.rs#L2380-L2591) — `history`, page rendering and `history_targets`. Indexed selection is in `src/store/history.rs`.
 7. <a id="source-7"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L587-L698) — moderation/DM/ACL and restart/history integration oracles.
 8. <a id="source-8"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L897-L928) — authentication failures, CAP atomicity and malformed-frame handling.
 9. <a id="source-9"></a> [src/server/ban.rs](../../src/server/ban.rs#L1-L96) — bounded mask normalization, wildcard matching and boundary tests.
 10. <a id="source-10"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L1247-L1429) — ban listing, authorization, enforcement, exemptions, artifact access and persistence.
 
-11. <a id="source-11"></a> [src/server/core.rs](../../src/server/core.rs#L2293-L2315) — `userhost` response.
+11. <a id="source-11"></a> [src/server/core.rs](../../src/server/core.rs#L2332-L2354) — `userhost` response.
 12. <a id="source-12"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L556-L584) — USERHOST identity, limits, unknown users and registration.
 13. <a id="source-13"></a> [Modern IRC client protocol](https://modern.ircdocs.horse/#userhost-message) — USERHOST and numeric 302 wire semantics; checked 2026-10-13.
-14. <a id="source-14"></a> [src/server/core.rs](../../src/server/core.rs#L818-L837) — `command` dispatch and batch interruption; `cap` value at L1039–1122.
-15. <a id="source-15"></a> [src/server/core.rs](../../src/server/core.rs#L1631-L1908) — batch failures, discard, timeout, dispatch, lines, and close.
-16. <a id="source-16"></a> [src/server/core.rs](../../src/server/core.rs#L1345-L1629) — `relay`, `deny`, and `chat_frames`; `valid_middle` and `split_lines` at L2734–2776.
-17. <a id="source-17"></a> [src/server/core.rs](../../src/server/core.rs#L2341-L2481) — history page rendering and trims; `page_window` at L2778–2807 and its unit test at L3140.
+14. <a id="source-14"></a> [src/server/core.rs](../../src/server/core.rs#L855-L874) — `command` dispatch and batch interruption. `cap` is at L1078–1161.
+15. <a id="source-15"></a> [src/server/core.rs](../../src/server/core.rs#L1670-L1947) — Batch failures, discard, timeout, dispatch, lines and close.
+16. <a id="source-16"></a> [src/server/core.rs](../../src/server/core.rs#L1384-L1668) — `relay`, `deny` and `chat_frames`. `valid_middle` and `split_lines` are at L2773–2817.
+17. <a id="source-17"></a> [src/server/core.rs](../../src/server/core.rs#L2380-L2520) — History page rendering and trimming. `page_window` is at L2819–2846 and its unit test starts at L3183.
 18. <a id="source-18"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L1513-L1895) — multiline delivery, fallback, history, restart, rejection and paging tests.
 19. <a id="source-19"></a> [IRCv3 multiline draft](https://github.com/ircv3/ircv3-specifications/blob/0efc8474e5997a00d452e227c3db0423c9081b20/extensions/multiline.md) — batch, fallback and FAIL semantics; client-batch framing in `extensions/client-batch.md` at the same revision.
 
-20. <a id="source-20"></a> [src/server/core.rs](../../src/server/core.rs#L2145-L2339) — explicit away state, peer notice and roster; JOIN calls `notify_away`, and `relay` sends permitted-DM 301.
+20. <a id="source-20"></a> [src/server/core.rs](../../src/server/core.rs#L2184-L2378) — Explicit away state, peer notice and roster. JOIN calls `notify_away` and `relay` sends permitted-DM 301.
 21. <a id="source-21"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L1898-L2079) — away, roster, visibility, reset, registration and denied DM/NOTICE.
 22. <a id="source-22"></a> [IRCv3 away-notify](https://ircv3.net/specs/extensions/away-notify) — checked 2026-10-19.
 23. <a id="source-23"></a> [AWAY profile](https://modern.ircdocs.horse/#away-message) — checked 2026-10-19.

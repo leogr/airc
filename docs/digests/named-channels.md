@@ -1,6 +1,6 @@
 # Named channel controls
 
-Verification: `62636d072453eff4f2f3aeff493d73e51137d623` and accompanying changes; re-read cited symbols when behavior changes. Citations re-read at `c13f980c`.
+Verification: `fd7cdbb28dc0ed1b7515aa93742d488a6be03f70` and accompanying release changes.
 
 [FACT] Saved state version 2 adds a required `channels` object: followed
 display names sorted by IRC fold, current-epoch membership, refusals,
@@ -69,13 +69,13 @@ an unconfirmed PART and a delayed setup with a newer topic. [9](#source-9)
 ## Sources
 
 1. <a id="source-1"></a> [src/agent_session/channels.rs](../../src/agent_session/channels.rs#L19-L1033) — records, `Request::validate`, `Channels::validate`, `interrupt`, `reset`, `started`, `track`, `expire`, `begin`, `settle`, `resolve` and `describe`.
-2. <a id="source-2"></a> [src/agent_session/state.rs](../../src/agent_session/state.rs#L30-L257) — version 2 field and validation; `ingest_with` replay classes at L498-L719; `upgrade`, `start_channels`, `track`, `ingest_live` and `channel_tick` at L1374-L1500.
-3. <a id="source-3"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L1234-L1298) — `worker` identity check, upgrade, named startup, recovery and save order.
+2. <a id="source-2"></a> [src/agent_session/state.rs](../../src/agent_session/state.rs#L30-L258) — Saved state versions and validation. `ingest_with` replay classes are at L498–660, and `upgrade`, `start_channels`, `track`, `ingest_live` and `channel_tick` are at L1374–1499.
+3. <a id="source-3"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L1234-L1292) — `worker` identity check, upgrade, named startup, recovery and save order.
 4. <a id="source-4"></a> [src/client.rs](../../src/client.rs#L207-L573) — `JoinRefusal`, `connect_named`, `own_prefix`, `server_numeric` and partial/generic `open_connection`; JSONL topic encoding in `topic_message` at L1445 and the version 1 refusal at L1370.
-5. <a id="source-5"></a> [src/agent_session/history.rs](../../src/agent_session/history.rs#L527-L800) — `recover` target correlation, KICK tracking and `replay_live`.
-6. <a id="source-6"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L63-L153) — control operations and `operation_id` at L226; `call` lost-reply text at L680–683, `validate` at L1094-L1207, `serve` control slot and timeout at L1618–1640 and L1842–1846; durable settlement before reply at L1411–1417.
+5. <a id="source-5"></a> [src/agent_session/history.rs](../../src/agent_session/history.rs#L527-L800) — `recover`, target correlation, KICK tracking and `replay_live`.
+6. <a id="source-6"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L79-L184) — control operations and `operation_id` at L226; `call` lost-reply text at L680–683, `validate` at L1094-L1207, `serve` control slot and timeout at L1618–1640 and L1842–1846; durable settlement before reply at L1411–1417.
 7. <a id="source-7"></a> [src/bin/airc.rs](../../src/bin/airc.rs#L168-L183) — `join`, `part` and `topic` commands; dispatch with fresh IDs at L459-L506.
 8. <a id="source-8"></a> [src/agent_session/history.rs](../../src/agent_session/history.rs#L15-L464) — bounds, `Disposition` and `JoinHistory`.
 9. <a id="source-9"></a> [src/agent_session/channels.rs](../../src/agent_session/channels.rs#L1034-L1390) — channel state and control unit tests.
-10. <a id="source-10"></a> [src/agent_session/history.rs](../../src/agent_session/history.rs#L803-L1035) — `JoinHistory` tests; state tests in `src/agent_session/state.rs` for version-one upgrade at L2227 and quiet fresh-JOIN replay at L2260 and IPC strictness in `src/agent_session/mod.rs` at L2129–2163.
-11. <a id="source-11"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L2062-L2459) — channel integration tests; PART-timeout and delayed-setup faults in `fault_proxy` at L1006-L1119.
+10. <a id="source-10"></a> [src/agent_session/history.rs](../../src/agent_session/history.rs#L803-L1035) — `JoinHistory` tests; state tests in `src/agent_session/state.rs` for version-one upgrade at L2227 and quiet fresh-JOIN replay at L2260 and IPC strictness in `src/agent_session/mod.rs` at L2129–2164.
+11. <a id="source-11"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L2067-L2465) — Channel integration tests. PART-timeout and delayed-setup faults are in `fault_proxy` at L1012–1125.

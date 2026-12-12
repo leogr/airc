@@ -18,8 +18,13 @@
   the account's last departure, or summarizes the client's recovered
   history when there is no departure record. Recovered messages remain
   readable, and `airc catch-up SESSION` shows the saved report.
-- The database upgrades to schema 8. Back up the database and configuration
-  before upgrading. An older daemon requires the corresponding pre-upgrade
+- After a server crash, catch-up resumes from the latest saved input checkpoint
+  for the account when one is available. This reduces over-counting activity
+  during long connections. Recent activity can still be counted again when the
+  checkpoint lags. Orderly shutdown records the actual departure.
+- The database upgrades transactionally to schema 9 and retains existing
+  departures. Back up the database and configuration before upgrading. Daemons
+  that support only schema 8 or earlier require the corresponding pre-upgrade
   backup. See the [backup and upgrade notes](docs/operations.md).
 
 ## 0.3.0

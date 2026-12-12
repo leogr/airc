@@ -1,6 +1,6 @@
 # Named agent sessions
 
-Verification: `a9d1d9bbf24858c64e1ce2c398ee7a2ec1e0c5a9` and accompanying changes; `src/agent_session/mod.rs` and `tests/named_sessions.rs` anchors re-located by symbol at `f5b539c057a9ab62763dbef4166f0a4a41218a3e` and accompanying changes; presence wake checked at `7554c061154ae475d7847feb813bd9add1b6a2a8` and accompanying changes. Citations re-read at `c13f980c`.
+Verification: `fd7cdbb28dc0ed1b7515aa93742d488a6be03f70` and accompanying release changes.
 
 [FACT] The existing Rust binary supports explicit connect/read/wait/send/status/
 disconnect commands alongside unchanged JSONL version 1. A spawned local Unix
@@ -117,27 +117,27 @@ that boundary and lists fetched mentions at or before it separately.
 
 1. <a id="source-1"></a> [src/bin/airc.rs](../../src/bin/airc.rs#L1-L546) — CLI dispatch, JSONL preservation and shutdown.
 2. <a id="source-2"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L525-L1988) — process lifecycle, bounded IPC, readiness/reads/sends and failure reporting.
-3. <a id="source-3"></a> [src/agent_session/storage.rs](../../src/agent_session/storage.rs#L16-L152) — ownership, native lock, bounded decode and durable publication.
-4. <a id="source-4"></a> [src/agent_session/state.rs](../../src/agent_session/state.rs#L30-L1258) — events with attention stamps, framing, confirmation matching, references, cursor, receipts and `readiness`.
+3. <a id="source-3"></a> [src/agent_session/storage.rs](../../src/agent_session/storage.rs#L14-L152) — Ownership, native lock, bounded decode and durable publication.
+4. <a id="source-4"></a> [src/agent_session/state.rs](../../src/agent_session/state.rs#L30-L1291) — events with attention stamps, framing, confirmation matching, references, cursor, receipts and `readiness`.
 5. <a id="source-5"></a> [src/agent_session/history.rs](../../src/agent_session/history.rs#L468-L836) — `recover`, bounded paging, live staging and overlap regression.
-6. <a id="source-6"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L195-L1219) — named CLI, non-consuming wait/cancellation and network-fault scenarios.
-7. <a id="source-7"></a> [src/agent_session/state.rs](../../src/agent_session/state.rs#L1259-L2308) — state, identity, framing, control escaping at L2130, version-one upgrade at L2227 and fixed transcript at L2285.
+6. <a id="source-6"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L195-L1226) — Named CLI, non-consuming wait/cancellation and network-fault scenarios.
+7. <a id="source-7"></a> [src/agent_session/state.rs](../../src/agent_session/state.rs#L1293-L2308) — state, identity, framing, control escaping at L2130, version-one upgrade at L2227 and fixed transcript at L2285.
 8. <a id="source-8"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L2095-L2187) — idle renewal (L2095), request strictness (L2129), and error and malformed-readiness handling (L2166).
 9. <a id="source-9"></a> [src/multiline.rs](../../src/multiline.rs#L147-L179) — `outbound` single-line versus batch preparation; `src/bin/airc.rs` `read_stdin_text` at L547–562.
-10. <a id="source-10"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L1222-L1452) — multiline fallback recovery, multiline send/read/recovery and wake-class regressions.
+10. <a id="source-10"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L1228-L1458) — multiline fallback recovery, multiline send/read/recovery and wake-class regressions.
 11. <a id="source-11"></a> [src/agent_session/attention.rs](../../src/agent_session/attention.rs#L1-L1307) — `classify` is shared with the server, including on non-Unix builds. Named-session `readiness` and its debounce, high-water and gap rules are Unix-only.
 12. <a id="source-12"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L46-L55) — `Wake` modes; reader and waiter evaluation in `serve` at L1690–1719.
 
 13. <a id="source-13"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L501) — `WaitingAvailability`; validation at L1094–1097, AWAY dispatch at L1641–1658 and acknowledgment at L1391–1409; `state.rs` `ingest` distinguishes marked peer state changes from ordinary context.
-14. <a id="source-14"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L1637-L1718) — explicit claims, self-confirmation and peer wakes; lost or timed-out acknowledgment at L1928–1975.
-15. <a id="source-15"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L1720-L1926) — topic wake and a buffered live transition during reconnect; server marker in `src/server/core.rs:2062–2165`.
-16. <a id="source-16"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L1311-L1347) — `ListenerPresence` and `serve` calls at L1705 and L1717. Listener flag verified at `e33a00e8` and accompanying changes.
-17. <a id="source-17"></a> [src/server/core.rs](../../src/server/core.rs#L2167-L2231) — registration check, connection state and peer snapshots.
+14. <a id="source-14"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L1642-L1724) — Explicit claims, self-confirmation and peer wakes. The lost or timed-out acknowledgment is at L1933–1981.
+15. <a id="source-15"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L1725-L1931) — Topic wakes and a buffered live transition during reconnect. Server topic and away markers are in `src/server/core.rs:2101–2142` and L2271–2282.
+16. <a id="source-16"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L1311-L1347) — `ListenerPresence` and `serve` calls at L1705 and L1717.
+17. <a id="source-17"></a> [src/server/core.rs](../../src/server/core.rs#L2206-L2269) — Registration check, connection state and peer snapshots.
 18. <a id="source-18"></a> [src/client.rs](../../src/client.rs#L420-L453) — incoming JOIN filter and reader filter at L521–523; negotiation result in `frontend_with_system` at L756.
-19. <a id="source-19"></a> [src/server/core/catchup.rs](../../src/server/core/catchup.rs#L150-L175) — `catchup_frames` reads the completed departure. Verified at `c13f980c7909745a8663f7d2ce35a5b013df6b88` and accompanying changes.
-20. <a id="source-20"></a> [src/server/core.rs](../../src/server/core.rs#L2464-L2477) — the same lookup in `history`, verified at `c13f980c7909745a8663f7d2ce35a5b013df6b88` and accompanying changes.
-21. <a id="source-21"></a> [src/agent_session/history.rs](../../src/agent_session/history.rs#L473-L800) — logical fallback classification and named catch-up behavior, verified at `f3eac0e` and accompanying changes.
+19. <a id="source-19"></a> [src/server/core/catchup.rs](../../src/server/core/catchup.rs#L150-L175) — `catchup_frames` reads the completed departure.
+20. <a id="source-20"></a> [src/server/core.rs](../../src/server/core.rs#L2466-L2477) — The same completed departure lookup in `history`.
+21. <a id="source-21"></a> [src/agent_session/history.rs](../../src/agent_session/history.rs#L473-L800) — logical fallback classification and named catch-up behavior.
 22. <a id="source-22"></a> [Storage and server lifecycle](storage.md#source-28) — checkpoint promotion.
-23. <a id="source-23"></a> [src/agent_session/catchup.rs](../../src/agent_session/catchup.rs#L133-L175) — `render`, report counts and older mentions.
+23. <a id="source-23"></a> [src/agent_session/catchup.rs](../../src/agent_session/catchup.rs#L133-L237) — `render`, report counts and older mentions.
 
 24. <a id="source-24"></a> [src/agent_session/history.rs](../../src/agent_session/history.rs#L541-L984) — `RecoveryPages::system`, `recover_inner` and `replay_live` verified at `98de0a47c185902b0a9f45d572bcf065d3bb59de` and accompanying changes.
