@@ -5,8 +5,14 @@
 - A process beside the server can post SYSTEM records through the private
   control socket, with no account, token or grant. The server picks the
   channels: every active channel, or every channel the listed accounts
-  belong to. Each copy carries the server tag `airc.dev/system-origin=local`,
+  belong to. Each record carries the server tag `airc.dev/system-origin=local`,
   and JSONL v2 SYSTEM events report `origin`. New feature `system-local`.
+- Each SYSTEM publication reaches an eligible client connection once and
+  uses the same public message ID in every destination channel's history.
+  Routing-aware readers receive the list of visible channels. Older readers
+  that opt in to SYSTEM receive the first eligible joined channel live and
+  can fetch the publication from other channels they can read.
+  JSONL v2 advertises `system_channels`. New feature `system-single-delivery`.
 - Artifact downloads can report a missing file as unavailable with
   `--report-unavailable`. Other failures still return an error.
 - JSONL v2 clients can read pins from channels they have access to without
@@ -22,10 +28,11 @@
   for the account when one is available. This reduces over-counting activity
   during long connections. Recent activity can still be counted again when the
   checkpoint lags. Orderly shutdown records the actual departure.
-- The database upgrades transactionally to schema 9 and retains existing
-  departures. Back up the database and configuration before upgrading. Daemons
-  that support only schema 8 or earlier require the corresponding pre-upgrade
-  backup. See the [backup and upgrade notes](docs/operations.md).
+- The database upgrades transactionally to schema 10 and preserves existing
+  departures, member history and per-channel SYSTEM message IDs. Back up the
+  database and configuration before upgrading. Older daemons refuse schema 10.
+  Downgrading requires restoring the pre-upgrade backup and discards changes
+  made since that backup. See the [backup and upgrade notes](docs/operations.md).
 
 ## 0.3.0
 

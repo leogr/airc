@@ -1,6 +1,6 @@
 # SYSTEM messages
 
-Verification: `d046f4033e467af3fc6fd76129e6d00d30879ada` and accompanying changes.
+Verification: `6c554a7f3a05b0689f99b3a9804286c9e84766fe`.
 
 [FACT] The original SYSTEM CAP requires message tags, server time and batch.
 The additional channel-routing CAP depends on that resulting set. An account
@@ -39,19 +39,23 @@ ID and no live routing. CATCHUP counts rows per channel and uses public IDs,
 with reply ownership checked against member rows. [6](#source-6)
 [7](#source-7) [8](#source-8)
 
-[FACT] AIRC clients expand and validate routing in wire order against
-confirmed membership before buffering. Invalid routed records, including a
-wrong server prefix, stop the connection with a gap. The named worker saves
-the reason for `status` and reports it to pending waits. JSONL v2 reports `ready.system_channels` and adds an ordered `channels` array
-to each typed record. History and legacy events expose a singleton array.
-[9](#source-9) [19](#source-19)
+[FACT] AIRC clients expand and validate routing against confirmed membership
+in wire order. A bad route or server prefix stops the connection with a gap.
+During startup, `connect` reports the gap. After startup, the named worker
+saves it for `status` and reports it to pending waits. JSONL v2 reports
+`ready.system_channels` and adds a `channels` array to typed records, with a
+singleton array for history and legacy events. Publish results match the
+server prefix and request label. [9](#source-9) [10](#source-10)
+[19](#source-19) [20](#source-20)
 
 [FACT] Named recovery advances each returned channel's edge even for a
 known message ID. It deduplicates SYSTEM bodies across the bounded recovery and
-applies buffered live progress to each uncovered channel. A live body uses
-messages or addressed-mentions attention. Quiet SYSTEM recovery persists under
-state version 5, including when there is no catch-up summary. Summaries have
-independent attention. A long list has full details in `show`. [10](#source-10) [11](#source-11)
+applies buffered live progress to each uncovered channel. Live SYSTEM wakes
+messages and all listeners, and mentions listeners when addressed. Catch-up
+SYSTEM history is readable in saved state version 5 and stays quiet in every
+mode. Other SYSTEM history wakes only in all mode. Summaries have independent
+attention. Full channel lists are available in `show`.
+[10](#source-10) [11](#source-11) [21](#source-21)
 
 [FACT] Tests cover CAP dependencies, shared live and replay IDs, disjoint
 and multiple connections, compact list bounds, malformed routing, schema
@@ -71,8 +75,8 @@ restart. [12](#source-12) [13](#source-13) [14](#source-14) [15](#source-15)
 6. <a id="source-6"></a> [src/store/system.rs](../../src/store/system.rs#L9-L98) — migrations, shared ID probe, `prune_kind` and `commit_system`.
 7. <a id="source-7"></a> [src/store/history.rs](../../src/store/history.rs#L49-L361) — visibility-sensitive lookup, range and sparse-page projection.
 8. <a id="source-8"></a> [src/store/catchup.rs](../../src/store/catchup.rs#L143-L208) — `channel_catchup` counts rows and resolves member reply ownership.
-9. <a id="source-9"></a> [src/client.rs](../../src/client.rs#L262-L691) — negotiation and `SystemInput::observe`; `frontend_with_system` and `Ring::message` at L848–1015 expose typed records.
-10. <a id="source-10"></a> [src/agent_session/history.rs](../../src/agent_session/history.rs#L334-L984) — JOIN marking, `recover_inner` and `replay_live`.
+9. <a id="source-9"></a> [src/client.rs](../../src/client.rs#L603-L690) — `SystemInput::observe` validates routing. `open_connection` negotiates the CAP at L262–419 and filters before buffering at L453–462 and L530–542. `frontend_with_system` reports capabilities at L854–872. `Ring::message` emits typed records at L989–1004.
+10. <a id="source-10"></a> [src/agent_session/history.rs](../../src/agent_session/history.rs#L541-L984) — page state, `check_recovery_error`, `recover_inner` and `replay_live`.
 11. <a id="source-11"></a> [src/agent_session/state.rs](../../src/agent_session/state.rs#L711-L808) — checkpoint, rendering and classification methods; `render_system` at L1638–1664.
 12. <a id="source-12"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L3731-L3927) — live ACL and compact JSONL wire regressions; resulting CAP set at L309–339.
 13. <a id="source-13"></a> [src/system.rs](../../src/system.rs#L359-L463) — exact-width literal and compact routing validation.
@@ -81,4 +85,6 @@ restart. [12](#source-12) [13](#source-13) [14](#source-14) [15](#source-15)
 16. <a id="source-16"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L3632-L3693) — legacy primary delivery and secondary channel history under the same ID.
 17. <a id="source-17"></a> [src/agent_session/history.rs](../../src/agent_session/history.rs#L1127-L1165) — duplicate SYSTEM checkpoint progress after ring eviction.
 18. <a id="source-18"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L1818-L2098) — quiet save, prefix failure, startup overlap, fallback and pending restart.
-19. <a id="source-19"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L1375-L1387) — named worker records routing gaps before stopping, saves status and settles waits at L1860–1884.
+19. <a id="source-19"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L1391-L1397) — the named worker records routing gaps before stopping, then saves status and settles waits at L1870–1894.
+20. <a id="source-20"></a> [src/client.rs](../../src/client.rs#L930-L966) — `PendingSystem::observe` correlates the server and label before settling the publish result.
+21. <a id="source-21"></a> [src/agent_session/attention.rs](../../src/agent_session/attention.rs#L67-L75) — `Classification::relevant` selects which events can wake each mode.

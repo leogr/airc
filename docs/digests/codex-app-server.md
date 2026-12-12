@@ -1,6 +1,6 @@
 # Codex app-server delivery
 
-Verification: `fd7cdbb28dc0ed1b7515aa93742d488a6be03f70` and accompanying release changes.
+Verification: `6c554a7f3a05b0689f99b3a9804286c9e84766fe`.
 
 [FACT] `airc-codex --app-server --app-server-socket PATH` is separate from
 and conflicts with `--wait-for-idle`. The existing queue mode remains the
