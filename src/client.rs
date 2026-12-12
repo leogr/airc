@@ -646,11 +646,19 @@ impl SystemInput {
         if message.command != "SYSTEM" {
             return Ok(true);
         }
-        if !self.enabled || message.prefix.as_deref() != Some(server) {
+        if !self.enabled {
             return Ok(false);
         }
         let route = message.tags.get(system::CHANNELS);
-        if message.params.first().is_some_and(|field| field == "ACK") {
+        let ack = message.params.first().is_some_and(|field| field == "ACK");
+        if message.prefix.as_deref() != Some(server) {
+            ensure!(
+                !self.routed || (ack && route.is_none()),
+                "GAP: invalid SYSTEM server prefix"
+            );
+            return Ok(false);
+        }
+        if ack {
             return Ok(route.is_none());
         }
         let batch = message.tags.get("batch");
@@ -2063,11 +2071,17 @@ mod tests {
         let (valid, expanded) = consume(&mut input, &wire).unwrap();
         assert!(valid);
         assert_eq!(expanded.tags[system::CHANNELS], "#ops,#qa");
-        assert!(
-            !consume(&mut input, &event("#ops,#qa", "other.airc"))
-                .unwrap()
-                .0
+        let wrong_prefix = consume(&mut input, &event("#ops,#qa", "other.airc")).unwrap_err();
+        assert_eq!(
+            wrong_prefix.to_string(),
+            "GAP: invalid SYSTEM server prefix"
         );
+        let mut missing_prefix = expanded;
+        missing_prefix.prefix = None;
+        let error = input
+            .observe(&mut missing_prefix, server, "alice")
+            .unwrap_err();
+        assert_eq!(error.to_string(), "GAP: invalid SYSTEM server prefix");
         assert!(consume(&mut input, &event("#ops,#hidden", server)).is_err());
 
         consume(&mut input, ":author!author@airc KICK #qa Renamed :removed").unwrap();
@@ -2090,6 +2104,11 @@ mod tests {
         input.routed = false;
         let old = format!("@{tags} :{server} SYSTEM #ops 1 test.status info :ok");
         assert!(consume(&mut input, &old).unwrap().0);
+        assert!(
+            !consume(&mut input, &old.replace(server, "other.airc"))
+                .unwrap()
+                .0
+        );
         assert!(!consume(&mut input, &event("#ops", server)).unwrap().0);
     }
 

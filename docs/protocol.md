@@ -314,13 +314,17 @@ the visible channels, distinct and ordered by folded name.
 ```
 
 If the literal list exceeds the encoded IRC budget, the tag is
-`~MASK.DIGEST` with 32 lowercase hex digits for the 128-bit mask and 64 for
+`~MASK.DIGEST`. The server allows at most 4,094 bytes of escaped tag
+data, plus the leading `@` and trailing space. The compact value contains
+32 lowercase hex digits for the 128-bit mask and 64 for
 the SHA-256 digest. Bit zero denotes the first channel in that connection's
 confirmed JOIN set ordered by folded name. The digest covers the selected
 folded names joined by commas in that order. Reconstruct the list against
-self JOIN, PART, KICK and nick changes in wire order. Validate nonempty
-membership, order, target and digest before accepting a record. Invalid
-routing signals a gap. The mask and digest supplement the server's ACL.
+self JOIN, PART, KICK and nick changes in wire order. Validate the server
+prefix, nonempty membership, order, target and digest before accepting a
+record. AIRC reports a gap and closes the connection if a negotiated
+routing record fails validation. The mask and digest supplement the
+server's ACL.
 
 `SYSTEM ACK <count> [<msgid>]` confirms the atomic commit. It includes a
 msgid when exactly one copy was committed. Refusals use

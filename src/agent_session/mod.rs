@@ -1378,6 +1378,13 @@ async fn serve(
                     state.notice(state.status.clone());
                     break;
                 };
+                if message.command == "ERROR"
+                    && let Some(reason) = message.params.first().filter(|text| text.starts_with("GAP: "))
+                {
+                    state.status = format!("{reason}; IRC disconnected; reconnect explicitly; pending sends are uncertain");
+                    state.notice(state.status.clone());
+                    break;
+                }
                 if availability.as_ref().is_some_and(|pending|
                     message.command == pending.expected
                         && message.params.first().is_some_and(|nick| crate::protocol::fold(nick) == crate::protocol::fold(&state.nick))

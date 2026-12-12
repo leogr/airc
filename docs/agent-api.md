@@ -281,7 +281,8 @@ an omitted count. `show` includes the full list. Choose a real speaking
 channel when replying. A live SYSTEM record wakes a `messages` listener
 once and can address a `mentions` listener using the same nick, account
 and broadcast rules. Recovered SYSTEM bodies stay quiet in both modes.
-A separate CATCHUP summary can wake either mode.
+A separate CATCHUP summary can wake either mode. If SYSTEM routing fails
+validation, the connection stops and `status` reports the gap.
 
 Peer availability changes are rendered as `! AWAY Nick!account@airc reason`
 or `! BACK Nick!account@airc`. Changed topics show the setter and channel,

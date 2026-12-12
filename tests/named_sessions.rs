@@ -996,17 +996,42 @@ enum Fault {
     DelaySetup,
     /// Keep a reconnect's history batch open until a live AWAY is forwarded.
     PresenceDuringRecovery,
+    /// Pause the first history request and optionally defer live SYSTEM to CATCHUP.
+    SystemDuringRecovery {
+        late: bool,
+    },
+    SystemWrongPrefix {
+        startup: bool,
+    },
+    /// Move the second rejoin's history page behind a newer live member message.
+    SystemRejoinPage,
     NoMultiline,
 }
 
-struct FaultProxy(
-    tokio::task::JoinHandle<()>,
-    std::sync::Arc<tokio::sync::Notify>,
-);
+struct FaultProxy {
+    task: tokio::task::JoinHandle<()>,
+    history_open: std::sync::Arc<tokio::sync::Notify>,
+    resume_history: std::sync::Arc<tokio::sync::Notify>,
+}
+
 impl Drop for FaultProxy {
     fn drop(&mut self) {
-        self.0.abort();
+        self.task.abort();
     }
+}
+
+fn system_prefix_probe() -> String {
+    let good = Message::parse(
+        "@airc.dev/system-channels=#work;airc.dev/system-publisher=controller;msgid=5b1d1f2e-1c55-4d39-9d3e-1f7c2a6c9b01;time=2026-12-12T11:00:00.000Z :test.airc SYSTEM #work 1 test.status info :valid SYSTEM after bad prefix"
+    ).unwrap();
+    let mut bad = good.clone();
+    bad.prefix = Some("wrong.airc".into());
+    bad.tags.insert(
+        "msgid".into(),
+        "5b1d1f2e-1c55-4d39-9d3e-1f7c2a6c9b02".into(),
+    );
+    bad.params[4] = "wrong-prefix SYSTEM".into();
+    bad.encode().unwrap() + &good.encode().unwrap()
 }
 
 async fn fault_proxy(server: &RunningServer, fault: Fault) -> (u16, FaultProxy) {
@@ -1016,16 +1041,23 @@ async fn fault_proxy(server: &RunningServer, fault: Fault) -> (u16, FaultProxy) 
     let target = server.address.unwrap();
     let history_open = std::sync::Arc::new(tokio::sync::Notify::new());
     let signal = history_open.clone();
+    let resume_history = std::sync::Arc::new(tokio::sync::Notify::new());
+    let resume = resume_history.clone();
     let task = tokio::spawn(async move {
         let mut connections = tokio::task::JoinSet::new();
-        let mut first = true;
+        let mut connection_number = 0;
         loop {
             tokio::select! {
                 accepted = listener.accept() => {
                     let (stream, _) = accepted.unwrap();
-                    let inject = if matches!(fault, Fault::PresenceDuringRecovery) { !first } else { first };
-                    first = false;
+                    connection_number += 1;
+                    let inject = match fault {
+                        Fault::PresenceDuringRecovery => connection_number > 1,
+                        Fault::SystemDuringRecovery { late: false } => connection_number == 2,
+                        _ => connection_number == 1,
+                    };
                     let history_open = signal.clone();
+                    let resume_history = resume.clone();
                     connections.spawn(async move {
                         let server = TcpStream::connect(target).await.unwrap();
                         let (read, mut write) = stream.into_split();
@@ -1033,9 +1065,17 @@ async fn fault_proxy(server: &RunningServer, fault: Fault) -> (u16, FaultProxy) 
                         let mut read = BufReader::new(read);
                         let mut remote = BufReader::new(remote);
                         let to_server = async {
+                            let mut held_history = false;
                             while let Ok(Some(line)) = read_line(&mut read, 4608).await {
                                 let message = Message::parse(&line).unwrap();
                                 if inject && matches!(fault, Fault::BeforeSend) && message.command == "PRIVMSG" { break; }
+                                if inject && !held_history && matches!(fault, Fault::SystemDuringRecovery { .. })
+                                    && message.command == "CHATHISTORY"
+                                {
+                                    held_history = true;
+                                    history_open.notify_one();
+                                    resume_history.notified().await;
+                                }
                                 if upstream.write_all(line.as_bytes()).await.is_err() { break; }
                             }
                         };
@@ -1045,8 +1085,67 @@ async fn fault_proxy(server: &RunningServer, fault: Fault) -> (u16, FaultProxy) 
                             let mut opening = None;
                             let mut history_end = None;
                             let mut transition_forwarded = false;
+                            let mut deferred_system = Vec::new();
+                            let mut work_pages = 0;
+                            let mut guarded_rejoin = None;
                             while let Ok(Some(line)) = read_line(&mut remote, 4608).await {
                                 let mut message = Message::parse(&line).unwrap();
+                                let live_system = message.command == "SYSTEM" && message.tags.contains_key("airc.dev/system-channels");
+                                if inject && matches!(fault, Fault::SystemWrongPrefix { startup: true })
+                                    && message.command == "JOIN" && message.prefix.as_deref() == Some("alice!alice@airc")
+                                {
+                                    let output = line + &system_prefix_probe();
+                                    if write.write_all(output.as_bytes()).await.is_err() { break; }
+                                    continue;
+                                }
+                                if inject && matches!(fault, Fault::SystemWrongPrefix { startup: false }) && live_system {
+                                    if write.write_all(system_prefix_probe().as_bytes()).await.is_err() { break; }
+                                    continue;
+                                }
+                                if inject && matches!(fault, Fault::SystemDuringRecovery { late: true }) {
+                                    if live_system {
+                                        assert!(deferred_system.len() < 2);
+                                        deferred_system.push(line);
+                                        continue;
+                                    }
+                                    if message.command == "BATCH"
+                                        && message.params.get(1).is_some_and(|kind| kind == "airc.dev/catch-up")
+                                    {
+                                        for frame in deferred_system.drain(..) {
+                                            if write.write_all(frame.as_bytes()).await.is_err() { return; }
+                                        }
+                                    }
+                                }
+                                if inject && matches!(fault, Fault::SystemRejoinPage) {
+                                    let batch = message.params.first().map(String::as_str);
+                                    if message.command == "BATCH"
+                                        && message.params.get(1).is_some_and(|kind| kind == "chathistory")
+                                        && message.params.get(2).is_some_and(|channel| channel == "#work")
+                                        && let Some(id) = batch.and_then(|id| id.strip_prefix('+'))
+                                    {
+                                        work_pages += 1;
+                                        if work_pages == 3 {
+                                            guarded_rejoin = Some(id.to_owned());
+                                            history_open.notify_one();
+                                        }
+                                    }
+                                    if let Some(id) = &guarded_rejoin {
+                                        if (message.command == "BATCH" && batch.is_some_and(|edge| {
+                                            edge.strip_prefix(['+', '-']) == Some(id.as_str())
+                                        })) || message.tags.get("batch") == Some(id) {
+                                            held.push(line);
+                                            continue;
+                                        }
+                                        if message.command == "PRIVMSG" {
+                                            if write.write_all(line.as_bytes()).await.is_err() { break; }
+                                            for frame in held.drain(..) {
+                                                if write.write_all(frame.as_bytes()).await.is_err() { return; }
+                                            }
+                                            guarded_rejoin = None;
+                                            continue;
+                                        }
+                                    }
+                                }
                                 if matches!(fault, Fault::NoMultiline)
                                     && message.command == "CAP"
                                     && message.params.get(1).is_some_and(|p| p == "LS")
@@ -1121,7 +1220,14 @@ async fn fault_proxy(server: &RunningServer, fault: Fault) -> (u16, FaultProxy) 
             }
         }
     });
-    (port, FaultProxy(task, history_open))
+    (
+        port,
+        FaultProxy {
+            task,
+            history_open,
+            resume_history,
+        },
+    )
 }
 
 async fn uncertain_scenario(fault: Fault) {
@@ -1457,41 +1563,54 @@ async fn wake_classes_keep_routine_events_quiet_and_reads_win_over_waiters() {
     server.shutdown().await.unwrap();
 }
 
-#[tokio::test]
-async fn system_local_named_wakes_like_any_system_record_and_never_on_replay() {
-    async fn post(socket: &std::path::Path, text: &str) {
-        let request = json!({
-            "op": "system_publish", "version": 1, "source": "yoloctl",
-            "kind": "yoloctl.activity", "severity": "error", "text": text,
-            "to": {"accounts": ["alice"]},
-        });
-        let mut stream = BufReader::new(UnixStream::connect(socket).await.unwrap());
-        stream
-            .get_mut()
-            .write_all(format!("{request}\n").as_bytes())
-            .await
-            .unwrap();
-        let line = timeout(Duration::from_secs(5), read_line(&mut stream, 65_536))
-            .await
-            .unwrap()
-            .unwrap()
-            .unwrap();
-        let reply: serde_json::Value = serde_json::from_str(&line).unwrap();
-        assert_eq!(reply["ok"], true, "{reply}");
-    }
-
-    let mut f = Fixture::new();
+fn enable_system_control(f: &mut Fixture) -> PathBuf {
     let control = f.dir.path().join("control");
     std::fs::create_dir(&control).unwrap();
     let socket = control.join("control.sock");
     f.config.control_unix = Some(socket.clone());
     f.config.membership_generation = Some(1);
+    socket
+}
+
+fn add_system_test_channel(f: &mut Fixture) {
     f.config.channels.push(Channel {
         name: "#extra".into(),
-        members: vec!["alice".into()],
+        members: vec!["alice".into(), "human".into()],
         operators: Vec::new(),
         moderated: false,
     });
+}
+
+async fn post_system(socket: &std::path::Path, text: &str) -> String {
+    let request = json!({
+        "op": "system_publish", "version": 1, "source": "yoloctl",
+        "kind": "yoloctl.activity", "severity": "error", "text": text,
+        "to": {"accounts": ["alice"]},
+    });
+    let mut stream = BufReader::new(UnixStream::connect(socket).await.unwrap());
+    stream
+        .get_mut()
+        .write_all(format!("{request}\n").as_bytes())
+        .await
+        .unwrap();
+    let line = timeout(Duration::from_secs(5), read_line(&mut stream, 65_536))
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let reply: serde_json::Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(reply["ok"], true, "{reply}");
+    let rows = reply["result"]["records"].as_array().unwrap();
+    let id = rows[0]["msgid"].as_str().unwrap();
+    assert!(rows.iter().all(|row| row["msgid"] == id));
+    id.into()
+}
+
+#[tokio::test]
+async fn system_local_named_wakes_like_any_system_record_and_never_on_replay() {
+    let mut f = Fixture::new();
+    let socket = enable_system_control(&mut f);
+    add_system_test_channel(&mut f);
     let server = f.start().await;
     let mut client = f.client(&server, "alice");
     client.channels.push("#extra".into());
@@ -1502,7 +1621,7 @@ async fn system_local_named_wakes_like_any_system_record_and_never_on_replay() {
     .unwrap();
     f.connect(&server).await;
     f.ok(&["read", "trial"]).await;
-    post(&socket, "box start qa-1 done").await;
+    post_system(&socket, "box start qa-1 done").await;
     let wake = f.ok(&["wait", "trial", "--timeout", "8"]).await;
     assert!(wake.contains("Unread events"), "{wake}");
     let quiet = f
@@ -1519,7 +1638,7 @@ async fn system_local_named_wakes_like_any_system_record_and_never_on_replay() {
         "{read}"
     );
 
-    post(&socket, "box start qa-2 failed (exit 2) · @alice").await;
+    post_system(&socket, "box start qa-2 failed (exit 2) · @alice").await;
     let wake = f
         .ok(&["wait", "trial", "--wake", "mentions", "--timeout", "8"])
         .await;
@@ -1533,7 +1652,7 @@ async fn system_local_named_wakes_like_any_system_record_and_never_on_replay() {
     // An offline SYSTEM record is readable history. The catch-up notice
     // wakes once without replaying the record's text into delivery.
     f.ok(&["disconnect", "trial"]).await;
-    post(&socket, "@alice box stop qa-1 done").await;
+    post_system(&socket, "@alice box stop qa-1 done").await;
     f.connect(&server).await;
     let summary = f
         .ok(&[
@@ -1584,6 +1703,398 @@ async fn system_local_named_wakes_like_any_system_record_and_never_on_replay() {
     assert_eq!(checkpoint("#work"), checkpoint("#extra"));
     f.ok(&["disconnect", "trial"]).await;
     server.shutdown().await.unwrap();
+}
+
+fn write_system_trial_config(f: &Fixture, mut config: ClientConfig, extra: bool) {
+    if extra {
+        config.channels.push("#extra".into());
+    }
+    write_private(
+        &f.dir.path().join("alice.toml"),
+        toml::to_string(&config).unwrap().as_bytes(),
+    )
+    .unwrap();
+}
+
+#[tokio::test]
+async fn system_mixed_rejoin_page_keeps_both_durable_channel_checkpoints() {
+    let mut f = Fixture::new();
+    let socket = enable_system_control(&mut f);
+    add_system_test_channel(&mut f);
+    let server = f.start().await;
+    let (port, proxy) = fault_proxy(&server, Fault::SystemRejoinPage).await;
+    let mut config = f.client(&server, "alice");
+    config.port = port;
+    write_system_trial_config(&f, config, true);
+    let mut human = client::connect(&f.client(&server, "human")).await.unwrap();
+    f.connect(&server).await;
+    let shared_id = post_system(&socket, "shared before member").await;
+    let member = send(&mut human, "later member anchor").await;
+    let work_edge = format!("history #work after=msgid={}", member.tags["msgid"]);
+    let extra_edge = format!("history #extra after=msgid={shared_id}");
+    eventually(
+        || f.ok(&["status", "trial"]),
+        |s| s.contains(&work_edge) && s.contains(&extra_edge),
+    )
+    .await;
+    let read = f.ok(&["read", "trial"]).await;
+    assert!(
+        read.contains("shared before member") && read.contains("later member anchor"),
+        "{read}"
+    );
+
+    f.ok(&["part", "trial", "#work"]).await;
+    f.ok(&["join", "trial", "#work"]).await;
+    let status = eventually(
+        || f.ok(&["status", "trial"]),
+        |s| {
+            s.lines().any(|line| {
+                line.starts_with("channel #work:") && line.contains("history complete (2 messages)")
+            })
+        },
+    )
+    .await;
+    assert!(
+        status.contains(&work_edge) && status.contains(&extra_edge),
+        "{status}"
+    );
+    let joined = f.ok(&["read", "trial"]).await;
+    assert!(
+        !joined.contains("shared before member") && !joined.contains("later member anchor"),
+        "{joined}"
+    );
+
+    f.ok(&["part", "trial", "#work"]).await;
+    f.ok(&["join", "trial", "#work"]).await;
+    timeout(Duration::from_secs(8), proxy.history_open.notified())
+        .await
+        .unwrap();
+    let live = send(&mut human, "live ahead of the delayed rejoin page").await;
+    let live_edge = format!("history #work after=msgid={}", live.tags["msgid"]);
+    let status = eventually(
+        || f.ok(&["status", "trial"]),
+        |s| {
+            s.lines().any(|line| {
+                line.starts_with("channel #work:") && line.contains("history complete (2 messages)")
+            })
+        },
+    )
+    .await;
+    assert!(
+        status.contains(&live_edge) && status.contains(&extra_edge),
+        "{status}"
+    );
+    let joined = f.ok(&["read", "trial"]).await;
+    assert_eq!(
+        joined
+            .matches("live ahead of the delayed rejoin page")
+            .count(),
+        1,
+        "{joined}"
+    );
+    assert!(
+        !joined.contains("shared before member") && !joined.contains("later member anchor"),
+        "{joined}"
+    );
+
+    f.ok(&["disconnect", "trial"]).await;
+    f.connect(&server).await;
+    let status = f.ok(&["status", "trial"]).await;
+    assert!(
+        status.contains(&live_edge) && status.contains(&extra_edge),
+        "{status}"
+    );
+    let recovered = f.ok(&["read", "trial"]).await;
+    assert!(
+        !recovered.contains("shared before member")
+            && !recovered.contains("later member anchor")
+            && !recovered.contains("live ahead of the delayed rejoin page"),
+        "{recovered}"
+    );
+    f.ok(&["disconnect", "trial"]).await;
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn system_only_quiet_recovery_saves_v5_even_without_a_summary() {
+    let mut f = Fixture::new();
+    let socket = enable_system_control(&mut f);
+    let server = f.start().await;
+    f.connect(&server).await;
+    let id = post_system(&socket, "quiet SYSTEM before departure").await;
+    f.ok(&["wait", "trial", "--timeout", "8"]).await;
+    f.ok(&["topic", "trial", "#work"]).await;
+    f.ok(&["disconnect", "trial"]).await;
+
+    f.ok(&[
+        "connect",
+        "peer",
+        "--config",
+        f.path(&server).to_str().unwrap(),
+    ])
+    .await;
+    assert_eq!(f.ok(&["catch-up", "peer"]).await, "No catch-up report.\n");
+    let stored: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(f.root.join("peer/state.json")).unwrap()).unwrap();
+    assert_eq!(stored["version"], 5);
+    assert_eq!(stored["checkpoints"]["#work"], id);
+    for mode in ["messages", "mentions"] {
+        let reply = f
+            .cli(&[
+                "wait",
+                "peer",
+                "--deliver",
+                "--wake",
+                mode,
+                "--timeout",
+                "0",
+            ])
+            .await;
+        assert!(text(&reply).contains("wait timed out"), "{}", text(&reply));
+    }
+    let history = f.ok(&["read", "peer"]).await;
+    assert!(
+        history.contains(&format!(
+            "history {} #work System [error]: quiet SYSTEM before departure",
+            shared(&id)
+        )),
+        "{history}"
+    );
+    f.ok(&["disconnect", "peer"]).await;
+    assert_eq!(f.ok(&["read", "peer", "--again"]).await, history);
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn system_wrong_prefix_stops_before_following_frames_in_startup_and_steady_input() {
+    for startup in [true, false] {
+        let mut f = Fixture::new();
+        let socket = enable_system_control(&mut f);
+        let server = f.start().await;
+        let (port, _proxy) = fault_proxy(&server, Fault::SystemWrongPrefix { startup }).await;
+        let mut config = f.client(&server, "alice");
+        config.port = port;
+        write_system_trial_config(&f, config, false);
+        if startup {
+            let failed = f
+                .cli(&[
+                    "connect",
+                    "trial",
+                    "--config",
+                    f.path(&server).to_str().unwrap(),
+                ])
+                .await;
+            assert!(!failed.status.success(), "{}", text(&failed));
+            assert!(
+                text(&failed).contains("GAP: invalid SYSTEM server prefix"),
+                "{}",
+                text(&failed)
+            );
+            assert!(!f.root.join("trial/state.json").exists());
+        } else {
+            f.connect(&server).await;
+            let mut human = client::connect(&f.client(&server, "human")).await.unwrap();
+            let baseline = send(&mut human, "checkpoint before bad SYSTEM").await;
+            let anchor = format!("history #work after=msgid={}", baseline.tags["msgid"]);
+            eventually(|| f.ok(&["status", "trial"]), |s| s.contains(&anchor)).await;
+            f.ok(&["read", "trial"]).await;
+            let wait = f.cli(&["wait", "trial", "--wake", "mentions", "--timeout", "8"]);
+            let publish = async {
+                eventually(
+                    || f.ok(&["status", "trial"]),
+                    |s| s.contains("waiter: armed"),
+                )
+                .await;
+                post_system(&socket, "trigger the prefix fixture").await;
+            };
+            let (wake, ()) = tokio::join!(wait, publish);
+            assert!(
+                !wake.status.success() && text(&wake).contains("GAP: invalid SYSTEM server prefix"),
+                "{}",
+                text(&wake)
+            );
+            let stopped =
+                eventually(|| f.ok(&["status", "trial"]), |s| s.starts_with("stopped")).await;
+            assert!(stopped.contains(&anchor), "{stopped}");
+            assert!(
+                stopped.contains("GAP: invalid SYSTEM server prefix"),
+                "{stopped}"
+            );
+            let saved = std::fs::read_to_string(f.root.join("trial/state.json")).unwrap();
+            assert!(
+                !saved.contains("valid SYSTEM after bad prefix")
+                    && !saved.contains("wrong-prefix SYSTEM")
+            );
+        }
+        server.shutdown().await.unwrap();
+    }
+}
+
+async fn system_recovery_delivery(wake: &str, late: bool, restart_pending: bool) {
+    let mut f = Fixture::new();
+    let socket = enable_system_control(&mut f);
+    add_system_test_channel(&mut f);
+    let server = f.start().await;
+    let (port, proxy) = fault_proxy(&server, Fault::SystemDuringRecovery { late }).await;
+    let mut config = f.client(&server, "alice");
+    config.port = port;
+    write_system_trial_config(&f, config, true);
+    if !late {
+        f.connect(&server).await;
+        f.ok(&["read", "trial"]).await;
+        f.ok(&["disconnect", "trial"]).await;
+    }
+    const BODY: &str = "@alice identical overlap body";
+    let posts = async {
+        timeout(Duration::from_secs(8), proxy.history_open.notified())
+            .await
+            .unwrap();
+        let first = post_system(&socket, BODY).await;
+        let second = post_system(&socket, BODY).await;
+        proxy.resume_history.notify_one();
+        [first, second]
+    };
+    let ((), ids) = tokio::join!(f.connect(&server), posts);
+    assert_ne!(ids[0], ids[1]);
+    let references = ids.each_ref().map(|id| shared(id));
+
+    let batch = if restart_pending {
+        let out = f.dir.path().join("system-overlap.batch");
+        let failed = f
+            .cli(&[
+                "subscribe",
+                "trial",
+                "--wake",
+                wake,
+                "--",
+                "sh",
+                "-c",
+                r#"cat > "$0"; exit 7"#,
+                out.to_str().unwrap(),
+            ])
+            .await;
+        let batch = std::fs::read_to_string(out).unwrap();
+        let pending = delivery_id(&batch);
+        assert!(
+            text(&failed).contains(&format!("delivery {pending} not accepted")),
+            "{}",
+            text(&failed)
+        );
+        f.ok(&["disconnect", "trial"]).await;
+        f.connect(&server).await;
+        assert_eq!(
+            f.ok(&["deliveries", "trial", "--show", &pending]).await,
+            batch
+        );
+        let refused = f
+            .cli(&[
+                "wait",
+                "trial",
+                "--deliver",
+                "--wake",
+                wake,
+                "--timeout",
+                "0",
+            ])
+            .await;
+        assert!(
+            text(&refused).contains(&format!("delivery {pending} pending")),
+            "{}",
+            text(&refused)
+        );
+        let replayed = f
+            .ok(&[
+                "wait",
+                "trial",
+                "--deliver",
+                "--wake",
+                wake,
+                "--retry-pending",
+                &pending,
+                "--timeout",
+                "0",
+            ])
+            .await;
+        assert_eq!(replayed, batch.replacen("]\n", " retry]\n", 1));
+        replayed
+    } else {
+        f.ok(&[
+            "wait",
+            "trial",
+            "--deliver",
+            "--wake",
+            wake,
+            "--timeout",
+            "8",
+        ])
+        .await
+    };
+
+    for reference in &references {
+        let line = format!("{reference} #extra,#work System [error]: {BODY}");
+        assert_eq!(
+            batch.lines().filter(|row| *row == line).count(),
+            1,
+            "{batch}"
+        );
+    }
+    assert_eq!(batch.matches(BODY).count(), 2, "{batch}");
+    let report = f.ok(&["catch-up", "trial"]).await;
+    if late {
+        // Both page rows arrived before the live frames, with no departure
+        // record. Fallback must exclude the now-known live IDs.
+        assert!(!batch.contains("! CATCHUP"), "{batch}");
+        assert_eq!(report, "No catch-up report.\n");
+    } else {
+        assert_eq!(batch.matches("! CATCHUP").count(), 1, "{batch}");
+        assert!(
+            report.contains("#work") && report.contains("#extra"),
+            "{report}"
+        );
+        for reference in &references {
+            assert_eq!(report.matches(reference).count(), 2, "{report}");
+        }
+    }
+    let status = f.ok(&["status", "trial"]).await;
+    for channel in ["#extra", "#work"] {
+        assert!(
+            status.contains(&format!("history {channel} after=msgid={}", ids[1])),
+            "{status}"
+        );
+    }
+    let drained = f
+        .cli(&[
+            "wait",
+            "trial",
+            "--deliver",
+            "--wake",
+            wake,
+            "--timeout",
+            "0",
+        ])
+        .await;
+    assert!(
+        text(&drained).contains("wait timed out"),
+        "{}",
+        text(&drained)
+    );
+    f.ok(&["disconnect", "trial"]).await;
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn system_startup_overlap_delivers_once_per_id_alongside_the_summary() {
+    system_recovery_delivery("messages", false, false).await;
+}
+
+#[tokio::test]
+async fn system_startup_overlap_mentions_and_summary_survive_a_pending_restart() {
+    system_recovery_delivery("mentions", false, true).await;
+}
+
+#[tokio::test]
+async fn system_late_startup_overlap_leaves_live_ids_out_of_the_fetched_fallback() {
+    system_recovery_delivery("mentions", true, false).await;
 }
 
 #[tokio::test]
@@ -1888,7 +2399,7 @@ async fn presence_wake_delivers_a_live_transition_during_reconnect_once() {
         .unwrap();
     next(&mut visitor, "306").await;
     tokio::join!(f.connect(&server), async {
-        timeout(Duration::from_secs(8), proxy.1.notified())
+        timeout(Duration::from_secs(8), proxy.history_open.notified())
             .await
             .unwrap();
         visitor

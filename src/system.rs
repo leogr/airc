@@ -1,6 +1,6 @@
 //! The negotiated SYSTEM envelope shared by the server and AIRC clients.
 
-use crate::protocol::{Message, fold, valid_channel, valid_nick};
+use crate::protocol::{MAX_TAGS, Message, fold, valid_channel, valid_nick};
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -52,7 +52,7 @@ pub(crate) fn check_history_frame(frame: &Message) -> Result<()> {
 /// recipient's complete, folded-name-ordered JOIN set.
 pub(crate) fn route(frame: &mut Message, visible: &[&str], joined: &[&str]) -> Result<()> {
     frame.tags.insert(CHANNELS.into(), visible.join(","));
-    if frame.encode().is_ok() {
+    if routed_frame_fits(frame) {
         return Ok(());
     }
     ensure!(joined.len() <= MAX_TARGETS, "too many SYSTEM joins");
@@ -67,8 +67,18 @@ pub(crate) fn route(frame: &mut Message, visible: &[&str], joined: &[&str]) -> R
         CHANNELS.into(),
         format!("~{mask:032x}.{}", channel_digest(visible.iter().copied())),
     );
-    frame.encode()?;
+    ensure!(
+        routed_frame_fits(frame),
+        "compact SYSTEM frame exceeds wire limits"
+    );
     Ok(())
+}
+
+fn routed_frame_fits(frame: &Message) -> bool {
+    // The limit counts both the leading @ and the space after the escaped tags.
+    frame
+        .encode()
+        .is_ok_and(|wire| wire.find(' ').is_some_and(|end| end < MAX_TAGS))
 }
 
 pub(crate) fn expand_route(
@@ -394,6 +404,42 @@ mod tests {
             expand_route(&frame.tags[CHANNELS], names[0], &joined).unwrap(),
             visible.join(",")
         );
+    }
+
+    #[test]
+    fn exact_system_tag_budget_includes_both_wire_delimiters() {
+        let names = (0..80).map(|i| format!("#{i:047}")).collect::<Vec<_>>();
+        let names = names.iter().map(String::as_str).collect::<Vec<_>>();
+        let joined = names
+            .iter()
+            .map(|name| (fold(name), (*name).into()))
+            .collect();
+        let literal = names.join(",");
+        for (publisher, tag_bytes, compact) in [
+            ("abcdefghijklmnopqrstu", 4094, false),
+            ("abcdefghijklmnopqrstuv", 4095, true),
+        ] {
+            let envelope = Envelope::new("test.status", "warning", "Job paused", None).unwrap();
+            let mut frame = envelope.frame(names[0], DATA).unwrap();
+            frame.prefix = Some("test.airc".into());
+            frame.tags.insert(ORIGIN.into(), "local".into());
+            stamp(
+                &mut frame,
+                publisher,
+                "5b1d1f2e-1c55-4d39-9d3e-1f7c2a6c9b01",
+                "2026-12-12T11:00:00.000Z",
+            );
+            let without_route = frame.encode().unwrap().find(' ').unwrap() - 1;
+            assert_eq!(
+                without_route + 1 + CHANNELS.len() + 1 + literal.len(),
+                tag_bytes
+            );
+            route(&mut frame, &names, &names).unwrap();
+            assert!(frame.encode().unwrap().find(' ').unwrap() < MAX_TAGS);
+            let value = &frame.tags[CHANNELS];
+            assert_eq!(value.starts_with('~'), compact);
+            assert_eq!(expand_route(value, names[0], &joined).unwrap(), literal);
+        }
     }
 
     #[test]

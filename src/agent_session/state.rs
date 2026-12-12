@@ -556,12 +556,12 @@ impl State {
         if matches!(message.command.as_str(), "PRIVMSG" | "NOTICE") && message.params.len() >= 2 {
             let target = &message.params[0];
             let id = message.tags.get("msgid");
-            if !duplicate
+            if (history || !duplicate)
                 && valid_channel(target)
                 && replay != Some(Replay::Join { anchor: false })
                 && let Some(id) = id
             {
-                self.checkpoints.insert(fold(target), id.clone());
+                self.advance_checkpoint(target, id);
             }
             // Locally initiated sends have a compact receipt; retain other own
             // messages (e.g. an earlier JSONL client) as ordinary conversation.
@@ -710,16 +710,20 @@ impl State {
 
     pub fn advance_system<'a>(&mut self, id: &str, channels: impl Iterator<Item = &'a str>) {
         for channel in channels {
-            let channel = fold(channel);
-            if self
-                .checkpoints
-                .get(&channel)
-                .is_none_or(|current| current != id)
-            {
-                self.checkpoints.insert(channel, id.to_owned());
-                if let Some(channels) = self.channels.as_mut() {
-                    channels.live.dirty = true;
-                }
+            self.advance_checkpoint(channel, id);
+        }
+    }
+
+    fn advance_checkpoint(&mut self, channel: &str, id: &str) {
+        let channel = fold(channel);
+        if self
+            .checkpoints
+            .get(&channel)
+            .is_none_or(|current| current != id)
+        {
+            self.checkpoints.insert(channel, id.to_owned());
+            if let Some(channels) = self.channels.as_mut() {
+                channels.live.dirty = true;
             }
         }
     }
@@ -734,6 +738,9 @@ impl State {
         let record = crate::system::record(message).expect("validated SYSTEM");
         self.remember(record.msgid);
         let class = self.system_class(&record, history, quiet);
+        if class == Classification::Recovered {
+            self.version = self.version.max(CATCHUP_VERSION);
+        }
         let (text, detail) = render_system(&record, crate::system::channels(message), history);
         self.record_with(text, class, detail);
     }
@@ -2388,6 +2395,76 @@ mod tests {
             state.events.back().unwrap().class,
             Some(Classification::Context)
         );
+    }
+
+    #[test]
+    fn known_system_and_member_rows_follow_page_order_and_preserve_a_live_edge() {
+        let mut state = state();
+        let system_id = "5b1d1f2e-1c55-4d39-9d3e-1f7c2a6c9b01";
+        let mut system = Message::new("SYSTEM", ["#work", "1", "test.kind", "info", "shared"]);
+        system.prefix = Some("test.airc".into());
+        crate::system::stamp(
+            &mut system,
+            "controller",
+            system_id,
+            "2026-12-12T11:00:00.000Z",
+        );
+        system
+            .tags
+            .insert(crate::system::CHANNELS.into(), "#extra,#work".into());
+        state.ingest(&system, false);
+        system.tags.remove(crate::system::CHANNELS);
+        let member = chat("member after SYSTEM", "end");
+        state.ingest(&member, false);
+        let sequence = state.sequence();
+        state.take_dirty();
+        for row in [&system, &member] {
+            state.ingest_with(row, Some(Replay::Join { anchor: true }));
+        }
+        assert_eq!(state.sequence(), sequence);
+        assert!(
+            state.take_dirty(),
+            "the page edge is persisted even for known bodies"
+        );
+        assert_eq!(state.checkpoints["#extra"], system_id);
+        assert_eq!(state.checkpoints["#work"], "end");
+
+        state.ingest(&chat("member newer than the page", "live"), false);
+        state.take_dirty();
+        for row in [&system, &member] {
+            state.ingest_with(row, Some(Replay::Join { anchor: false }));
+        }
+        assert_eq!(state.checkpoints["#work"], "live");
+        assert!(!state.take_dirty());
+    }
+
+    #[test]
+    fn quiet_system_records_promote_v3_and_v4_and_survive_serialization() {
+        let mut frame = Message::new("SYSTEM", ["#work", "1", "test.kind", "info", "quiet"]);
+        frame.prefix = Some("test.airc".into());
+        crate::system::stamp(
+            &mut frame,
+            "controller",
+            "5b1d1f2e-1c55-4d39-9d3e-1f7c2a6c9b01",
+            "2026-12-12T11:00:00.000Z",
+        );
+        for version in [VERSION, RECEIPTS_VERSION] {
+            let mut state = state();
+            state.version = version;
+            state.record_system(&frame, true, true);
+            let restored: State =
+                serde_json::from_slice(&serde_json::to_vec(&state).unwrap()).unwrap();
+            restored.validate().unwrap();
+            assert_eq!(restored.version, CATCHUP_VERSION);
+            assert!(restored.catchups.is_empty());
+            assert_eq!(
+                restored.events.back().unwrap().class,
+                Some(Classification::Recovered)
+            );
+        }
+        let mut state = state();
+        state.record_system(&frame, true, false);
+        assert_eq!(state.version, VERSION);
     }
 
     #[test]
