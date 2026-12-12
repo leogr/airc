@@ -3807,6 +3807,132 @@ mod system_local {
 
     #[tokio::test]
     async fn system_jsonl_expands_a_compact_subset_against_128_confirmed_joins() {
+        use anyhow::{Context, Result, ensure};
+        use std::collections::BTreeSet;
+        use tokio::{io::DuplexStream, time::timeout};
+
+        struct Frontend {
+            input: DuplexStream,
+            output: BufReader<DuplexStream>,
+            epoch: String,
+            cursor: u64,
+            latest: u64,
+            last_command: String,
+        }
+
+        impl Frontend {
+            async fn exchange(&mut self, request: Value) -> Result<Value> {
+                self.input
+                    .write_all(format!("{request}\n").as_bytes())
+                    .await?;
+                let line = read_line(&mut self.output, 1 << 20)
+                    .await?
+                    .context("JSONL frontend closed")?;
+                Ok(serde_json::from_str(&line)?)
+            }
+
+            async fn queue(&mut self, op: &str, channel: &str) {
+                let response = timeout(
+                    Duration::from_secs(5),
+                    self.exchange(json!({"id":1,"op":op,"channel":channel})),
+                )
+                .await
+                .unwrap_or_else(|error| panic!("queue {op} for {channel}: {error}"))
+                .unwrap_or_else(|error| panic!("queue {op} for {channel}: {error:#}"));
+                assert_eq!(response["ok"], true, "queue {op} for {channel}: {response}");
+                assert_eq!(response["result"]["status"], "queued", "{response}");
+            }
+
+            async fn read_until(
+                &mut self,
+                phase: &str,
+                limit: usize,
+                mut observe: impl FnMut(&Value) -> Result<bool>,
+            ) -> Result<()> {
+                let read = timeout(Duration::from_secs(5), async {
+                    loop {
+                        let page = self
+                            .exchange(json!({
+                                "id":1,"op":"read","after":self.cursor,"limit":limit,"wait_ms":500
+                            }))
+                            .await?;
+                        ensure!(page["ok"] == true, "read rejected: {page}");
+                        let result = &page["result"];
+                        self.latest = result["latest"].as_u64().context("missing latest cursor")?;
+                        ensure!(result["epoch"] == self.epoch, "read epoch changed");
+                        ensure!(result["gap"] == false, "read reported a gap");
+                        let next = result["next"].as_u64().context("missing next cursor")?;
+                        let events = result["events"].as_array().context("missing events")?;
+                        ensure!(
+                            events.is_empty() || next > self.cursor,
+                            "read did not advance to {next}"
+                        );
+
+                        let mut done = false;
+                        for record in events {
+                            let command = record["command"]
+                                .as_str()
+                                .or_else(|| record["event"].as_str())
+                                .unwrap_or("unknown");
+                            self.last_command = command.to_owned();
+                            ensure!(
+                                !matches!(command, "ERROR" | "FAIL" | "403" | "474"),
+                                "unexpected record: {record}"
+                            );
+                            done |= observe(record)?;
+                        }
+                        self.cursor = next;
+                        if done {
+                            return Ok(());
+                        }
+                    }
+                })
+                .await;
+                read.context("five-second read deadline expired")
+                    .and_then(|result| result)
+                    .with_context(|| {
+                        format!(
+                            "{phase} (cursor {}, latest {}, last command {})",
+                            self.cursor, self.latest, self.last_command
+                        )
+                    })
+            }
+
+            async fn confirm_joins(
+                &mut self,
+                phase: &str,
+                limit: usize,
+                channels: &[String],
+                server_name: &str,
+            ) {
+                let mut missing = channels.iter().map(String::as_str).collect::<BTreeSet<_>>();
+                self.read_until(phase, limit, |record| {
+                    if let Some(channel) = numeric_channel(record, "366", server_name) {
+                        missing.remove(channel);
+                    }
+                    Ok(missing.is_empty())
+                })
+                .await
+                .unwrap_or_else(|error| {
+                    panic!("{error:#}. Missing JOIN confirmations: {missing:?}")
+                });
+            }
+        }
+
+        fn numeric_channel<'a>(
+            record: &'a Value,
+            command: &str,
+            server_name: &str,
+        ) -> Option<&'a str> {
+            if record["command"] == command
+                && record["prefix"] == server_name
+                && record["params"][0] == "human"
+            {
+                return record["params"][1].as_str();
+            }
+            None
+        }
+
         let mut fixture = Fixture::new();
         let socket = with_control(&mut fixture);
         let names = (0..128).map(|i| format!("#{i:047}")).collect::<Vec<_>>();
@@ -3829,7 +3955,8 @@ mod system_local {
         // Keep initial registration numerics within the existing startup
         // buffer. Confirm the last two memberships through normal live JOINs.
         let remaining = config.channels.split_off(126);
-        let (mut input, requests) = tokio::io::duplex(16_384);
+        let startup = config.channels.clone();
+        let (input, requests) = tokio::io::duplex(16_384);
         let (responses, output) = tokio::io::duplex(64 * 1024);
         let mut output = BufReader::new(output);
         let task = tokio::spawn(client::frontend_with_system(
@@ -3839,7 +3966,7 @@ mod system_local {
             BufReader::new(requests),
             responses,
         ));
-        let ready = tokio::time::timeout(Duration::from_secs(22), read_line(&mut output, 16_384))
+        let ready = timeout(Duration::from_secs(22), read_line(&mut output, 16_384))
             .await
             .unwrap()
             .unwrap()
@@ -3847,75 +3974,60 @@ mod system_local {
         let ready: Value = serde_json::from_str(&ready).unwrap();
         assert_eq!(ready["system_channels"], true, "{ready}");
 
-        async fn exchange(
-            input: &mut tokio::io::DuplexStream,
-            output: &mut BufReader<tokio::io::DuplexStream>,
-            request: Value,
-        ) -> Value {
-            input
-                .write_all(format!("{request}\n").as_bytes())
-                .await
-                .unwrap();
-            let line = tokio::time::timeout(Duration::from_secs(5), read_line(output, 1 << 20))
-                .await
-                .unwrap()
-                .unwrap()
-                .unwrap();
-            serde_json::from_str(&line).unwrap()
-        }
+        let mut frontend = Frontend {
+            input,
+            output,
+            epoch: ready["epoch"].as_str().expect("ready epoch").to_owned(),
+            cursor: 0,
+            latest: 0,
+            last_command: "none".into(),
+        };
+        let server_name = &fixture.config.server_name;
+        frontend
+            .confirm_joins("startup JOINs", 50, &startup, server_name)
+            .await;
         for channel in &remaining {
-            let response = exchange(
-                &mut input,
-                &mut output,
-                json!({"id":1,"op":"join","channel":channel}),
-            )
-            .await;
-            assert_eq!(response["result"]["status"], "queued");
+            frontend.queue("join", channel).await;
         }
-        let mut cursor = 0;
-        let mut confirmed = 0;
-        for _ in 0..8 {
-            let page = exchange(
-                &mut input,
-                &mut output,
-                json!({"id":1,"op":"read","after":cursor,"limit":100,"wait_ms":500}),
-            )
+        frontend
+            .confirm_joins("live JOINs", 1, &remaining, server_name)
             .await;
-            cursor = page["result"]["next"].as_u64().unwrap();
-            for record in page["result"]["events"].as_array().unwrap() {
-                if record["command"] == "366"
-                    && remaining.iter().any(|name| record["params"][1] == *name)
-                {
-                    confirmed += 1;
-                }
-            }
-            if confirmed == remaining.len() {
-                break;
-            }
-        }
-        assert_eq!(confirmed, remaining.len());
+
         let reply = control(&socket, &post(json!({"accounts":["alice"]}))).await;
-        assert_eq!(records(&reply).len(), 127);
+        let published = records(&reply);
+        assert_eq!(published.len(), 127);
+
+        // The post queues live delivery before replying. WHO's terminator on
+        // the same connection bounds the search for an extra SYSTEM event.
+        let who_channel = &visible[0];
+        frontend.queue("who", who_channel).await;
         let mut event = None;
-        for _ in 0..2 {
-            let page = exchange(
-                &mut input,
-                &mut output,
-                json!({"id":1,"op":"read","after":cursor,"limit":100,"wait_ms":500}),
+        frontend
+            .read_until(
+                &format!("SYSTEM through WHO 315 for {who_channel}"),
+                1,
+                |record| {
+                    if record["event"] == "system" {
+                        ensure!(event.is_none(), "duplicate compact SYSTEM event");
+                        event = Some(record.clone());
+                    }
+                    let end_of_who =
+                        numeric_channel(record, "315", server_name) == Some(who_channel);
+                    ensure!(
+                        !end_of_who || event.is_some(),
+                        "missing compact SYSTEM event"
+                    );
+                    Ok(end_of_who)
+                },
             )
-            .await;
-            cursor = page["result"]["next"].as_u64().unwrap();
-            for record in page["result"]["events"].as_array().unwrap() {
-                if record["event"] == "system" {
-                    assert!(event.replace(record.clone()).is_none());
-                }
-            }
-        }
+            .await
+            .unwrap_or_else(|error| panic!("{error:#}"));
         let event = event.expect("one compact SYSTEM event");
         assert_eq!(event["channel"], visible[0]);
         assert_eq!(event["channels"], json!(visible));
-        assert_eq!(event["msgid"], records(&reply)[0].1);
-        input
+        assert_eq!(event["msgid"], published[0].1);
+        frontend
+            .input
             .write_all(b"{\"id\":2,\"op\":\"quit\"}\n")
             .await
             .unwrap();

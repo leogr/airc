@@ -1,6 +1,6 @@
 # SYSTEM messages
 
-Verification: `6c554a7f3a05b0689f99b3a9804286c9e84766fe`.
+Verification: `41adb4eadf99a543f8a8dc71cf8d7e21fafdebe4` and accompanying changes.
 
 [FACT] The original SYSTEM CAP requires message tags, server time and batch.
 The additional channel-routing CAP depends on that resulting set. An account
@@ -78,7 +78,7 @@ restart. [12](#source-12) [13](#source-13) [14](#source-14) [15](#source-15)
 9. <a id="source-9"></a> [src/client.rs](../../src/client.rs#L603-L690) — `SystemInput::observe` validates routing. `open_connection` negotiates the CAP at L262–419 and filters before buffering at L453–462 and L530–542. `frontend_with_system` reports capabilities at L854–872. `Ring::message` emits typed records at L989–1004.
 10. <a id="source-10"></a> [src/agent_session/history.rs](../../src/agent_session/history.rs#L541-L984) — page state, `check_recovery_error`, `recover_inner` and `replay_live`.
 11. <a id="source-11"></a> [src/agent_session/state.rs](../../src/agent_session/state.rs#L711-L808) — checkpoint, rendering and classification methods; `render_system` at L1638–1664.
-12. <a id="source-12"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L3731-L3927) — live ACL and compact JSONL wire regressions; resulting CAP set at L309–339.
+12. <a id="source-12"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L3731-L4036) — `system_single_delivery_follows_each_connection_and_current_joins` and `system_jsonl_expands_a_compact_subset_against_128_confirmed_joins`, which checks exactly one delivery through a matching WHO terminator. Resulting CAP set at L309–339.
 13. <a id="source-13"></a> [src/system.rs](../../src/system.rs#L359-L463) — exact-width literal and compact routing validation.
 14. <a id="source-14"></a> [src/store.rs](../../src/store.rs#L918-L1167) — storage and migration rollback, legacy ID survival, indexed lookup and twice-restarted high water.
 15. <a id="source-15"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L1610-L1817) — multi-channel attention and mixed rejoin history with a newer live edge.
