@@ -1486,7 +1486,20 @@ async fn system_local_named_wakes_like_any_system_record_and_never_on_replay() {
     let socket = control.join("control.sock");
     f.config.control_unix = Some(socket.clone());
     f.config.membership_generation = Some(1);
+    f.config.channels.push(Channel {
+        name: "#extra".into(),
+        members: vec!["alice".into()],
+        operators: Vec::new(),
+        moderated: false,
+    });
     let server = f.start().await;
+    let mut client = f.client(&server, "alice");
+    client.channels.push("#extra".into());
+    write_private(
+        &f.dir.path().join("alice.toml"),
+        toml::to_string(&client).unwrap().as_bytes(),
+    )
+    .unwrap();
     f.connect(&server).await;
     f.ok(&["read", "trial"]).await;
     post(&socket, "box start qa-1 done").await;
@@ -1502,7 +1515,7 @@ async fn system_local_named_wakes_like_any_system_record_and_never_on_replay() {
     );
     let read = f.ok(&["read", "trial"]).await;
     assert!(
-        read.contains("#work System [error]: box start qa-1 done"),
+        read.contains("#extra,#work System [error]: box start qa-1 done"),
         "{read}"
     );
 
@@ -1513,7 +1526,7 @@ async fn system_local_named_wakes_like_any_system_record_and_never_on_replay() {
     assert!(wake.contains("Unread events"), "{wake}");
     let read = f.ok(&["read", "trial"]).await;
     assert!(
-        read.contains("#work System [error]: box start qa-2 failed (exit 2) · @alice"),
+        read.contains("#extra,#work System [error]: box start qa-2 failed (exit 2) · @alice"),
         "{read}"
     );
 
@@ -1557,9 +1570,18 @@ async fn system_local_named_wakes_like_any_system_record_and_never_on_replay() {
     let read = f.ok(&["read", "trial"]).await;
     assert!(read.contains("history"), "{read}");
     assert!(
-        read.contains("#work System [error]: @alice box stop qa-1 done"),
+        read.contains("#extra,#work System [error]: @alice box stop qa-1 done"),
         "{read}"
     );
+    assert_eq!(read.matches("box stop qa-1 done").count(), 1, "{read}");
+    let status = f.ok(&["status", "trial"]).await;
+    let checkpoint = |channel| {
+        status
+            .lines()
+            .find_map(|line| line.strip_prefix(&format!("history {channel} after=msgid=")))
+            .unwrap()
+    };
+    assert_eq!(checkpoint("#work"), checkpoint("#extra"));
     f.ok(&["disconnect", "trial"]).await;
     server.shutdown().await.unwrap();
 }

@@ -102,6 +102,11 @@ fn charge(
     Ok(())
 }
 
+struct PreparedSystem {
+    rows: Vec<Message>,
+    live: Vec<(u64, Message)>,
+}
+
 impl State {
     pub(super) fn system_publish(&mut self, id: u64, message: &Message) {
         let label = message
@@ -156,7 +161,11 @@ impl State {
                 return;
             }
         };
-        let Ok(mut frames) = self.system_frames(&targets, &envelope, None) else {
+        let Ok(PreparedSystem {
+            rows: frames,
+            live: deliveries,
+        }) = self.prepare_system(&targets, &envelope, &publisher, None)
+        else {
             self.system_failure(
                 id,
                 label,
@@ -172,7 +181,7 @@ impl State {
             self.system_failure(id, label, "RATE_LIMITED", &format!("Retry in {delay} ms"));
             return;
         }
-        if self.store.publish_system(&publisher, &mut frames).is_err() {
+        if self.store.commit_system(&frames).is_err() {
             self.system_failure(id, label, "STORE_FAILED", "SYSTEM was not stored");
             return;
         }
@@ -181,7 +190,9 @@ impl State {
             ack.params.push(frames[0].tags["msgid"].clone());
         }
         self.system_reply(id, label, ack);
-        self.relay_system(frames);
+        for (peer, frame) in deliveries {
+            self.send(peer, frame);
+        }
     }
 
     /// Post from the control socket. The server picks the channels, stamps
@@ -236,7 +247,11 @@ impl State {
         if targets.is_empty() {
             return control_failure("INVALID_TARGET", "no active channel has these accounts");
         }
-        let Ok(mut frames) = self.system_frames(&targets, &envelope, Some("local")) else {
+        let Ok(PreparedSystem {
+            rows: frames,
+            live: deliveries,
+        }) = self.prepare_system(&targets, &envelope, &source, Some("local"))
+        else {
             return control_failure("INVALID_REQUEST", "SYSTEM frame exceeds wire limits");
         };
         if let Err(delay) = self
@@ -245,7 +260,7 @@ impl State {
         {
             return control_failure("RATE_LIMITED", &format!("Retry in {delay} ms"));
         }
-        if self.store.publish_system(&source, &mut frames).is_err() {
+        if self.store.commit_system(&frames).is_err() {
             return control_failure("STORE_FAILED", "SYSTEM was not stored");
         }
         let time = frames[0].tags["time"].clone();
@@ -253,43 +268,73 @@ impl State {
             .iter()
             .map(|frame| serde_json::json!({"channel": frame.params[0], "msgid": frame.tags["msgid"]}))
             .collect::<Vec<_>>();
-        self.relay_system(frames);
+        for (peer, frame) in deliveries {
+            self.send(peer, frame);
+        }
         serde_json::json!({"ok": true, "result": {"time": time, "records": records}})
     }
 
-    /// Build every destination frame from the parsed envelope. Only server
-    /// tags are added, so no client tag reaches a record.
-    fn system_frames(
+    /// Prepare one singleton row per destination and preflight the live
+    /// frames before a transaction can commit them.
+    fn prepare_system(
         &self,
         targets: &[String],
         envelope: &Envelope,
+        publisher: &str,
         origin: Option<&str>,
-    ) -> anyhow::Result<Vec<Message>> {
-        targets
-            .iter()
-            .map(|target| {
-                let mut frame = envelope.frame(&self.channels[target].name, system::DATA)?;
-                frame.prefix = Some(self.config.server_name.clone());
-                if let Some(origin) = origin {
-                    frame.tags.insert(system::ORIGIN.into(), origin.into());
+    ) -> anyhow::Result<PreparedSystem> {
+        let id = uuid::Uuid::new_v4().to_string();
+        let time = crate::store::now();
+        let mut visible = BTreeMap::<u64, BTreeMap<&str, usize>>::new();
+        let mut frames = Vec::with_capacity(targets.len());
+        for target in targets {
+            let channel = &self.channels[target];
+            let mut frame = envelope.frame(&channel.name, system::DATA)?;
+            frame.prefix = Some(self.config.server_name.clone());
+            if let Some(origin) = origin {
+                frame.tags.insert(system::ORIGIN.into(), origin.into());
+            }
+            system::stamp(&mut frame, publisher, &id, &time);
+            system::check_history_frame(&frame)?;
+            for &peer in channel.members.keys() {
+                let client = &self.clients[&peer];
+                if system::enabled(&client.caps)
+                    && client
+                        .account
+                        .as_deref()
+                        .is_some_and(|account| self.config.may_read(account, target))
+                {
+                    visible
+                        .entry(peer)
+                        .or_default()
+                        .insert(target, frames.len());
                 }
-                frame.encode()?;
-                Ok(frame)
-            })
-            .collect()
-    }
-
-    /// Deliver committed copies to joined sessions that opted in.
-    fn relay_system(&mut self, frames: Vec<Message>) {
-        for frame in frames {
-            let peers = self.channels[&fold(&frame.params[0])]
-                .members
-                .keys()
-                .copied()
-                .filter(|peer| system::enabled(&self.clients[peer].caps))
-                .collect::<Vec<_>>();
-            self.broadcast(peers, frame);
+            }
+            frames.push(frame);
         }
+
+        let mut deliveries = Vec::with_capacity(visible.len());
+        for (peer, channels) in visible {
+            let mut frame = frames[*channels.first_key_value().expect("visible channel").1].clone();
+            if system::channels_enabled(&self.clients[&peer].caps) {
+                let names = channels
+                    .keys()
+                    .map(|key| self.channels[*key].name.as_str())
+                    .collect::<Vec<_>>();
+                let joined = self
+                    .channels
+                    .values()
+                    .filter(|channel| channel.members.contains_key(&peer))
+                    .map(|channel| channel.name.as_str())
+                    .collect::<Vec<_>>();
+                system::route(&mut frame, &names, &joined)?;
+            }
+            deliveries.push((peer, frame));
+        }
+        Ok(PreparedSystem {
+            rows: frames,
+            live: deliveries,
+        })
     }
 
     fn system_failure(&mut self, id: u64, label: Option<&str>, code: &str, reason: &str) {

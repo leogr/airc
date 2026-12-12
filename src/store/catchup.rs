@@ -167,7 +167,7 @@ impl Store {
         let filter = visibility.filter();
         let cutoff = self.cutoff();
         let mut rows = self.db.prepare(&format!(
-            "SELECT id,message,(protected=1 OR time>=?3) FROM messages
+            "SELECT COALESCE(system_id,id),message,(protected=1 OR time>=?3) FROM messages
              WHERE channel=?1 AND seq>?2{filter} ORDER BY seq DESC"
         ))?;
         let mut rows = rows.query(params![channel, departure.seq, cutoff])?;
@@ -175,7 +175,7 @@ impl Store {
         // to the requester, without returning anything about the parent.
         let mut reply = self
             .db
-            .prepare("SELECT message FROM messages WHERE id=?1 AND (protected=1 OR time>=?2)")?;
+            .prepare("SELECT message FROM messages WHERE id=?1 AND is_system=0 AND (protected=1 OR time>=?2)")?;
         while let Some(row) = rows.next()? {
             if !row.get::<_, bool>(2)? {
                 result.incomplete = true;

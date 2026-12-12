@@ -103,7 +103,7 @@ impl Store {
         // Version 3 adds no columns: it marks rows that may hold multiline text,
         // which older binaries cannot replay, so they refuse the database.
         // Version 4 adds staged artifacts and artifact owner/message columns.
-        ensure!(version <= 9, "database schema is newer than this binary");
+        ensure!(version <= 10, "database schema is newer than this binary");
         db.execute_batch("PRAGMA locking_mode=EXCLUSIVE; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;")?;
         let tx = db.transaction()?;
         tx.execute_batch("CREATE TABLE IF NOT EXISTS messages (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, channel TEXT NOT NULL, time TEXT NOT NULL, message TEXT NOT NULL);
@@ -135,8 +135,11 @@ impl Store {
         if version < 9 {
             catchup::install_checkpoints(&tx)?;
         }
+        if version < 10 {
+            system::migrate_shared_id(&tx)?;
+        }
         catchup::recover_checkpoints(&tx)?;
-        tx.execute_batch("PRAGMA user_version=9;")?;
+        tx.execute_batch("PRAGMA user_version=10;")?;
         // Expired staged rows never become visible; drop them with their bytes.
         tx.execute("DELETE FROM staged WHERE expires < ?1", [now()])?;
         // Startup honors the same explicit deletion intent as reload, so a
@@ -287,6 +290,7 @@ impl Store {
         let account = message.tags.get("account").cloned();
         let cutoff = self.cutoff();
         let tx = self.db.transaction()?;
+        system::ensure_unused_shared_id(&tx, &id)?;
         tx.execute(
             "INSERT INTO messages(id,channel,time,message) VALUES (?1,?2,?3,?4)",
             params![id, channel, time, serde_json::to_string(message)?],
@@ -414,7 +418,7 @@ impl Store {
     #[cfg(test)]
     pub fn history(&self, channel: &str) -> Result<Vec<Entry>> {
         self.history_rows(
-            "SELECT seq,id,time FROM messages INDEXED BY messages_channel
+            "SELECT seq,COALESCE(system_id,id),time FROM messages INDEXED BY messages_channel
              WHERE channel=?1 AND (protected=1 OR time>=?2) ORDER BY seq",
             params![channel, self.cutoff()],
         )
@@ -432,7 +436,7 @@ impl Store {
         let filter = visibility.filter();
         let mut rows = self.history_rows(
             &format!(
-                "SELECT seq,id,time FROM messages INDEXED BY {index}
+                "SELECT seq,COALESCE(system_id,id),time FROM messages INDEXED BY {index}
              WHERE channel=?1 AND (protected=1 OR time>=?2){filter} ORDER BY seq DESC LIMIT ?3"
             ),
             params![channel, self.cutoff(), limit as i64],
@@ -830,7 +834,19 @@ mod tests {
             .unwrap();
     }
 
+    fn schema_nine(store: &Store) {
+        store
+            .db
+            .execute_batch(
+                "DROP INDEX messages_system_id;
+             ALTER TABLE messages DROP COLUMN system_id;
+             PRAGMA user_version=9;",
+            )
+            .unwrap();
+    }
+
     fn schema_eight(store: &Store) {
+        schema_nine(store);
         store
             .db
             .execute_batch("DROP TABLE account_checkpoints; PRAGMA user_version=8;")
@@ -922,10 +938,231 @@ mod tests {
             .execute_batch("DROP TRIGGER refuse_second_system")
             .unwrap();
         store.publish_system("alice", &mut copies).unwrap();
-        assert_ne!(copies[0].tags["msgid"], copies[1].tags["msgid"]);
+        assert_eq!(copies[0].tags["msgid"], copies[1].tags["msgid"]);
         assert_eq!(copies[0].tags["time"], copies[1].tags["time"]);
         assert_eq!(store.history("#work").unwrap().len(), 1);
         assert_eq!(store.history("#other").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn system_schema_ten_preserves_legacy_singletons_and_recovers_atomically() {
+        for version in [8, 9] {
+            let directory = tempfile::tempdir().unwrap();
+            let config = config(directory.path());
+            let store = Store::open(&config).unwrap();
+            if version == 8 {
+                schema_eight(&store);
+            } else {
+                schema_nine(&store);
+            }
+            let time = now();
+            let ids = [
+                "5b1d1f2e-1c55-4d39-9d3e-1f7c2a6c9b01",
+                "5b1d1f2e-1c55-4d39-9d3e-1f7c2a6c9b02",
+            ];
+            for (channel, id) in ["#work", "#other"].into_iter().zip(ids) {
+                let mut row = system_frame(channel, "same old body");
+                crate::system::stamp(&mut row, "alice", id, &time);
+                store.db.execute(
+                    "INSERT INTO messages(id,channel,time,message,is_system) VALUES (?1,?2,?3,?4,1)",
+                    params![id, channel, time, serde_json::to_string(&row).unwrap()],
+                ).unwrap();
+            }
+            store
+                .db
+                .execute_batch("CREATE INDEX messages_system_id ON messages(id);")
+                .unwrap();
+            drop(store);
+            assert!(Store::open(&config).is_err());
+            let db = Connection::open(&config.database).unwrap();
+            assert_eq!(
+                db.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
+                    .unwrap(),
+                version
+            );
+            assert_eq!(
+                db.query_row(
+                    "SELECT COUNT(*) FROM pragma_table_info('messages') WHERE name='system_id'",
+                    [],
+                    |row| row.get::<_, i64>(0),
+                )
+                .unwrap(),
+                0
+            );
+            if version == 8 {
+                assert_eq!(
+                    db.query_row(
+                        "SELECT COUNT(*) FROM sqlite_schema WHERE name='account_checkpoints'",
+                        [],
+                        |row| row.get::<_, i64>(0),
+                    )
+                    .unwrap(),
+                    0
+                );
+            }
+            db.execute_batch("DROP INDEX messages_system_id").unwrap();
+            drop(db);
+            let store = Store::open(&config).unwrap();
+            assert_eq!(store.latest_message_seq, 2);
+            assert_eq!(store.history("#work").unwrap()[0].id, ids[0]);
+            assert_eq!(store.history("#other").unwrap()[0].id, ids[1]);
+            assert_eq!(
+                store
+                    .db
+                    .query_row(
+                        "SELECT COUNT(*) FROM messages WHERE system_id IS NULL",
+                        [],
+                        |row| row.get::<_, i64>(0)
+                    )
+                    .unwrap(),
+                2
+            );
+        }
+    }
+
+    #[test]
+    fn system_shared_reference_survives_sibling_expiry_and_restart() {
+        let directory = tempfile::tempdir().unwrap();
+        let config = config(directory.path());
+        let mut store = Store::open(&config).unwrap();
+        let mut member = message("alice");
+        store.append("#work", &mut member, None).unwrap();
+        let mut rows = [
+            system_frame("#work", "same body"),
+            system_frame("#other", "same body"),
+        ];
+        store.publish_system("alice", &mut rows).unwrap();
+        let shared = &rows[0].tags["msgid"];
+        let anchor = format!("msgid={shared}");
+        let time = format!("timestamp={}", rows[0].tags["time"]);
+        let newest = store.latest_message_seq;
+        for channel in ["#work", "#other"] {
+            for reference in [&anchor, &time] {
+                let (entries, _) = store
+                    .history_page(
+                        channel,
+                        "AROUND",
+                        reference,
+                        None,
+                        1,
+                        HistoryVisibility::All,
+                    )
+                    .unwrap();
+                assert_eq!(&entries[0].id, shared);
+                assert_eq!(store.messages(&entries).unwrap()[0].params[0], channel);
+            }
+            assert!(
+                store
+                    .history_page(
+                        channel,
+                        "AROUND",
+                        &anchor,
+                        None,
+                        1,
+                        HistoryVisibility::Members,
+                    )
+                    .is_err()
+            );
+        }
+        let private = format!("msgid=system:{shared}:#work");
+        assert!(
+            store
+                .history_page("#work", "AROUND", &private, None, 1, HistoryVisibility::All)
+                .is_err()
+        );
+
+        let mut collision = system_frame("#elsewhere", "new body");
+        crate::system::stamp(&mut collision, "alice", shared, &now());
+        assert!(store.commit_system(&[collision.clone()]).is_err());
+        crate::system::stamp(&mut collision, "alice", &member.tags["msgid"], &now());
+        assert!(store.commit_system(&[collision]).is_err());
+        assert!(system::ensure_unused_shared_id(&store.db, shared).is_err());
+        assert_eq!(store.latest_message_seq, newest);
+        let plan = store
+            .db
+            .query_row(
+                "EXPLAIN QUERY PLAN SELECT seq FROM messages WHERE system_id=?1 AND channel=?2",
+                params![shared, "#work"],
+                |row| row.get::<_, String>(3),
+            )
+            .unwrap();
+        assert!(plan.contains("messages_system_id"), "{plan}");
+
+        store
+            .db
+            .execute(
+                "UPDATE messages SET time='2000-01-01T00:00:00Z' WHERE seq=?1",
+                [newest],
+            )
+            .unwrap();
+        store.prune().unwrap();
+        drop(store);
+        for _ in 0..2 {
+            let store = Store::open(&config).unwrap();
+            assert_eq!(store.latest_message_seq, newest);
+            assert!(
+                store
+                    .history_page("#other", "AROUND", &anchor, None, 1, HistoryVisibility::All)
+                    .is_err()
+            );
+            assert_eq!(&store.history("#work").unwrap().last().unwrap().id, shared);
+        }
+        let mut store = Store::open(&config).unwrap();
+        store
+            .publish_system("alice", &mut [system_frame("#other", "same body")])
+            .unwrap();
+        assert_eq!(store.latest_message_seq, newest + 1);
+        assert_ne!(&store.history("#other").unwrap()[0].id, shared);
+    }
+
+    #[test]
+    fn system_archive_and_purge_are_independent_of_a_shared_sibling() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut config = config(directory.path());
+        config.channels = ["#work", "#other"]
+            .into_iter()
+            .map(|name| crate::config::Channel {
+                name: name.into(),
+                members: vec!["alice".into()],
+                operators: vec![],
+                moderated: false,
+            })
+            .collect();
+        let mut store = Store::open(&config).unwrap();
+        let mut frames = [
+            system_frame("#work", "shared"),
+            system_frame("#other", "shared"),
+        ];
+        store.publish_system("alice", &mut frames).unwrap();
+        let id = &frames[0].tags["msgid"];
+        let archived = crate::config::ChannelIdentity {
+            name: "#work".into(),
+            id: store.channel_status("#work").unwrap().unwrap().0,
+        };
+        config.channels.remove(0);
+        config.archived_channels.push(archived.clone());
+        store
+            .change_channels(&config, &[], 10, |_, _, _| Ok(()))
+            .unwrap();
+        store
+            .db
+            .execute(
+                "UPDATE messages SET time='2000-01-01T00:00:00Z' WHERE channel='#work'",
+                [],
+            )
+            .unwrap();
+        store.prune().unwrap();
+        assert_eq!(&store.history("#work").unwrap()[0].id, id);
+        assert_eq!(&store.history("#other").unwrap()[0].id, id);
+
+        config.archived_channels.clear();
+        config.purge_archived_channels.push(archived);
+        store
+            .change_channels(&config, &[], 10, |_, _, _| Ok(()))
+            .unwrap();
+        assert!(store.history("#work").unwrap().is_empty());
+        assert_eq!(&store.history("#other").unwrap()[0].id, id);
+        assert!(system::ensure_unused_shared_id(&store.db, id).is_err());
     }
 
     #[test]
@@ -1105,7 +1342,7 @@ mod tests {
             .db
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 9);
+        assert_eq!(version, 10);
     }
 
     #[test]
@@ -1478,7 +1715,7 @@ mod tests {
             .db
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 9);
+        assert_eq!(version, 10);
         drop(store);
         // Opening the migrated database again leaves the schema intact.
         let store = open(dir.path());

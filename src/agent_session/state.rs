@@ -98,7 +98,7 @@ pub(super) struct State {
 struct Event {
     sequence: u64,
     text: String,
-    /// Full attachment metadata lines, shown by `show` but never delivered.
+    /// Full attachment or SYSTEM channel detail, shown by `show` only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     detail: Option<String>,
     /// Attention class; absent in older state, then treated as critical.
@@ -310,8 +310,14 @@ impl State {
             class: Some(class),
             observed: self.elapsed(),
         });
+        self.prune_events();
+    }
+
+    fn prune_events(&mut self) {
         let event_bytes = |event: &Event| {
-            event.text.len() + self.catchups.get(&event.sequence).map_or(0, String::len)
+            event.text.len()
+                + event.detail.as_ref().map_or(0, String::len)
+                + self.catchups.get(&event.sequence).map_or(0, String::len)
         };
         let mut bytes: usize = self.events.iter().map(event_bytes).sum();
         while self.events.len() > RETAIN || (bytes > RETAIN_BYTES && self.events.len() > 1) {
@@ -504,26 +510,11 @@ impl State {
             .get("msgid")
             .is_some_and(|id| self.references.iter().any(|r| r.msgid == *id));
         if let Some(record) = crate::system::record(message) {
+            if replay != Some(Replay::Join { anchor: false }) {
+                self.advance_system(record.msgid, crate::system::channels(message));
+            }
             if !duplicate {
-                if replay != Some(Replay::Join { anchor: false }) {
-                    self.checkpoints
-                        .insert(fold(record.target), record.msgid.to_owned());
-                }
-                let class = if quiet_recovery {
-                    Classification::Recovered
-                } else if history {
-                    Classification::Context
-                } else {
-                    attention::system_class(
-                        &record.envelope.text,
-                        Identity {
-                            nick: &self.nick,
-                            account: &self.account,
-                        },
-                    )
-                };
-                let text = self.render_system(&record, if history { "history " } else { "" });
-                self.record_with(text, class, None);
+                self.record_system(message, history, quiet_recovery);
             }
             return None;
         }
@@ -717,10 +708,91 @@ impl State {
             })
     }
 
+    pub fn advance_system<'a>(&mut self, id: &str, channels: impl Iterator<Item = &'a str>) {
+        for channel in channels {
+            let channel = fold(channel);
+            if self
+                .checkpoints
+                .get(&channel)
+                .is_none_or(|current| current != id)
+            {
+                self.checkpoints.insert(channel, id.to_owned());
+                if let Some(channels) = self.channels.as_mut() {
+                    channels.live.dirty = true;
+                }
+            }
+        }
+    }
+
+    pub fn oldest_event(&self) -> u64 {
+        self.events
+            .front()
+            .map_or(self.sequence + 1, |event| event.sequence)
+    }
+
+    pub fn record_system(&mut self, message: &Message, history: bool, quiet: bool) {
+        let record = crate::system::record(message).expect("validated SYSTEM");
+        self.remember(record.msgid);
+        let class = self.system_class(&record, history, quiet);
+        let (text, detail) = render_system(&record, crate::system::channels(message), history);
+        self.record_with(text, class, detail);
+    }
+
+    /// Startup is not published until recovery completes. Combine the channels
+    /// actually observed during that recovery without reinserting evicted rows.
+    pub fn update_recovered_system<'a>(
+        &mut self,
+        sequence: u64,
+        message: &Message,
+        channels: impl Iterator<Item = &'a str>,
+        history: bool,
+        quiet: bool,
+    ) {
+        let record = crate::system::record(message).expect("validated SYSTEM");
+        let class = self.system_class(&record, history, quiet);
+        if let Some(event) = self
+            .events
+            .iter_mut()
+            .find(|event| event.sequence == sequence)
+        {
+            (event.text, event.detail) = render_system(&record, channels, history);
+            event.class = Some(class);
+            self.prune_events();
+        }
+    }
+
+    fn system_class(
+        &self,
+        record: &crate::system::Record<'_>,
+        history: bool,
+        quiet: bool,
+    ) -> Classification {
+        if quiet {
+            Classification::Recovered
+        } else if history {
+            Classification::Context
+        } else {
+            attention::system_class(
+                &record.envelope.text,
+                Identity {
+                    nick: &self.nick,
+                    account: &self.account,
+                },
+            )
+        }
+    }
+
     /// Render a looked-up message for `show` only; it is never recorded.
     pub fn render_context(&mut self, message: &Message) -> Option<String> {
         if let Some(record) = crate::system::record(message) {
-            return Some(self.render_system(&record, ""));
+            self.remember(record.msgid);
+            let (mut text, detail) =
+                render_system(&record, crate::system::channels(message), false);
+            if let Some(detail) = detail {
+                text.push('\n');
+                text.push_str(&detail);
+            }
+            return Some(text);
         }
         if !matches!(message.command.as_str(), "PRIVMSG" | "NOTICE") || message.params.len() != 2 {
             return None;
@@ -731,16 +803,6 @@ impl State {
             Some(items) => format!("{text}\n{}", attachments::detail(&items)),
             None => text,
         })
-    }
-
-    fn render_system(&mut self, record: &crate::system::Record<'_>, label: &str) -> String {
-        let reference = self.remember(record.msgid);
-        let header = format!(
-            "{label}{reference} {} System [{}]: ",
-            safe(record.target),
-            record.envelope.severity.as_str(),
-        );
-        framed(header, &record.envelope.text)
     }
 
     pub fn begin_lookup(&mut self, channel: &str, msgid: &str) -> Result<(), String> {
@@ -1566,6 +1628,30 @@ impl State {
     }
 }
 
+fn render_system<'a>(
+    record: &crate::system::Record<'_>,
+    channels: impl Iterator<Item = &'a str>,
+    history: bool,
+) -> (String, Option<String>) {
+    let channels = channels.collect::<Vec<_>>();
+    let names = channels.join(",");
+    let (preview, detail) = if names.len() <= 512 {
+        (names, None)
+    } else {
+        (
+            format!("{} channels-omitted={}", channels[0], channels.len() - 1),
+            Some(format!("! channels {names}")),
+        )
+    };
+    let label = if history { "history " } else { "" };
+    let reference = reference::present(record.msgid);
+    let header = format!(
+        "{label}{reference} {preview} System [{}]: ",
+        record.envelope.severity.as_str(),
+    );
+    (framed(header, &record.envelope.text), detail)
+}
+
 /// The first token of a rendered record: its reference, `live-only`, an older
 /// saved `@N` or `unavailable`.
 fn record_token(text: &str) -> Option<&str> {
@@ -1724,6 +1810,29 @@ mod tests {
         m.tags.insert("account".into(), "human".into());
         m.tags.insert("msgid".into(), id.into());
         m
+    }
+
+    #[test]
+    fn system_long_channel_lists_keep_a_bounded_preview_and_show_detail() {
+        let mut state = State::new(&config()).unwrap();
+        let id = "5b1d1f2e-1c55-4d39-9d3e-1f7c2a6c9b01";
+        let names = (0..128).map(|i| format!("#{i:047}")).collect::<Vec<_>>();
+        let mut frame = Message::new(
+            "SYSTEM",
+            [names[0].as_str(), "1", "test.kind", "info", "job"],
+        );
+        frame.prefix = Some("test.airc".into());
+        crate::system::stamp(&mut frame, "controller", id, "2026-12-12T11:00:00.000Z");
+        frame
+            .tags
+            .insert(crate::system::CHANNELS.into(), names.join(","));
+        state.ingest(&frame, false);
+        assert!(names.iter().all(|name| state.checkpoints[name] == id));
+        let read = state.read(10);
+        assert!(read.contains("channels-omitted=127 System [info]: job"));
+        assert!(!read.contains(&names[127]));
+        let shown = state.retained_show(id).unwrap();
+        assert!(shown.contains(&format!("! channels {}", names.join(","))));
     }
 
     #[test]

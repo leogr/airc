@@ -5,12 +5,12 @@ tasks use bounded channels; each client has an independent output queue and
 write deadline. A full queue disconnects that client. Partial input frames retain
 their read future across concurrent output. [1](#source-1)
 
-[FACT] SQLite schema 9 stores account departures and checkpoints, channel lifecycle,
+[FACT] SQLite schema 10 stores account departures and checkpoints, channel lifecycle,
 protected member and SYSTEM history, topics/moderation, bans, shared pins,
 artifacts with their owner and
 publishing message, and unannounced
 staged artifacts that expire after 10 minutes. Older schemas upgrade
-transactionally while retaining existing data. Older binaries refuse a schema-9
+transactionally while retaining existing data. Older binaries refuse a schema-10
 database, so a rollback needs a backup taken before the upgrade. A pin is
 deleted in the same transaction as its original message or channel.
 [1](#source-1) [14](#source-14) [15](#source-15)
@@ -44,8 +44,9 @@ explicitly delete active channels, and archive, restore or purge a specific
 channel ID. The store commits the lifecycle operation before access changes.
 Startup applies the same intent. A restore applies the exact current ACL before
 accepting a new JOIN.
-[5](#source-5) A control post commits its SYSTEM copies and queues their live
-delivery before it replies, so a lost reply never loses a committed post.
+[5](#source-5) A control post commits its channel rows under one public
+SYSTEM ID and queues one live delivery per eligible connection before
+replying. A lost reply leaves a committed post in history.
 [15](#source-15)
 
 [FACT] Configuration declares accounts and channel access. Random tokens are

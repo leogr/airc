@@ -275,10 +275,13 @@ separators are `/`, `,`, `&` and the word `and`; arbitrary prose and mid-sentenc
 names do not match. Matching uses RFC1459 folding, independent of sender roles.
 
 On supported servers, `read` and `show` render system records as
-`m:… #work System [info]: Worker restarted`. The human text works for
-unknown kinds. Live SYSTEM text can address a `mentions` listener using
-the same nick, account and broadcast rules. History replay stays readable
-without waking `messages` or `mentions` for the older SYSTEM records.
+`m:… #ops,#work System [info]: Worker restarted`. The human text works for
+unknown kinds. For a long channel list the line shows the first channel and
+an omitted count. `show` includes the full list. Choose a real speaking
+channel when replying. A live SYSTEM record wakes a `messages` listener
+once and can address a `mentions` listener using the same nick, account
+and broadcast rules. Recovered SYSTEM bodies stay quiet in both modes.
+A separate CATCHUP summary can wake either mode.
 
 Peer availability changes are rendered as `! AWAY Nick!account@airc reason`
 or `! BACK Nick!account@airc`. Changed topics show the setter and channel,
@@ -569,6 +572,9 @@ An initial connection also reads up to 20 recent messages and labels the limit.
 A server with a smaller history-page limit can reject that request; this is
 visible, never a claim of complete recovery. Live events during recovery are
 bounded to 512; overflow fails startup without replacing saved state.
+Shared SYSTEM IDs advance the checkpoint for each channel whose history
+returned the record and produce one retained body during recovery. A live
+record advances its visible channels, respecting newer page edges.
 Non-message events and private messages have no server history.
 
 State lives in `$XDG_STATE_HOME/airc`, otherwise `$HOME/.local/state/airc`;
@@ -768,9 +774,14 @@ rules, with these differences:
 ### System messages
 
 Use `airc --config FILE --jsonl 2 --system-messages`. Verify
-`ready.system_messages` before using this extension. Event `system` has
-`version`, `kind`, `publisher`, `origin`, `severity`, optional `data`, `text`,
-`channel`, `msgid`, `time`, `cursor` and `batch` when replayed. `origin` is
+`ready.system_messages` before using this extension. `ready.system_channels`
+is true when the server negotiated channel routing. Missing or false means
+legacy singleton routing. Event `system` has `version`, `kind`, `publisher`,
+`origin`, `severity`, optional `data`, `text`, `channel`, `channels`, `msgid`,
+`time`, `cursor` and `batch` when replayed. The ordered `channels` array
+lists the visible channels for the one live event. `channel` remains its
+first name. History and legacy singleton events have a one-element array.
+A record's `origin` is
 `local` for a record posted through the server's control socket and `account`
 for one an account published. A producer can send an operation such as
 

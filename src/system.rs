@@ -4,9 +4,11 @@ use crate::protocol::{Message, fold, valid_channel, valid_nick};
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::BTreeSet;
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) const CAP: &str = "airc.dev/system-messages";
+pub(crate) const CHANNELS: &str = "airc.dev/system-channels";
 pub(crate) const CLIENT_REQUEST: &str = "+airc.dev/system-request";
 pub(crate) const REQUEST: &str = "airc.dev/system-request";
 pub(crate) const CLIENT_DATA: &str = "+airc.dev/system-data";
@@ -23,6 +25,124 @@ pub(crate) fn enabled(caps: &BTreeSet<String>) -> bool {
     [CAP, "message-tags", "server-time", "batch"]
         .iter()
         .all(|cap| caps.contains(*cap))
+}
+
+pub(crate) fn channels_enabled(caps: &BTreeSet<String>) -> bool {
+    caps.contains(CHANNELS) && enabled(caps)
+}
+
+pub(crate) fn stamp(frame: &mut Message, publisher: &str, id: &str, time: &str) {
+    frame.tags.insert("msgid".into(), id.into());
+    frame.tags.insert("time".into(), time.into());
+    frame.tags.insert(PUBLISHER.into(), publisher.into());
+}
+
+/// Include worst-case history metadata in the stored singleton's budget.
+pub(crate) fn check_history_frame(frame: &Message) -> Result<()> {
+    let mut replay = frame.clone();
+    replay.tags.insert("batch".into(), format!("h{}", u64::MAX));
+    replay
+        .tags
+        .insert(crate::protocol::CATCH_UP_BEFORE.into(), String::new());
+    replay.encode()?;
+    Ok(())
+}
+
+/// Send literal names where they fit; otherwise encode positions in the
+/// recipient's complete, folded-name-ordered JOIN set.
+pub(crate) fn route(frame: &mut Message, visible: &[&str], joined: &[&str]) -> Result<()> {
+    frame.tags.insert(CHANNELS.into(), visible.join(","));
+    if frame.encode().is_ok() {
+        return Ok(());
+    }
+    ensure!(joined.len() <= MAX_TARGETS, "too many SYSTEM joins");
+    let keys = visible
+        .iter()
+        .map(|name| fold(name))
+        .collect::<BTreeSet<_>>();
+    let mask = joined.iter().enumerate().fold(0_u128, |mask, (i, name)| {
+        mask | (u128::from(keys.contains(&fold(name))) << i)
+    });
+    frame.tags.insert(
+        CHANNELS.into(),
+        format!("~{mask:032x}.{}", channel_digest(visible.iter().copied())),
+    );
+    frame.encode()?;
+    Ok(())
+}
+
+pub(crate) fn expand_route(
+    value: &str,
+    target: &str,
+    joined: &BTreeMap<String, String>,
+) -> Result<String> {
+    let names = if let Some(compact) = value.strip_prefix('~') {
+        let (mask, digest) = compact.split_once('.').unwrap_or_default();
+        let lower_hex = |v: &str| {
+            v.bytes()
+                .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+        };
+        ensure!(
+            mask.len() == 32 && digest.len() == 64 && lower_hex(mask) && lower_hex(digest),
+            "invalid SYSTEM channel mask"
+        );
+        let mask = u128::from_str_radix(mask, 16)?;
+        ensure!(
+            mask != 0 && joined.len() <= MAX_TARGETS,
+            "invalid SYSTEM channel mask"
+        );
+        ensure!(
+            joined.len() == MAX_TARGETS || mask >> joined.len() == 0,
+            "SYSTEM channel mask exceeds JOIN set"
+        );
+        let names = joined
+            .values()
+            .enumerate()
+            .filter(|(index, _)| mask & (1_u128 << index) != 0)
+            .map(|(_, name)| name.as_str())
+            .collect::<Vec<_>>();
+        ensure!(
+            channel_digest(names.iter().copied()) == digest,
+            "SYSTEM channel digest mismatch"
+        );
+        names
+    } else {
+        let mut previous = None;
+        let mut names = Vec::new();
+        for name in value.split(',') {
+            let key = fold(name);
+            ensure!(
+                names.len() < MAX_TARGETS
+                    && valid_channel(name)
+                    && previous.as_ref().is_none_or(|prior| prior < &key)
+                    && joined.contains_key(&key),
+                "invalid SYSTEM channel list"
+            );
+            previous = Some(key);
+            names.push(name);
+        }
+        names
+    };
+    ensure!(
+        names.first() == Some(&target),
+        "SYSTEM target disagrees with channel list"
+    );
+    Ok(names.join(","))
+}
+
+fn channel_digest<'a>(channels: impl Iterator<Item = &'a str>) -> String {
+    let keys = channels.map(fold).collect::<Vec<_>>().join(",");
+    format!("{:x}", Sha256::digest(keys.as_bytes()))
+}
+
+/// An inbound routing tag has been expanded and checked before it is buffered.
+pub(crate) fn channels(message: &Message) -> impl Iterator<Item = &str> {
+    message
+        .tags
+        .get(CHANNELS)
+        .or_else(|| message.params.first())
+        .into_iter()
+        .flat_map(|names| names.split(','))
 }
 
 pub(crate) fn valid_label(label: &str) -> bool {
@@ -224,6 +344,77 @@ pub(crate) fn record(message: &Message) -> Option<Record<'_>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn system_lists_fit_the_wire_or_round_trip_as_an_exact_mask() {
+        let names = (0..128).map(|i| format!("#{i:047}")).collect::<Vec<_>>();
+        let names = names.iter().map(String::as_str).collect::<Vec<_>>();
+        let joined = names
+            .iter()
+            .map(|name| (fold(name), (*name).into()))
+            .collect();
+        let data = format!(r#"{{"value":"{}"}}"#, r"\".repeat(500));
+        for (size, data, compact) in [
+            (79, None, false),
+            (80, None, true),
+            (128, None, true),
+            (79, Some(data.as_str()), true),
+        ] {
+            let envelope = Envelope::new("test.status", "warning", "Job paused", data).unwrap();
+            let mut frame = envelope.frame(names[0], DATA).unwrap();
+            frame.prefix = Some("test.airc".into());
+            frame.tags.insert(ORIGIN.into(), "local".into());
+            stamp(
+                &mut frame,
+                "abcdefghijklmnopqrstuvwx",
+                "5b1d1f2e-1c55-4d39-9d3e-1f7c2a6c9b01",
+                "2026-12-12T11:00:00.000Z",
+            );
+            check_history_frame(&frame).unwrap();
+            route(&mut frame, &names[..size], &names).unwrap();
+            let frame = Message::parse(&frame.encode().unwrap()).unwrap();
+            let value = &frame.tags[CHANNELS];
+            assert_eq!(value.starts_with('~'), compact);
+            assert_eq!(
+                expand_route(value, names[0], &joined).unwrap(),
+                names[..size].join(",")
+            );
+        }
+
+        // A 127-channel subset leaves one interior bit clear, including bit 127.
+        let visible = names
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| *index != 63)
+            .map(|(_, name)| *name)
+            .collect::<Vec<_>>();
+        let mut frame = Message::new("SYSTEM", [names[0], "1", "test.kind", "info", "ok"]);
+        route(&mut frame, &visible, &names).unwrap();
+        assert_eq!(
+            expand_route(&frame.tags[CHANNELS], names[0], &joined).unwrap(),
+            visible.join(",")
+        );
+    }
+
+    #[test]
+    fn system_invalid_routing_never_guesses_channels() {
+        let joined = [("#a".into(), "#a".into()), ("#b".into(), "#b".into())].into();
+        let digest = channel_digest(["#a", "#b"].into_iter());
+        let masks = [
+            format!("~{:032x}.{digest}", 0),
+            format!("~{:032x}.{digest}", 7),
+            format!("~{:032x}.{digest}", 1),
+            format!("~{:032x}.{}", 3, digest.to_ascii_uppercase()),
+            format!("~3.{digest}"),
+        ];
+        for value in ["*", "#a,#hidden", "#a,#A", "#b,#a", "#a,", ""]
+            .into_iter()
+            .chain(masks.iter().map(String::as_str))
+        {
+            assert!(expand_route(value, "#a", &joined).is_err(), "{value}");
+        }
+        assert!(expand_route("#a,#b", "#b", &joined).is_err());
+    }
 
     #[test]
     fn system_envelope_checks_utf8_bytes_and_structured_data_depth() {

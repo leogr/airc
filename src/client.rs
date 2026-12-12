@@ -13,7 +13,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
-    collections::{BTreeSet, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -329,6 +329,7 @@ async fn open_connection(
                     pins::CAP,
                     pins::READ_CAP,
                     system::CAP,
+                    system::CHANNELS,
                     CATCH_UP,
                 ]
                 .into_iter()
@@ -342,8 +343,9 @@ async fn open_connection(
                         && (*c != LISTENER_CAP || partial || want_pins)
                         && (!matches!(*c, pins::CAP | pins::READ_CAP)
                             || (want_pins && has(pins::CAP) && has("message-tags") && has("batch")))
-                        && (*c != system::CAP
+                        && (!matches!(*c, system::CAP | system::CHANNELS)
                             || (want_system
+                                && has(system::CAP)
                                 && has("message-tags")
                                 && has("server-time")
                                 && has("batch")))
@@ -418,7 +420,14 @@ async fn open_connection(
     let negotiated = offered_multiline
         .filter(|_| capabilities.contains(multiline::CAP) && capabilities.contains("batch"));
     let mut assembler = negotiated.map(Assembler::new);
-    let system_enabled = system::enabled(&capabilities);
+    let mut system_input = SystemInput {
+        enabled: system::enabled(&capabilities),
+        routed: system::channels_enabled(&capabilities),
+        nick: config.nick.clone(),
+        joined: BTreeMap::new(),
+        history: None,
+    };
+    let account = config.account.clone();
     // Named sessions report their own flag but keep peer flags out of history,
     // notifications and counters. JSONL v1 never negotiates this extension.
     let listener_events = !partial && capabilities.contains(LISTENER_CAP);
@@ -441,13 +450,13 @@ async fn open_connection(
                 read.await?
             }
             .context("connection closed while joining")?;
-            let message = Message::parse(&line)?;
+            let mut message = Message::parse(&line)?;
             if message.command == "PING" {
                 write_message(&mut writer, Message::new("PONG", message.params)).await?;
                 continue;
             }
             if (message.command == "LISTENER" && !listener_events)
-                || !accept_system_frame(&message, &server_name, system_enabled)
+                || !system_input.observe(&mut message, &server_name, &account)?
             {
                 continue;
             }
@@ -509,7 +518,7 @@ async fn open_connection(
     let task = tokio::spawn(async move {
         let input = async {
             while let Ok(Some(line)) = read_line(&mut reader, MAX_LINE).await {
-                let Ok(m) = Message::parse(&line) else {
+                let Ok(mut m) = Message::parse(&line) else {
                     break;
                 };
                 if m.command == "PING" {
@@ -518,10 +527,18 @@ async fn open_connection(
                     }
                     continue;
                 }
-                if (m.command == "LISTENER" && !listener_events)
-                    || !accept_system_frame(&m, &origin, system_enabled)
-                {
+                if m.command == "LISTENER" && !listener_events {
                     continue;
+                }
+                match system_input.observe(&mut m, &origin, &account) {
+                    Ok(true) => {}
+                    Ok(false) => continue,
+                    Err(error) => {
+                        let _ = incoming
+                            .send(Message::new("ERROR", [error.to_string()]))
+                            .await;
+                        break;
+                    }
                 }
                 let events = match &mut assembler {
                     Some(assembler) => assembler.push(m),
@@ -572,12 +589,96 @@ async fn open_connection(
     })
 }
 
-fn accept_system_frame(message: &Message, server: &str, enabled: bool) -> bool {
-    message.command != "SYSTEM"
-        || (enabled
-            && message.prefix.as_deref() == Some(server)
-            && (system::record(message).is_some()
-                || message.params.first().is_some_and(|field| field == "ACK")))
+/// Track confirmed membership before buffering so a compact mask is always
+/// expanded against the JOIN set in effect at that position on the socket.
+struct SystemInput {
+    enabled: bool,
+    routed: bool,
+    nick: String,
+    joined: BTreeMap<String, String>,
+    history: Option<(String, String)>,
+}
+
+impl SystemInput {
+    fn observe(&mut self, message: &mut Message, server: &str, account: &str) -> Result<bool> {
+        if self.routed && !message.tags.contains_key("batch") {
+            let from_server = message.prefix.as_deref() == Some(server);
+            match (message.command.as_str(), message.params.as_slice()) {
+                ("BATCH", [start, kind, channel])
+                    if from_server && kind == "chathistory" && valid_channel(channel) =>
+                {
+                    if let Some(id) = start.strip_prefix('+').filter(|id| !id.is_empty()) {
+                        self.history = Some((id.into(), fold(channel)));
+                    }
+                }
+                ("BATCH", [end]) if from_server => {
+                    if self
+                        .history
+                        .as_ref()
+                        .is_some_and(|(id, _)| end.strip_prefix('-') == Some(id))
+                    {
+                        self.history = None;
+                    }
+                }
+                ("JOIN", [name, ..])
+                    if valid_channel(name) && own_prefix(message, &self.nick, account) =>
+                {
+                    self.joined.insert(fold(name), name.clone());
+                    ensure!(
+                        self.joined.len() <= system::MAX_TARGETS,
+                        "GAP: SYSTEM JOIN bound exceeded"
+                    );
+                }
+                ("PART", [name, ..]) if own_prefix(message, &self.nick, account) => {
+                    self.joined.remove(&fold(name));
+                }
+                ("KICK", [name, nick, ..]) if fold(nick) == fold(&self.nick) => {
+                    self.joined.remove(&fold(name));
+                }
+                ("NICK", [nick])
+                    if valid_nick(nick) && own_prefix(message, &self.nick, account) =>
+                {
+                    self.nick.clone_from(nick);
+                }
+                _ => {}
+            }
+        }
+        if message.command != "SYSTEM" {
+            return Ok(true);
+        }
+        if !self.enabled || message.prefix.as_deref() != Some(server) {
+            return Ok(false);
+        }
+        let route = message.tags.get(system::CHANNELS);
+        if message.params.first().is_some_and(|field| field == "ACK") {
+            return Ok(route.is_none());
+        }
+        let batch = message.tags.get("batch");
+        if !self.routed {
+            return Ok(route.is_none() && system::record(message).is_some());
+        }
+        let record = system::record(message).context("GAP: invalid SYSTEM record")?;
+        ensure!(
+            self.joined.contains_key(&fold(record.target)),
+            "GAP: SYSTEM target is outside the confirmed JOIN set"
+        );
+        if let Some(batch) = batch {
+            ensure!(
+                route.is_none()
+                    && self
+                        .history
+                        .as_ref()
+                        .is_some_and(|(id, name)| id == batch && name == &fold(record.target)),
+                "GAP: SYSTEM history has invalid batch or routing"
+            );
+        } else {
+            let route = route.context("GAP: SYSTEM live routing is missing")?;
+            let expanded = system::expand_route(route, record.target, &self.joined)
+                .context("GAP: invalid SYSTEM live routing")?;
+            message.tags.insert(system::CHANNELS.into(), expanded);
+        }
+        Ok(true)
+    }
 }
 
 async fn write_message(writer: &mut (impl AsyncWrite + Unpin), message: Message) -> Result<()> {
@@ -759,6 +860,7 @@ pub async fn frontend_with_system(
     }
     if want_system {
         ready["system_messages"] = json!(system::enabled(&connection.capabilities));
+        ready["system_channels"] = json!(system::channels_enabled(&connection.capabilities));
     }
     output.write_all(format!("{ready}\n").as_bytes()).await?;
     output.flush().await?;
@@ -882,6 +984,7 @@ impl Ring {
             event["event"] = json!("system");
             event["version"] = json!(1);
             event["channel"] = json!(record.target);
+            event["channels"] = json!(system::channels(&message).collect::<Vec<_>>());
             event["publisher"] = json!(record.publisher);
             event["origin"] = json!(record.origin.as_str());
             event["msgid"] = json!(record.msgid);
@@ -1923,6 +2026,72 @@ pub async fn download_with_unavailable(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn system_routing_uses_authenticated_wire_membership_in_order() {
+        let mut input = SystemInput {
+            enabled: true,
+            routed: true,
+            nick: "Reader".into(),
+            joined: BTreeMap::new(),
+            history: None,
+        };
+        let server = "test.airc";
+        let consume = |input: &mut SystemInput, wire: &str| {
+            let mut message = Message::parse(wire)?;
+            input
+                .observe(&mut message, server, "alice")
+                .map(|accepted| (accepted, message))
+        };
+        consume(&mut input, ":Reader!alice@airc JOIN #qa").unwrap();
+        consume(&mut input, ":Reader!outsider@airc JOIN #hidden").unwrap();
+        consume(&mut input, ":Reader!alice@airc NICK Renamed").unwrap();
+        consume(&mut input, ":Renamed!alice@airc JOIN #ops").unwrap();
+        let tags = "airc.dev/system-publisher=controller;time=2026-12-12T11:00:00.000Z;msgid=5b1d1f2e-1c55-4d39-9d3e-1f7c2a6c9b01";
+        let event = |route: &str, prefix: &str| {
+            format!(
+                "@{tags};airc.dev/system-channels={route} :{prefix} SYSTEM #ops 1 test.status info :ok"
+            )
+        };
+        let joined = ["#ops", "#qa"];
+        // Use the bitmask even for a small JOIN set by constructing the same
+        // shape that a bounded test server can send.
+        use sha2::Digest;
+        let digest = format!("{:x}", sha2::Sha256::digest(joined.join(",")));
+        let route = format!("~{:032x}.{digest}", 3);
+        let wire = event(&route, server);
+        let (valid, expanded) = consume(&mut input, &wire).unwrap();
+        assert!(valid);
+        assert_eq!(expanded.tags[system::CHANNELS], "#ops,#qa");
+        assert!(
+            !consume(&mut input, &event("#ops,#qa", "other.airc"))
+                .unwrap()
+                .0
+        );
+        assert!(consume(&mut input, &event("#ops,#hidden", server)).is_err());
+
+        consume(&mut input, ":author!author@airc KICK #qa Renamed :removed").unwrap();
+        assert!(consume(&mut input, &wire).is_err());
+        assert!(consume(&mut input, &event("#ops", server)).unwrap().0);
+        let tagged_history = format!(
+            "@batch=h1;{}",
+            event("#ops", server).trim_start_matches('@')
+        );
+        assert!(consume(&mut input, &tagged_history).is_err());
+        let history = format!("@batch=h1;{tags} :{server} SYSTEM #ops 1 test.status info :ok");
+        assert!(consume(&mut input, &history).is_err());
+        consume(&mut input, ":test.airc BATCH +h1 chathistory #ops").unwrap();
+        assert!(consume(&mut input, &history).unwrap().0);
+        consume(&mut input, ":test.airc BATCH -h1").unwrap();
+        assert!(consume(&mut input, &history).is_err());
+        consume(&mut input, ":Renamed!alice@airc PART #ops").unwrap();
+        assert!(consume(&mut input, &event("#ops", server)).is_err());
+
+        input.routed = false;
+        let old = format!("@{tags} :{server} SYSTEM #ops 1 test.status info :ok");
+        assert!(consume(&mut input, &old).unwrap().0);
+        assert!(!consume(&mut input, &event("#ops", server)).unwrap().0);
+    }
 
     #[test]
     fn unrelated_events_never_resolve_or_drop_the_pending_send() {

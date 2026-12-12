@@ -117,12 +117,20 @@ impl Store {
         if let Some(id) = reference.strip_prefix("msgid=") {
             let seq = self.db.query_row(
                 &format!(
-                    "SELECT seq FROM messages WHERE id=?1 AND channel=?2 AND (protected=1 OR time>=?3){}",
+                    "SELECT seq FROM messages WHERE id=?1 AND channel=?2 AND system_id IS NULL AND (protected=1 OR time>=?3){}",
                     query.visibility.filter()
                 ),
                 params![id, query.channel, query.cutoff],
                 |row| row.get::<_, i64>(0),
             ).optional()?;
+            let seq = match (seq, query.visibility) {
+                (None, HistoryVisibility::All) => self.db.query_row(
+                    "SELECT seq FROM messages WHERE system_id=?1 AND channel=?2 AND (protected=1 OR time>=?3)",
+                    params![id, query.channel, query.cutoff],
+                    |row| row.get(0),
+                ).optional()?,
+                (seq, _) => seq,
+            };
             return seq
                 .map(Reference::Sequence)
                 .ok_or_else(|| anyhow::anyhow!("history reference no longer retained"));
@@ -263,7 +271,7 @@ impl Store {
         let index = query.visibility.sequence_index();
         let visibility = query.visibility.filter();
         let mut rows = self.history_rows(
-            &format!("SELECT seq,id,time FROM messages INDEXED BY {index}
+            &format!("SELECT seq,COALESCE(system_id,id),time FROM messages INDEXED BY {index}
               WHERE channel=?1 AND (protected=1 OR time>=?2){visibility} AND ({predicate}) ORDER BY {order} LIMIT ?"),
             params_from_iter(parameters),
         )?;
@@ -294,7 +302,7 @@ impl Store {
              ORDER BY {HISTORY_BLOCK} {order} LIMIT 1"
         ))?;
         let mut block_page = self.db.prepare_cached(&format!(
-            "SELECT seq,id,time FROM messages INDEXED BY {block_index}
+            "SELECT seq,COALESCE(system_id,id),time FROM messages INDEXED BY {block_index}
              WHERE channel=?1 AND (protected=1 OR time>=?2){visibility} AND ({predicate})
                AND {HISTORY_BLOCK}=? ORDER BY seq {order} LIMIT ?"
         ))?;
@@ -311,9 +319,9 @@ impl Store {
         // A full page from that walk is already exact in sequence order.
         while sequence_page.len() < limit {
             let Some(row) = by_time.next()? else {
-                let mut entry = self
-                    .db
-                    .prepare_cached("SELECT seq,id,time FROM messages WHERE seq=?1")?;
+                let mut entry = self.db.prepare_cached(
+                    "SELECT seq,COALESCE(system_id,id),time FROM messages WHERE seq=?1",
+                )?;
                 return time_page
                     .into_iter()
                     .map(|seq| Ok(entry.query_row([seq], Entry::from_row)?))

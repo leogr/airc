@@ -43,10 +43,12 @@ archive protection. Schema 7 adds SYSTEM records and filtered history indexes.
 Schema 8 adds account departure records for CATCHUP and retention markers.
 Schema 9 adds provisional input checkpoints. An upgrade from schema 8 retains
 existing departures and starts with an empty checkpoint table. Startup
-promotes surviving checkpoints and removes them in one transaction. A
-failed migration or promotion stops startup. Back up the database and
-configuration before upgrading. A schema-8 daemon requires a pre-upgrade
-backup after schema 9 has opened the database. Restoring
+promotes surviving checkpoints and removes them in one transaction.
+Schema 10 adds a nullable shared SYSTEM ID and a partial index. An upgrade
+from schema 8 or 9 preserves existing per-channel SYSTEM IDs and member
+rows. A failed migration or promotion stops startup. Back up the database
+and configuration before upgrading. Older daemons require a pre-upgrade
+backup after schema 10 has opened the database. Restoring
 an older database discards changes made since that backup. Ban masks and setter/time metadata survive restart;
 voice/operator session roles do not.
 
@@ -105,7 +107,9 @@ WHO H/G and away-notify. `channel-add-reload` covers reload channel additions;
 events. `system-messages` covers scoped publication, opted-in history and
 typed JSONL v2 SYSTEM records. `system-local` covers the control socket's
 `system_publish` request and the `origin` of typed JSONL v2 SYSTEM records.
-The live control status includes the same implemented
+`system-single-delivery` covers shared publication IDs and negotiated
+channel routing. Older readers of SYSTEM get only their first visible
+channel live and can fetch other joined channels' history. The live control status includes the same implemented
 feature list: check that proof as well as executable probes when reusing a
 running server. Executable features are distinct from IRC CAP negotiation.
 
@@ -145,7 +149,7 @@ one line capped at 1 MiB and then closed, with a ten-second connection deadline:
   `kicked_truncated` says whether details were omitted. Applied state proof and
   the connection-bounded `disconnected` account list are not truncated.
 - `{"op":"system_publish","version":1,"source":"yoloctl","kind":"yoloctl.activity","severity":"error","text":"box start qa-1 failed (exit 2)","data":{"operation":"…"},"to":{"accounts":["alice"]}}`
-  posts one SYSTEM record to each destination channel. `kind`, `severity`,
+  posts a SYSTEM publication to the destination channels. `kind`, `severity`,
   `text` and the optional `data` object follow the [envelope rules](protocol.md#system-messages)
   of the IRC path. Omit `data` for none; a supplied `data`, `null` included,
   must be an object. Its 1,024-byte bound applies to its compact JSON
@@ -158,10 +162,11 @@ one line capped at 1 MiB and then closed, with a ten-second connection deadline:
   channel whose configured members include one of them, once each, whether
   or not they are connected. The list is bounded only by the request size.
   Every copy carries `airc.dev/system-origin=local`. In one actor step the
-  server commits all copies in one transaction, queues them to joined,
-  opted-in sessions and then replies
+  server commits one row per destination in one transaction, queues one
+  live frame to each eligible joined, opted-in session and then replies
   `{"ok":true,"result":{"time":"…","records":[{"channel":"#…","msgid":"…"},…]}}`,
-  at most one record per channel. Nothing on this socket returns chat
+  with one entry per channel and the same public msgid in each entry.
+  Nothing on this socket returns chat
   messages. A refusal stores nothing: `INVALID_REQUEST` (a field, an unknown
   field, a second target form, a source that is a configured account),
   `INVALID_TARGET` (an unknown account, or no active channel has the listed

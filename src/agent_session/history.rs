@@ -408,14 +408,21 @@ impl JoinHistory {
                 }),
             );
         }
-        if history_text(m).is_some()
-            && let Some(target) = m.params.first().map(|t| fold(t))
-        {
-            // Live traffic after JOIN is newer than the page; keep its anchor.
-            if let Some(active) = self.active.as_mut().filter(|a| fold(&a.channel) == target) {
+        if history_text(m).is_some() {
+            let targets = event_channels(m).map(fold).collect::<HashSet<_>>();
+            // Live traffic after JOIN is newer than the page; keep its anchors.
+            if let Some(active) = self
+                .active
+                .as_mut()
+                .filter(|a| targets.contains(&fold(&a.channel)))
+            {
                 active.live = true;
             }
-            for queued in self.queue.iter_mut().filter(|q| fold(&q.channel) == target) {
+            for queued in self
+                .queue
+                .iter_mut()
+                .filter(|q| targets.contains(&fold(&q.channel)))
+            {
                 queued.live = true;
             }
         }
@@ -522,6 +529,98 @@ impl PendingFetched {
     }
 }
 
+fn event_channels(message: &Message) -> impl Iterator<Item = &str> {
+    let routed = (message.command == "SYSTEM").then(|| crate::system::channels(message));
+    let singleton = message
+        .params
+        .first()
+        .filter(|name| crate::protocol::valid_channel(name));
+    routed.into_iter().flatten().chain(
+        singleton
+            .filter(|_| message.command != "SYSTEM")
+            .map(String::as_str),
+    )
+}
+
+#[derive(Default)]
+struct RecoveryPages {
+    /// Channel-specific coverage. One shared ID can appear on many pages.
+    covered: BTreeMap<String, HashSet<String>>,
+    /// Associations for SYSTEM bodies still retained from this startup.
+    systems: BTreeMap<String, RecoveredSystem>,
+    /// Live bodies already classified, including those subsequently evicted.
+    classified_live: HashSet<String>,
+}
+
+struct RecoveredSystem {
+    sequence: u64,
+    channels: BTreeMap<String, String>,
+}
+
+impl RecoveredSystem {
+    fn include(&mut self, names: impl Iterator<Item = impl AsRef<str>>) {
+        for name in names {
+            let name = name.as_ref();
+            self.channels.insert(fold(name), name.to_owned());
+        }
+    }
+}
+
+impl RecoveryPages {
+    fn system(
+        &mut self,
+        state: &mut State,
+        page: &Message,
+        live: Option<&Message>,
+        fresh: bool,
+        quiet: bool,
+    ) {
+        let id = &page.tags["msgid"];
+        state.advance_system(id, event_channels(page));
+        if fresh {
+            let record = live.unwrap_or(page);
+            state.record_system(record, live.is_none(), quiet && live.is_none());
+            self.systems
+                .retain(|_, row| row.sequence >= state.oldest_event());
+            self.systems.insert(
+                id.clone(),
+                RecoveredSystem {
+                    sequence: state.sequence(),
+                    channels: BTreeMap::new(),
+                },
+            );
+            if live.is_some() {
+                self.classified_live.insert(id.clone());
+            }
+        }
+        if let Some(row) = self.systems.get_mut(id) {
+            row.include(event_channels(page));
+            if let Some(live) = live {
+                row.include(event_channels(live));
+            }
+            if !fresh {
+                state.update_recovered_system(
+                    row.sequence,
+                    live.unwrap_or(page),
+                    row.channels.values().map(String::as_str),
+                    live.is_none(),
+                    quiet && live.is_none(),
+                );
+                if live.is_some() && row.sequence >= state.oldest_event() {
+                    self.classified_live.insert(id.clone());
+                }
+            }
+        }
+    }
+}
+
+fn check_recovery_error(message: &Message) -> Result<()> {
+    if message.command == "ERROR" {
+        bail!("{}", message.params.join(" "));
+    }
+    Ok(())
+}
+
 // Recovery is bounded even while a channel remains busy. It cannot prove an
 // unlimited complete history; notices explain absent references and truncation.
 pub(super) async fn recover(
@@ -553,13 +652,16 @@ async fn recover_inner(
     // Keep recovery deduplication independent of the 512 reply-reference ring:
     // catching up other channels can evict a reference before live is drained.
     // Bounded by configured channels (128) * pages (6) * page size (20) + 512.
-    let mut seen = state.remembered_ids();
+    let initial = state.remembered_ids();
+    let mut seen = initial.clone();
     let mut live = Vec::new();
-    let mut live_ids = HashSet::new();
+    let mut live_ids = BTreeMap::new();
+    let mut pages = RecoveryPages::default();
     // Startup JOIN responses are already in the connection's bounded queue.
     // Membership evidence is tracked as each live event is buffered, so a
     // KICK stops that channel's recovery at once.
     while let Ok(message) = connection.inbound.try_recv() {
+        check_recovery_error(&message)?;
         ensure!(
             live.len() < 512,
             "live events exceeded recovery buffer; reconnect explicitly"
@@ -568,7 +670,7 @@ async fn recover_inner(
         if (catchup || message.command == "SYSTEM")
             && let Some(id) = message.tags.get("msgid")
         {
-            live_ids.insert(id.clone());
+            live_ids.insert(id.clone(), live.len());
         }
         live.push(message);
     }
@@ -612,6 +714,7 @@ async fn recover_inner(
                     .recv()
                     .await
                     .context("disconnected during history recovery")?;
+                check_recovery_error(&m)?;
                 // Every reply must name this request's target; an uncorrelated
                 // one could belong to nothing this client asked for.
                 if m.command == "FAIL" && m.params.first().is_some_and(|v| v == "CHATHISTORY") {
@@ -670,7 +773,12 @@ async fn recover_inner(
                         // The live frame can have arrived before its copy in
                         // the fetched page. Keep one record with the live wake.
                         let fresh = seen.insert(id.clone());
-                        observed_live = fresh && live_ids.contains(id);
+                        pages
+                            .covered
+                            .entry(fold(channel))
+                            .or_default()
+                            .insert(id.clone());
+                        observed_live = fresh && live_ids.contains_key(id);
                         if catchup {
                             if let Some(message) = pending.take() {
                                 activity.messages.push(message.finish());
@@ -679,10 +787,15 @@ async fn recover_inner(
                                 if m.tags.get("account") == Some(&state.account) {
                                     fetched_own.insert(id.clone());
                                 }
-                                if !live_ids.contains(id) && fetched_ids.insert(id.clone()) {
+                                if !live_ids.contains_key(id) && fetched_ids.insert(id.clone()) {
                                     pending = Some(PendingFetched::new(&m, state));
                                 }
                             }
+                        }
+                        if m.command == "SYSTEM" {
+                            let live = live_ids.get(id).map(|&index| &live[index]);
+                            pages.system(state, &m, live, fresh, catchup);
+                            continue;
                         }
                     } else if let Some(first) = pending.as_mut() {
                         first.extend(&m, state);
@@ -701,7 +814,7 @@ async fn recover_inner(
                     if (catchup || m.command == "SYSTEM")
                         && let Some(id) = m.tags.get("msgid")
                     {
-                        live_ids.insert(id.clone());
+                        live_ids.insert(id.clone(), live.len());
                     }
                     live.push(m);
                 }
@@ -759,6 +872,7 @@ async fn recover_inner(
                 .recv()
                 .await
                 .context("disconnected during catch-up response")?;
+            check_recovery_error(&frame)?;
             match response.ingest(&frame, server)? {
                 Some(true) => break,
                 Some(false) => {}
@@ -768,6 +882,9 @@ async fn recover_inner(
                         "live events exceeded recovery buffer; reconnect explicitly"
                     );
                     state.track(&frame);
+                    if let Some(id) = frame.tags.get("msgid") {
+                        live_ids.insert(id.clone(), live.len());
+                    }
                     live.push(frame);
                 }
             }
@@ -776,7 +893,12 @@ async fn recover_inner(
     } else {
         None
     };
-    replay_live(state, live, seen);
+    for activity in fetched.values_mut() {
+        activity
+            .messages
+            .retain(|record| !live_ids.contains_key(&record.id));
+    }
+    replay_live(state, live, seen, &initial, &mut pages);
     let id = state.sequence() + 1;
     if let Some((notice, full)) =
         report.and_then(|report| report.render(fetched, &fetched_own, session, id))
@@ -786,16 +908,78 @@ async fn recover_inner(
     Ok(())
 }
 
-fn replay_live(state: &mut State, live: Vec<Message>, mut seen: HashSet<String>) {
-    for message in live {
-        if message
-            .tags
-            .get("msgid")
-            .is_some_and(|id| !seen.insert(id.clone()))
-        {
-            continue;
+fn replay_live(
+    state: &mut State,
+    live: Vec<Message>,
+    mut seen: HashSet<String>,
+    initial: &HashSet<String>,
+    pages: &mut RecoveryPages,
+) {
+    // A matched row proves that this and all earlier live positions in its
+    // channel are already covered by that channel's page edge.
+    let mut edges = BTreeMap::new();
+    for (position, message) in live.iter().enumerate() {
+        if let Some(id) = message.tags.get("msgid") {
+            for channel in event_channels(message).map(fold) {
+                if pages
+                    .covered
+                    .get(&channel)
+                    .is_some_and(|ids| ids.contains(id))
+                {
+                    edges.insert(channel, position);
+                }
+            }
         }
-        state.ingest(&message, false);
+    }
+    for (position, message) in live.into_iter().enumerate() {
+        let Some(id) = message.tags.get("msgid") else {
+            state.ingest(&message, false);
+            continue;
+        };
+        let fresh = seen.insert(id.clone());
+        let uncovered = |channel: &str| {
+            edges
+                .get(&fold(channel))
+                .is_none_or(|edge| *edge < position)
+        };
+        if message.command == "SYSTEM" {
+            state.advance_system(
+                id,
+                event_channels(&message).filter(|channel| uncovered(channel)),
+            );
+            if fresh {
+                state.record_system(&message, false, false);
+            } else if !initial.contains(id) {
+                if let Some(row) = pages.systems.get_mut(id)
+                    && row.sequence >= state.oldest_event()
+                {
+                    row.include(event_channels(&message));
+                    state.update_recovered_system(
+                        row.sequence,
+                        &message,
+                        row.channels.values().map(String::as_str),
+                        false,
+                        false,
+                    );
+                    pages.classified_live.insert(id.clone());
+                } else if pages.classified_live.insert(id.clone()) {
+                    state.notice("GAP: a live SYSTEM body was evicted during recovery");
+                }
+            }
+        } else if fresh {
+            let covered = event_channels(&message)
+                .next()
+                .filter(|name| !uncovered(name))
+                .map(fold);
+            let edge = covered
+                .as_ref()
+                .and_then(|channel| state.checkpoints.get(channel))
+                .cloned();
+            state.ingest(&message, false);
+            if let Some((channel, edge)) = covered.zip(edge) {
+                state.checkpoints.insert(channel, edge);
+            }
+        }
     }
 }
 
@@ -838,12 +1022,146 @@ mod tests {
         while state.has_unread() {
             state.read(200);
         }
-        replay_live(&mut state, buffered, seen);
+        replay_live(
+            &mut state,
+            buffered,
+            seen,
+            &HashSet::new(),
+            &mut RecoveryPages::default(),
+        );
         assert!(
             !state.has_unread(),
             "duplicate must not become new conversation"
         );
         assert_eq!(state.checkpoints["#first"], "id-1");
+    }
+
+    #[test]
+    fn system_live_routing_protects_active_and_queued_join_anchors() {
+        let now = Instant::now();
+        let mut history = JoinHistory::default();
+        for channel in ["#first", "#second", "#third"] {
+            assert!(history.enqueue(channel, now).is_none());
+        }
+        let (request, _) = history.dispatch(now);
+        assert_eq!(request.unwrap().params[1], "#first");
+        assert_eq!(
+            history
+                .observe(&line(":test.airc BATCH +h1 chathistory #first"))
+                .0,
+            Disposition::Consumed
+        );
+        let mut live = Message::new("SYSTEM", ["#first", "1", "test.kind", "info", "live"]);
+        live.tags
+            .insert(crate::system::CHANNELS.into(), "#first,#second".into());
+        assert_eq!(history.observe(&live).0, Disposition::Live);
+        let mut replay = Message::new("SYSTEM", ["#first", "1", "test.kind", "info", "old"]);
+        replay.tags.insert("batch".into(), "h1".into());
+        replay.tags.insert("msgid".into(), "old-id".into());
+        assert_eq!(
+            history.observe(&replay).0,
+            Disposition::Replay { anchor: false }
+        );
+        assert!(history.queue[0].live);
+        assert!(!history.queue[1].live);
+    }
+
+    #[test]
+    fn system_recovery_uses_the_late_live_route_without_regressing_page_edges() {
+        let config: ClientConfig = toml::from_str(
+            r##"
+            host = "localhost"
+            port = 6697
+            account = "alice"
+            nick = "alice"
+            token_file = "unused"
+            channels = ["#extra", "#first", "#second"]
+        "##,
+        )
+        .unwrap();
+        let mut state = State::new(&config).unwrap();
+        let id = "5b1d1f2e-1c55-4d39-9d3e-1f7c2a6c9b01";
+        let latest = "5b1d1f2e-1c55-4d39-9d3e-1f7c2a6c9b02";
+        let frame = |channel, id, body| {
+            let mut frame = Message::new("SYSTEM", [channel, "1", "test.kind", "info", body]);
+            frame.prefix = Some("test.airc".into());
+            crate::system::stamp(&mut frame, "controller", id, "2026-12-12T11:00:00.000Z");
+            frame
+        };
+        let mut pages = RecoveryPages::default();
+        for (channel, id, body, fresh) in [
+            ("#first", id, "@alice one shared body", true),
+            ("#first", latest, "later page edge", true),
+            ("#second", id, "@alice one shared body", false),
+        ] {
+            pages
+                .covered
+                .entry(channel.into())
+                .or_default()
+                .insert(id.into());
+            pages.system(&mut state, &frame(channel, id, body), None, fresh, true);
+        }
+        let mut live = frame("#extra", id, "@alice one shared body");
+        live.tags
+            .insert(crate::system::CHANNELS.into(), "#extra,#first".into());
+        let seen = state.remembered_ids();
+        replay_live(&mut state, vec![live], seen, &HashSet::new(), &mut pages);
+        assert_eq!(state.checkpoints["#first"], latest);
+        assert_eq!(state.checkpoints["#second"], id);
+        assert_eq!(state.checkpoints["#extra"], id);
+        let text = state.read(10);
+        assert_eq!(text.matches("one shared body").count(), 1);
+        assert!(
+            text.contains("#extra,#first,#second System [info]: @alice one shared body"),
+            "{text}"
+        );
+        assert!(
+            !text
+                .lines()
+                .find(|line| line.contains("one shared body"))
+                .unwrap()
+                .starts_with("history ")
+        );
+    }
+
+    #[test]
+    fn system_recovery_keeps_duplicate_checkpoint_progress_after_ring_eviction() {
+        let config: ClientConfig = toml::from_str(
+            r##"
+            host = "localhost"
+            port = 6697
+            account = "alice"
+            nick = "alice"
+            token_file = "unused"
+            channels = ["#first", "#other"]
+        "##,
+        )
+        .unwrap();
+        let mut state = State::new(&config).unwrap();
+        let id = "5b1d1f2e-1c55-4d39-9d3e-1f7c2a6c9b01";
+        let mut frame = Message::new(
+            "SYSTEM",
+            ["#first", "1", "test.kind", "info", "@alice old body"],
+        );
+        frame.prefix = Some("test.airc".into());
+        crate::system::stamp(&mut frame, "controller", id, "2026-12-12T11:00:00.000Z");
+        let mut pages = RecoveryPages::default();
+        pages.system(&mut state, &frame, None, true, true);
+        for n in 0..513 {
+            let mut member = Message::new("PRIVMSG", ["#first", "unrelated"]);
+            member.prefix = Some("Human!human@airc".into());
+            member.tags.insert("msgid".into(), format!("id-{n}"));
+            state.ingest(&member, true);
+        }
+        assert!(!state.remembered_ids().contains(id));
+        let before = state.sequence();
+        frame.params[0] = "#other".into();
+        pages.system(&mut state, &frame, None, false, true);
+        assert_eq!(state.sequence(), before);
+        assert_eq!(state.checkpoints["#other"], id);
+        let read = state.read(512);
+        assert!(read.contains("GAP"), "{read}");
+        assert!(!read.contains("old body"));
     }
 
     fn line(text: &str) -> Message {

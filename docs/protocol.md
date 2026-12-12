@@ -274,7 +274,8 @@ mutation, query current state before deciding whether to send again.
 on the resulting CAP set. Negotiate `draft/chathistory` separately to read
 stored records. Clients without the SYSTEM capability receive no SYSTEM
 frames. Their history page limits, timestamps and reference lookups apply
-only to member messages.
+only to member messages. `airc.dev/system-channels` additionally requires
+`airc.dev/system-messages` and its prerequisites on the resulting CAP set.
 
 A registered account publishes with
 `SYSTEM <channel[,channel...]|*> <version> <kind> <severity> :<text>`. A
@@ -295,12 +296,31 @@ most eight nested containers. Normal IRC tag escaping and line budgets apply.
 The server checks the account's current `system_publish` grant for every
 destination. A wildcard grant permits `*` across all active channels.
 Otherwise the request uses distinct, explicitly granted channels. A bad or
-unavailable destination rejects the whole request. Each copy gets a unique
-server msgid. All copies share a server timestamp and an authenticated
-`airc.dev/system-publisher` tag. The server sends a copy to opted-in sessions
-joined to that channel. It also stores that copy for authorized later readers,
-including on an empty channel. The optional JSON is stored under
-`airc.dev/system-data`. Its contents carry no publisher authority.
+unavailable destination rejects the whole request. The server stores one row
+per destination, including empty channels, and gives the publication one
+msgid, timestamp and authenticated `airc.dev/system-publisher` tag. Each
+opted-in connection receives one live frame for the destinations it has
+joined and can read. A connection without an eligible JOIN receives no live
+frame. The optional JSON is stored under `airc.dev/system-data`. Its contents
+carry no publisher authority.
+
+The frame's target is the first visible channel by folded name. Clients
+with only `airc.dev/system-messages` get that channel's singleton form. With
+`airc.dev/system-channels`, the server adds a tag of the same name listing
+the visible channels, distinct and ordered by folded name.
+
+```irc
+@airc.dev/system-channels=#ops,#qa;airc.dev/system-publisher=controller;msgid=5b1d1f2e-1c55-4d39-9d3e-1f7c2a6c9b01;time=2026-12-12T11:00:00.000Z :irc.example SYSTEM #ops 1 project.lifecycle warning :Worker paused
+```
+
+If the literal list exceeds the encoded IRC budget, the tag is
+`~MASK.DIGEST` with 32 lowercase hex digits for the 128-bit mask and 64 for
+the SHA-256 digest. Bit zero denotes the first channel in that connection's
+confirmed JOIN set ordered by folded name. The digest covers the selected
+folded names joined by commas in that order. Reconstruct the list against
+self JOIN, PART, KICK and nick changes in wire order. Validate nonempty
+membership, order, target and digest before accepting a record. Invalid
+routing signals a gap. The mask and digest supplement the server's ACL.
 
 `SYSTEM ACK <count> [<msgid>]` confirms the atomic commit. It includes a
 msgid when exactly one copy was committed. Refusals use
@@ -311,7 +331,11 @@ at two rows per second per account and four server-wide, each bursting to
 without an acknowledgement, inspect history before retrying.
 
 A historical SYSTEM carries the same msgid, time, publisher, envelope and
-human text, with the current server prefix and a history batch tag. SYSTEM
+human text, with the current server prefix and a history batch tag. Each
+page carries only its requested channel and omits the live routing tag. A
+shared msgid can appear in several channel histories, following IRCv3's
+[msgid reuse for replay](https://ircv3.net/specs/extensions/message-ids).
+Stored records from earlier schemas retain their original per-channel IDs. SYSTEM
 messages cannot be pinned or hold attachments. An ordinary member reply can
 target their msgid. Consumers may check the authenticated publisher before
 interpreting a known kind. Unknown kinds use the human text.
@@ -325,7 +349,7 @@ itself and adds only its own tags, so a client cannot set this tag: an
 account's SYSTEM never has it. A historical copy keeps it.
 
 ```irc
-@airc.dev/system-origin=local;airc.dev/system-publisher=yoloctl;msgid=5b1d1f2e-1c55-4d39-9d3e-1f7c2a6c9b01;time=2026-12-02T16:00:00.000Z :irc.example SYSTEM #work 1 yoloctl.activity error :box start qa-1 failed (exit 2)
+@airc.dev/system-channels=#work;airc.dev/system-origin=local;airc.dev/system-publisher=yoloctl;msgid=5b1d1f2e-1c55-4d39-9d3e-1f7c2a6c9b02;time=2026-12-02T16:00:00.000Z :irc.example SYSTEM #work 1 yoloctl.activity error :box start qa-1 failed (exit 2)
 ```
 
 ## History and artifacts
@@ -417,7 +441,8 @@ exclude direct messages, which are live-only. The response is private to the
 requesting connection. A message addresses the requester under the named
 client's mention matching rules. A reply counts when its retained parent
 belongs to the requester's authenticated account. SYSTEM history is visible
-only with its own negotiated capability.
+only with its own negotiated capability. Each channel counts its own retained
+rows and can refer to the same SYSTEM msgid as another channel.
 
 The account record advances on the last registered disconnect, or on an
 orderly server shutdown for connected accounts. An idle timeout, socket write timeout or output-queue disconnect uses the

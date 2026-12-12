@@ -170,6 +170,14 @@ impl Peer {
         .await
     }
     async fn login_caps(server: &RunningServer, name: &str, caps: Option<&str>) -> Self {
+        Self::login_as(server, name, name, caps).await
+    }
+    async fn login_as(
+        server: &RunningServer,
+        account: &str,
+        nick: &str,
+        caps: Option<&str>,
+    ) -> Self {
         let mut peer = Self::open(server).await;
         let extensions = caps.is_some();
         if let Some(caps) = caps {
@@ -178,9 +186,9 @@ impl Peer {
             peer.send(&format!("CAP REQ :{caps}")).await;
             assert_eq!(peer.until("CAP").await.params[1], "ACK");
         }
-        peer.send(&format!("PASS {name}:{TOKEN}")).await;
-        peer.send(&format!("NICK {name}")).await;
-        peer.send(&format!("USER {name} 0 * :Test participant"))
+        peer.send(&format!("PASS {account}:{TOKEN}")).await;
+        peer.send(&format!("NICK {nick}")).await;
+        peer.send(&format!("USER {account} 0 * :Test participant"))
             .await;
         if extensions {
             peer.send("CAP END").await;
@@ -311,11 +319,19 @@ async fn system_cap_requires_tags_time_and_batch_on_the_resulting_set() {
     for (request, expected) in [
         ("airc.dev/system-messages", "NAK"),
         (
-            "message-tags server-time batch airc.dev/system-messages",
+            "message-tags server-time batch airc.dev/system-channels",
+            "NAK",
+        ),
+        (
+            "message-tags server-time batch airc.dev/system-messages airc.dev/system-channels",
             "ACK",
         ),
+        ("-airc.dev/system-messages", "NAK"),
         ("-batch", "NAK"),
-        ("-airc.dev/system-messages -batch", "ACK"),
+        (
+            "-airc.dev/system-channels -airc.dev/system-messages -batch",
+            "ACK",
+        ),
     ] {
         peer.send(&format!("CAP REQ :{request}")).await;
         assert_eq!(peer.until("CAP").await.params[1], expected, "{request}");
@@ -489,7 +505,9 @@ async fn system_jsonl_publish_correlates_committed_fanout_and_types_the_visible_
         BufReader::new(requests),
         responses,
     ));
-    assert_eq!(read_json(&mut output).await["system_messages"], true);
+    let ready = read_json(&mut output).await;
+    assert_eq!(ready["system_messages"], true);
+    assert_eq!(ready["system_channels"], true);
     let publish = send_json(
         &mut input,
         &mut output,
@@ -532,6 +550,7 @@ async fn system_jsonl_publish_correlates_committed_fanout_and_types_the_visible_
     assert_eq!(live["kind"], "test.release");
     assert_eq!(live["severity"], "warning");
     assert_eq!(live["channel"], "#work");
+    assert_eq!(live["channels"], json!(["#work"]));
     assert_eq!(live["text"], "Maintenance");
     assert_eq!(live["data"], json!({"when":"now"}));
     assert!(live.get("batch").is_none());
@@ -547,7 +566,7 @@ async fn system_jsonl_publish_correlates_committed_fanout_and_types_the_visible_
     assert_eq!(replay.len(), 1);
     assert_eq!(replay[0].command, "SYSTEM");
     assert_eq!(replay[0].tags["time"], live["time"].as_str().unwrap());
-    assert_ne!(replay[0].tags["msgid"], live["msgid"].as_str().unwrap());
+    assert_eq!(replay[0].tags["msgid"], live["msgid"].as_str().unwrap());
     send_json(&mut input, &mut output, json!({"id":"stop","op":"quit"})).await;
     task.await.unwrap().unwrap();
 }
@@ -1483,9 +1502,9 @@ async fn schema_one_migrates_without_losing_state_and_newer_versions_are_refused
         assert_eq!(
             db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
                 .unwrap(),
-            9
+            10
         );
-        db.execute_batch("PRAGMA user_version=10;").unwrap();
+        db.execute_batch("PRAGMA user_version=11;").unwrap();
     }
     let error = server::start(fixture.config.clone())
         .await
@@ -1496,7 +1515,7 @@ async fn schema_one_migrates_without_losing_state_and_newer_versions_are_refused
     assert_eq!(
         db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
             .unwrap(),
-        10
+        11
     );
     assert_eq!(
         db.query_row("SELECT COUNT(*) FROM messages", [], |r| r.get::<_, i64>(0))
@@ -3493,7 +3512,7 @@ async fn channel_pins_migrate_a_schema_four_store_with_retained_messages() {
     let version: i64 = db
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 9);
+    assert_eq!(version, 10);
     let actor: String = db
         .query_row(
             "SELECT actor FROM pins WHERE msgid = 'before-upgrade'",
@@ -3659,11 +3678,19 @@ mod system_local {
         assert_eq!(seen.tags["time"], time);
         assert_eq!(seen.tags["msgid"], msgid("#work"));
         assert!(!seen.tags.contains_key("account"));
-        for expected in ["#alice", "#work"] {
-            let seen = alice.until("SYSTEM").await;
-            assert_eq!(seen.params[0], expected);
-            assert_eq!(seen.tags["msgid"], msgid(expected));
-        }
+        assert!(all_records.iter().all(|(_, id)| *id == msgid("#work")));
+        let seen = alice.until("SYSTEM").await;
+        assert_eq!(seen.params[0], "#alice");
+        assert_eq!(seen.tags["msgid"], msgid("#work"));
+        assert!(!seen.tags.contains_key("airc.dev/system-channels"));
+        no_system_until_pong(&mut alice).await;
+        let secondary = alice
+            .history(&format!(
+                "CHATHISTORY AROUND #work msgid={} 1",
+                msgid("#work")
+            ))
+            .await;
+        assert_eq!(system_rows(&secondary)[0].tags["msgid"], seen.tags["msgid"]);
 
         // The channels whose configured members include a listed account, once each.
         for (to, expected) in [
@@ -3697,6 +3724,202 @@ mod system_local {
             assert_eq!(record.tags[ORIGIN], "local");
             assert_eq!(record.tags[PUBLISHER], "yoloctl");
         }
+        server.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn system_single_delivery_follows_each_connection_and_current_joins() {
+        const ROUTE: &str = "airc.dev/system-channels";
+        let caps = format!("{CAPS} {ROUTE}");
+        let mut fixture = Fixture::new();
+        let socket = with_control(&mut fixture);
+        fixture.config.accounts[0].system_publish = vec!["*".into()];
+        fixture.config.accounts.push(account("noreader"));
+        fixture
+            .config
+            .channels
+            .push(channel("#extra", &["human", "alice"]));
+        fixture
+            .config
+            .channels
+            .push(channel("#hidden", &["outsider"]));
+        let server = fixture.start().await;
+        let mut human = Peer::login_caps(&server, "human", Some(&caps)).await;
+        let mut second = Peer::login_as(&server, "human", "human-2", Some(&caps)).await;
+        let mut outsider = Peer::login_caps(&server, "outsider", Some(&caps)).await;
+        let mut no_access = Peer::login_caps(&server, "noreader", Some(&caps)).await;
+        human.join().await;
+        human.send("JOIN #extra").await;
+        human.until("366").await;
+
+        let initial = records(&control(&socket, &post(json!({"all":true}))).await);
+        assert!(initial.iter().all(|(_, id)| id == &initial[0].1));
+        let event = human.until("SYSTEM").await;
+        assert_eq!(event.tags[ROUTE], "#extra,#work");
+        no_system_until_pong(&mut human).await;
+        no_system_until_pong(&mut second).await;
+        no_system_until_pong(&mut outsider).await;
+        no_system_until_pong(&mut no_access).await;
+
+        second.join().await;
+        outsider.send("JOIN #hidden").await;
+        outsider.until("366").await;
+        let offline = records(&control(&socket, &post(json!({"accounts":["alice"]}))).await);
+        assert_eq!(offline.len(), 2);
+        let full = human.until("SYSTEM").await;
+        let one = second.until("SYSTEM").await;
+        assert_eq!(full.tags[ROUTE], "#extra,#work");
+        assert_eq!(one.tags[ROUTE], "#work");
+        assert_eq!(full.tags["msgid"], one.tags["msgid"]);
+        for reader in [&mut human, &mut second, &mut outsider, &mut no_access] {
+            no_system_until_pong(reader).await;
+        }
+
+        human.send(&format!("@+airc.dev/system-request=0123456789abcdef0123456789abcdef;{ROUTE}=#hidden SYSTEM #work,#extra 1 test.status info :Account publishing")).await;
+        let ack = human.until("SYSTEM").await;
+        assert_eq!(ack.params, ["ACK", "2"]);
+        let full = human.until("SYSTEM").await;
+        let one = second.until("SYSTEM").await;
+        assert_eq!(full.tags[ROUTE], "#extra,#work");
+        assert_eq!(one.tags[ROUTE], "#work");
+        assert_eq!(full.tags["msgid"], one.tags["msgid"]);
+        for reader in [&mut human, &mut second, &mut outsider] {
+            no_system_until_pong(reader).await;
+        }
+
+        human.send("KICK #work human-2 :test").await;
+        second.until("KICK").await;
+        human.send("PART #extra").await;
+        human.until("PART").await;
+        let latest = records(&control(&socket, &post(json!({"all":true}))).await);
+        assert_eq!(human.until("SYSTEM").await.tags[ROUTE], "#work");
+        assert_eq!(outsider.until("SYSTEM").await.tags[ROUTE], "#hidden");
+        no_system_until_pong(&mut second).await;
+        second.join().await;
+        let replay = second
+            .history(&format!("CHATHISTORY AROUND #work msgid={} 1", latest[0].1))
+            .await;
+        assert_eq!(replay[0].params[0], "#work");
+        assert_eq!(replay[0].tags["msgid"], latest[0].1);
+        assert!(!replay[0].tags.contains_key(ROUTE));
+        server.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn system_jsonl_expands_a_compact_subset_against_128_confirmed_joins() {
+        let mut fixture = Fixture::new();
+        let socket = with_control(&mut fixture);
+        let names = (0..128).map(|i| format!("#{i:047}")).collect::<Vec<_>>();
+        let mut visible = names.clone();
+        let unrelated = visible.remove(63);
+        fixture.config.channels = names
+            .iter()
+            .map(|name| {
+                let peers = if name == &unrelated {
+                    &["human"][..]
+                } else {
+                    &["human", "alice"][..]
+                };
+                channel(name, peers)
+            })
+            .collect();
+        let server = fixture.start().await;
+        let mut config = fixture.client_config(&server, "human");
+        config.channels = names.into_iter().rev().collect();
+        // Keep initial registration numerics within the existing startup
+        // buffer. Confirm the last two memberships through normal live JOINs.
+        let remaining = config.channels.split_off(126);
+        let (mut input, requests) = tokio::io::duplex(16_384);
+        let (responses, output) = tokio::io::duplex(64 * 1024);
+        let mut output = BufReader::new(output);
+        let task = tokio::spawn(client::frontend_with_system(
+            config,
+            2,
+            true,
+            BufReader::new(requests),
+            responses,
+        ));
+        let ready = tokio::time::timeout(Duration::from_secs(22), read_line(&mut output, 16_384))
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let ready: Value = serde_json::from_str(&ready).unwrap();
+        assert_eq!(ready["system_channels"], true, "{ready}");
+
+        async fn exchange(
+            input: &mut tokio::io::DuplexStream,
+            output: &mut BufReader<tokio::io::DuplexStream>,
+            request: Value,
+        ) -> Value {
+            input
+                .write_all(format!("{request}\n").as_bytes())
+                .await
+                .unwrap();
+            let line = tokio::time::timeout(Duration::from_secs(5), read_line(output, 1 << 20))
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            serde_json::from_str(&line).unwrap()
+        }
+        for channel in &remaining {
+            let response = exchange(
+                &mut input,
+                &mut output,
+                json!({"id":1,"op":"join","channel":channel}),
+            )
+            .await;
+            assert_eq!(response["result"]["status"], "queued");
+        }
+        let mut cursor = 0;
+        let mut confirmed = 0;
+        for _ in 0..8 {
+            let page = exchange(
+                &mut input,
+                &mut output,
+                json!({"id":1,"op":"read","after":cursor,"limit":100,"wait_ms":500}),
+            )
+            .await;
+            cursor = page["result"]["next"].as_u64().unwrap();
+            for record in page["result"]["events"].as_array().unwrap() {
+                if record["command"] == "366"
+                    && remaining.iter().any(|name| record["params"][1] == *name)
+                {
+                    confirmed += 1;
+                }
+            }
+            if confirmed == remaining.len() {
+                break;
+            }
+        }
+        assert_eq!(confirmed, remaining.len());
+        let reply = control(&socket, &post(json!({"accounts":["alice"]}))).await;
+        assert_eq!(records(&reply).len(), 127);
+        let mut event = None;
+        for _ in 0..2 {
+            let page = exchange(
+                &mut input,
+                &mut output,
+                json!({"id":1,"op":"read","after":cursor,"limit":100,"wait_ms":500}),
+            )
+            .await;
+            cursor = page["result"]["next"].as_u64().unwrap();
+            for record in page["result"]["events"].as_array().unwrap() {
+                if record["event"] == "system" {
+                    assert!(event.replace(record.clone()).is_none());
+                }
+            }
+        }
+        let event = event.expect("one compact SYSTEM event");
+        assert_eq!(event["channel"], visible[0]);
+        assert_eq!(event["channels"], json!(visible));
+        assert_eq!(event["msgid"], records(&reply)[0].1);
+        input
+            .write_all(b"{\"id\":2,\"op\":\"quit\"}\n")
+            .await
+            .unwrap();
+        task.await.unwrap().unwrap();
         server.shutdown().await.unwrap();
     }
 

@@ -1,74 +1,77 @@
 # SYSTEM messages
 
-Verification: `79e72428a691beb627c8d18c85f12d07dc8cb22f` and accompanying changes. Re-read cited symbols when behavior changes.
+Verification: `98de0a47c185902b0a9f45d572bcf065d3bb59de` and accompanying changes.
 
-[FACT] The SYSTEM capability requires message tags, server time and batch
-support together. Publishing checks the authenticated account's current
-grant and the whole target list before admitting work. A wildcard grant
-can publish to all active channels, including unoccupied ones. The pair
-of rate buckets charges by destination count. Message text and data are
-bounded before storage. [1](#source-1) [2](#source-2)
+[FACT] The original SYSTEM CAP requires message tags, server time and batch.
+The additional channel-routing CAP depends on that resulting set. An account
+publication checks its current grant for all destinations. Both publication
+paths validate the envelope and charge each distinct destination to the
+source's bucket and a shared server bucket. [1](#source-1) [2](#source-2)
+[3](#source-3)
 
-[FACT] Schema 7 adds a distinct record type after S1's archive migration.
-The store stamps the publisher, timestamp and per-channel msgids and commits
-the fan-out atomically. Live SYSTEM retention counts its own unprotected rows.
-Archive protects retained rows of both types. The actor acknowledges committed
-storage and delivers to joined, opted-in readers. [2](#source-2) [3](#source-3)
+[FACT] The strict control request names a non-account source and one selector.
+Local `all` selects active channels, including empty ones. The accounts
+selector finds active channels by configured membership, even when those
+accounts are offline. The receipt gives one entry per destination with the
+same public ID. The actor queues live output before returning that receipt.
+[2](#source-2) [4](#source-4)
 
-[FACT] Classic history uses member-only indexes and filters before reference
-resolution and page selection. Opted-in readers get both types in sequence
-order. A SYSTEM row keeps its verified publisher and msgid in replay. The
-current server name supplies its IRC prefix. [3](#source-3) [4](#source-4)
+[FACT] Schema 10 adds a nullable shared ID and a partial unique index on it
+and channel. Older rows retain their IDs. New publications have one public
+UUID and timestamp and one private row key per channel. The transaction
+rejects reuse of retained public IDs and commits all rows before relay.
+Member append and artifact announcements also check the shared ID index.
+Pruning and archive protection apply independently to the channel rows.
+[5](#source-5) [6](#source-6)
 
-[FACT] The named client renders a SYSTEM header and human text. Live records
-are actionable in messages mode. Mentions mode tests that text for an
-address. Historical SYSTEM messages are context. JSONL v2 exposes typed
-records only after opt-in. The publish operation has its own pending result,
-correlated with an authoritative server label. [5](#source-5) [6](#source-6)
+[FACT] The actor builds one live frame per opted-in connection using its
+joined destinations and the current ACL. A singleton legacy frame names
+the first visible channel by folded name. A routing-capable frame adds the
+ordered visible list, or a bit mask over the connection's ordered JOIN set
+and a digest of the selected folded names. The actor preflights encoded
+frames. The original source tag, checked server prefix and local-origin tag
+identify the publisher and distinguish account from control posts.
+[1](#source-1) [2](#source-2) [3](#source-3)
 
-[FACT] Tests cover CAP dependencies, two publishers of the same kind,
-legacy history isolation, typed fan-out acknowledgements, named wake
-behavior and retained mixed rows after a 60-day simulation.
-[7](#source-7) [8](#source-8) [9](#source-9)
+[FACT] History selects and bounds rows with the request's channel and
+visibility before decoding. It returns singleton SYSTEM rows with the public
+ID and no live routing. CATCHUP counts rows per channel and uses public IDs,
+with reply ownership checked against member rows. [6](#source-6)
+[7](#source-7) [8](#source-8)
 
-[FACT] The control socket's `system_publish` request carries a source name,
-the envelope fields and one target form. Its task checks them with the
-constructor the IRC path uses, a canonical source, a supplied `data` as an
-object, and a `to` object with exactly one member, checked as it is read so
-a repeated name is refused: `all` true, or a non-empty list of distinct
-canonical accounts. The actor refuses a
-source that is a configured account and an unknown account. `all` means
-every active channel; an account list means the active channels whose
-configured members include one of them, each once. [10](#source-10) [11](#source-11) [12](#source-12)
+[FACT] AIRC clients expand and validate routing in wire order against
+confirmed membership before buffering. Invalid routed records surface a gap.
+JSONL v2 reports `ready.system_channels` and adds an ordered `channels` array
+to each typed record. History and legacy events expose a singleton array.
+[9](#source-9)
 
-[FACT] The actor builds each frame with server tags only and adds
-`airc.dev/system-origin=local`. It charges a per-source bucket kept apart
-from account buckets and sharing the server bucket, and stores through the
-same commit. It queues live copies, then returns each channel's msgid.
-A record without the tag is `account`; another value invalidates it. JSONL v2
-reports `origin`. [1](#source-1) [6](#source-6) [12](#source-12)
+[FACT] Named recovery advances each returned channel's edge even for a
+known SYSTEM ID. It deduplicates bodies across the bounded recovery and
+applies buffered live progress to each uncovered channel. A live body uses
+messages or addressed-mentions attention. A recovered body stays quiet in
+both modes. Catch-up reports have independent attention. A long rendered
+list keeps its full bound in show-only detail. [10](#source-10) [11](#source-11)
 
-[FACT] Tests cover both forms, unoccupied and archived channels, 129
-accounts sharing one channel, refusals, a departed caller, store failure,
-rates, an account setting the tag, restart, a running `aircd`, and named
-wakes and replay. [13](#source-13) [14](#source-14) [15](#source-15) [16](#source-16) [17](#source-17)
+[FACT] Tests cover CAP dependencies, shared live and replay IDs, disjoint
+and multiple connections, compact list bounds, malformed routing, schema
+migration and rollback, sibling expiry, independent checkpoints, ring
+eviction and named attention. [12](#source-12) [13](#source-13)
+[14](#source-14) [15](#source-15)
 
 ## Sources
 
-1. <a id="source-1"></a> [src/system.rs](../../src/system.rs#L22-L222) — capability prerequisites, target validation, the shared envelope constructor `Envelope::new`, `Origin` and trusted record shape.
-2. <a id="source-2"></a> [src/server/core/system.rs](../../src/server/core/system.rs#L11-L309) — rate accounting, account admission, acknowledgement and live delivery.
-3. <a id="source-3"></a> [src/store/system.rs](../../src/store/system.rs#L11-L74) — migration, separate pruning and commit.
-4. <a id="source-4"></a> [src/store/history.rs](../../src/store/history.rs#L49-L353) — visibility-sensitive index, range and reference selection.
-5. <a id="source-5"></a> [src/agent_session/state.rs](../../src/agent_session/state.rs#L407-L448) — live and historical SYSTEM ingestion. `render_system` at L640–651 renders the header.
-6. <a id="source-6"></a> [src/client.rs](../../src/client.rs#L727-L1143) — explicit JSONL option, typed ring events with `origin` and pending correlation.
-7. <a id="source-7"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L234-L488) — raw wire and typed JSONL fixtures.
-8. <a id="source-8"></a> [src/store.rs](../../src/store.rs#L815-L970) — rollback and mixed retention fixtures.
-9. <a id="source-9"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L1169-L1242) — live SYSTEM and the two named wake modes.
-10. <a id="source-10"></a> [src/server/control.rs](../../src/server/control.rs#L32-L231) — the `system_publish` request, `operation` and `local_publish` checks.
-11. <a id="source-11"></a> [src/server/mod.rs](../../src/server/mod.rs#L66-L87) — `ControlOp::SystemPublish`, `LocalPublish` and `LocalTarget`.
-12. <a id="source-12"></a> [src/server/core/system.rs](../../src/server/core/system.rs#L41-L293) — local buckets and `charge`; `local_system_publish`, `system_frames` and `relay_system` at L186–L293.
-13. <a id="source-13"></a> [src/server/core/system.rs](../../src/server/core/system.rs#L312-L478) — actor targets, store failure and rate tests.
-14. <a id="source-14"></a> [src/server/control.rs](../../src/server/control.rs#L233-L292) — one envelope rule table run through both paths.
-15. <a id="source-15"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L3441-L3857) — wire fan-out, refusals, departed caller, origin forging, restart and JSONL `origin`.
-16. <a id="source-16"></a> [tests/managed.rs](../../tests/managed.rs#L1647-L1855) — reloaded membership, the running `aircd` binary and an archived channel.
-17. <a id="source-17"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L1085-L1167) — named wakes and quiet replay of a local record.
+1. <a id="source-1"></a> [src/system.rs](../../src/system.rs#L10-L145) — capability predicates, stamping, budgets and channel encoding; `record` at L308–344 checks the envelope, source and origin.
+2. <a id="source-2"></a> [src/server/core/system.rs](../../src/server/core/system.rs#L11-L359) — `charge`, `system_publish`, `local_system_publish` and `prepare_system`.
+3. <a id="source-3"></a> [src/server/core.rs](../../src/server/core.rs#L1080-L1164) — resulting CAP validation; `send_frames` at L756–789 filters tags and bounds queues.
+4. <a id="source-4"></a> [src/server/control.rs](../../src/server/control.rs#L156-L231) — `operation` and `local_publish` parse the v1 envelope and selector.
+5. <a id="source-5"></a> [src/store.rs](../../src/store.rs#L91-L163) — `open` upgrades under exclusive ownership; `commit` at L279–329 guards member and artifact writes.
+6. <a id="source-6"></a> [src/store/system.rs](../../src/store/system.rs#L9-L98) — migrations, shared ID probe, `prune_kind` and `commit_system`.
+7. <a id="source-7"></a> [src/store/history.rs](../../src/store/history.rs#L49-L361) — visibility-sensitive lookup, range and sparse-page projection.
+8. <a id="source-8"></a> [src/store/catchup.rs](../../src/store/catchup.rs#L143-L208) — `channel_catchup` counts rows and resolves member reply ownership.
+9. <a id="source-9"></a> [src/client.rs](../../src/client.rs#L262-L683) — negotiation and `SystemInput::observe`; `frontend_with_system` and `Ring::message` at L840–1003 expose typed records.
+10. <a id="source-10"></a> [src/agent_session/history.rs](../../src/agent_session/history.rs#L334-L984) — JOIN marking, `recover_inner` and `replay_live`.
+11. <a id="source-11"></a> [src/agent_session/state.rs](../../src/agent_session/state.rs#L711-L801) — checkpoint, rendering and classification methods; `render_system` at L1631–1657.
+12. <a id="source-12"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L3731-L3927) — live ACL, legacy history and compact JSONL wire regressions; resulting CAP set at L309–339.
+13. <a id="source-13"></a> [src/system.rs](../../src/system.rs#L349-L417) — exact-width literal and compact routing validation.
+14. <a id="source-14"></a> [src/store.rs](../../src/store.rs#L918-L1167) — storage and migration rollback, legacy ID survival, indexed lookup and twice-restarted high water.
+15. <a id="source-15"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L1461-L1587) — one multi-channel live record, attention, history and checkpoint recovery.

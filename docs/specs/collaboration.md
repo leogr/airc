@@ -56,9 +56,11 @@ opted-in sessions. Admission and change acknowledgements belong to the server.
 [6](#source-6)
 
 [FACT] Registered accounts can publish versioned SYSTEM records to channels
-under a separate configured grant. Opted-in readers receive the verified
-publisher and a channel-specific msgid live and in history. Live records
-wake messages listeners and addressed mentions listeners. [7](#source-7)
+under a separate configured grant. One live frame reaches each opted-in
+connection with a readable joined destination. The authorized channel list
+is negotiated separately. Each channel's history carries the verified
+publisher and the publication's shared msgid. A live record wakes messages
+listeners once and addressed mentions listeners once. [7](#source-7)
 
 [FACT] A process that can open the server's control socket can post the same
 records with no account: the server picks every active channel or the

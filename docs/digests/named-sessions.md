@@ -111,8 +111,7 @@ Named recovery fetches history by saved per-channel msgids independently of
 that boundary and lists fetched mentions at or before it separately.
 [19](#source-19) [20](#source-20) [21](#source-21) [22](#source-22) [23](#source-23)
 
-[FACT] On catch-up-capable servers, named recovery makes fetched chat history quiet, buffers live traffic through one CATCHUP response, and records the notice after replaying that live traffic. Without the capability it keeps legacy replay behavior.
-[21](#source-21)
+[FACT] On catch-up-capable servers, named recovery makes fetched chat history quiet, buffers live traffic through one CATCHUP response, and records the notice after replaying that live traffic. Without the capability it keeps legacy replay behavior. Shared SYSTEM IDs advance the corresponding channel edges and consolidate the bodies within the bounded recovery. [21](#source-21) [24](#source-24)
 
 ## Sources
 
@@ -140,3 +139,5 @@ that boundary and lists fetched mentions at or before it separately.
 21. <a id="source-21"></a> [src/agent_session/history.rs](../../src/agent_session/history.rs#L473-L800) — logical fallback classification and named catch-up behavior, verified at `f3eac0e` and accompanying changes.
 22. <a id="source-22"></a> [Storage and server lifecycle](storage.md#source-28) — checkpoint promotion.
 23. <a id="source-23"></a> [src/agent_session/catchup.rs](../../src/agent_session/catchup.rs#L133-L175) — `render`, report counts and older mentions.
+
+24. <a id="source-24"></a> [src/agent_session/history.rs](../../src/agent_session/history.rs#L541-L984) — `RecoveryPages::system`, `recover_inner` and `replay_live` verified at `98de0a47c185902b0a9f45d572bcf065d3bb59de` and accompanying changes.

@@ -1,6 +1,6 @@
 # Storage, transport and server lifecycle
 
-Verification: `c13f980c7909745a8663f7d2ce35a5b013df6b88` and accompanying changes for departures and checkpoints. Baseline for other facts: `63a1c94dc1c9fb77beb5b51408ebb8c7523bc9be` and accompanying changes.
+Verification: `98de0a47c185902b0a9f45d572bcf065d3bb59de` and accompanying changes for shared SYSTEM IDs. Baseline for departures and checkpoints: `c13f980c7909745a8663f7d2ce35a5b013df6b88` and accompanying changes. Baseline for other facts: `63a1c94dc1c9fb77beb5b51408ebb8c7523bc9be` and accompanying changes.
 
 [FACT] Strict TOML configuration validates identifiers, account/channel references,
 resource limits and remote plaintext opt-ins before listeners start. Relative
@@ -23,8 +23,9 @@ FULL synchronization. The schema-2 migration adds bans; schema 3 marks multiline
 storage. Schema 5 adds pins with cascading foreign keys to original messages
 and channels. Schema 6 adds persisted channel incarnations and protection of
 messages and published artifacts. Schema 7 distinguishes member and SYSTEM
-records, with separate count limits and member-only history indexes.
-An append sets the UUID and timestamp, applies
+records, with separate count limits and member-only history indexes. Schema
+10 adds an indexed shared SYSTEM ID while retaining each channel row and
+the IDs of older SYSTEM rows. An append sets the UUID and timestamp, applies
 count and age pruning to unprotected rows and commits before broadcast. Expired
 unprotected rows count toward the count limit until pruning. Artifact bytes
 commit with their announcement. Freed pages remain available to SQLite.
@@ -109,7 +110,7 @@ tests acquire the same guard when launching processes.
 1. <a id="source-1"></a> [src/config.rs](../../src/config.rs#L133-L332) — `load_with_digest` and `validate`; authentication/access at L334-L349, token generation and private writes at L365-L394.
 2. <a id="source-2"></a> [src/server/mod.rs](../../src/server/mod.rs#L244-L413) — `start`/`start_inner`; `RunningServer` at L91–128 and `session` at L433–507.
 3. <a id="source-3"></a> [src/server/core.rs](../../src/server/core.rs#L80-L785) — session roles, batch state, event handling, timeouts, pruning and output queues.
-4. <a id="source-4"></a> [src/store.rs](../../src/store.rs#L91-L162) — `open` and schema ownership. `commit` at L276–325, history index selection and decoding at L415–463, periodic pruning at L482–496.
+4. <a id="source-4"></a> [src/store.rs](../../src/store.rs#L91-L162) — `open` and schema ownership. `commit` at L279–329, history index selection and decoding at L419–467, periodic pruning at L486–502.
 5. <a id="source-5"></a> [src/server/core.rs](../../src/server/core.rs#L2562-L2636) — ACL checks, persistence and broadcast in `artifact`.
 6. <a id="source-6"></a> [src/transport.rs](../../src/transport.rs#L11-L107) — TLS acceptor and verified connection.
 7. <a id="source-7"></a> [src/server/http.rs](../../src/server/http.rs#L25-L186) — routes, authentication, transfer limits and response headers.
@@ -133,7 +134,7 @@ tests acquire the same guard when launching processes.
 24. <a id="source-24"></a> [src/store/pins.rs](../../src/store/pins.rs#L6-L27) — `install` and pin foreign keys.
 25. <a id="source-25"></a> [src/store/channel_lifecycle.rs](../../src/store/channel_lifecycle.rs#L9-L152) — `migrate`, `archive` and `apply` implement lifecycle and protected row retention.
 26. <a id="source-26"></a> [src/store.rs](../../src/store.rs#L699-L785) — schema-6 reopen and interleaved ordinals regression.
-27. <a id="source-27"></a> [src/store/system.rs](../../src/store/system.rs#L11-L77) — schema-7 migration and independent retained kinds.
+27. <a id="source-27"></a> [src/store/system.rs](../../src/store/system.rs#L9-L98) — migrations for SYSTEM rows and shared IDs, pruning by kind and atomic SYSTEM publication.
 28. <a id="source-28"></a> [src/store/catchup.rs](../../src/store/catchup.rs#L7-L141) — migrations, startup recovery, checkpoints and departure storage.
 29. <a id="source-29"></a> [src/server/core/catchup.rs](../../src/server/core/catchup.rs#L15-L125) — `record_last_departure`, `finalize_departures`, `checkpoint` and `checkpoint_departures`.
 30. <a id="source-30"></a> [src/server/core.rs](../../src/server/core.rs#L573-L747) — `shutdown`, tick ordering and `input`; `register` seeds the first pair at L1022–1041.

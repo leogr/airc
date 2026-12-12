@@ -1,9 +1,6 @@
-use super::{Store, now};
-use crate::{
-    protocol::{Message, fold},
-    system::PUBLISHER,
-};
-use anyhow::Result;
+use super::Store;
+use crate::protocol::{Message, fold};
+use anyhow::{Result, ensure};
 use rusqlite::{Connection, params};
 
 const SYSTEM_RETENTION: usize = 1000;
@@ -19,6 +16,25 @@ pub(super) fn migrate(db: &Connection) -> Result<()> {
          CREATE INDEX messages_live_kind_time ON messages(channel,is_system,time) WHERE protected=0;",
         super::history::HISTORY_BLOCK,
     ))?;
+    Ok(())
+}
+
+pub(super) fn migrate_shared_id(db: &Connection) -> Result<()> {
+    db.execute_batch(
+        "ALTER TABLE messages ADD COLUMN system_id TEXT;
+         CREATE UNIQUE INDEX messages_system_id ON messages(system_id,channel)
+             WHERE system_id IS NOT NULL;",
+    )?;
+    Ok(())
+}
+
+pub(super) fn ensure_unused_shared_id(db: &Connection, id: &str) -> Result<()> {
+    let used = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM messages WHERE system_id=?1)",
+        [id],
+        |row| row.get::<_, bool>(0),
+    )?;
+    ensure!(!used, "message ID already used by a SYSTEM publication");
     Ok(())
 }
 
@@ -47,27 +63,30 @@ pub(super) fn prune_kind(
 }
 
 impl Store {
-    /// Stamp and commit every destination copy before the actor acknowledges
-    /// or relays any. Each copy gets a msgid and they share the wire time.
-    pub(crate) fn publish_system(&mut self, publisher: &str, frames: &mut [Message]) -> Result<()> {
-        let time = now();
+    /// Commit all singleton rows under one public ID before live delivery.
+    pub(crate) fn commit_system(&mut self, frames: &[Message]) -> Result<()> {
+        let Some(first) = frames.first() else {
+            return Ok(());
+        };
+        let id = &first.tags["msgid"];
+        let time = &first.tags["time"];
         let cutoff = self.cutoff();
         let keep = self.retention.min(SYSTEM_RETENTION);
         let tx = self.db.transaction()?;
+        ensure_unused_shared_id(&tx, id)?;
+        let used = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM messages WHERE id=?1)",
+            [id],
+            |row| row.get::<_, bool>(0),
+        )?;
+        ensure!(!used, "message ID already used by a retained row");
         let mut latest = self.latest_message_seq;
         for frame in frames {
-            let id = uuid::Uuid::new_v4().to_string();
-            frame.tags.insert("msgid".into(), id.clone());
-            frame.tags.insert("time".into(), time.clone());
-            frame.tags.insert(PUBLISHER.into(), publisher.into());
-            // Also budget the batch tag of a later replay before committing.
-            let mut replay = frame.clone();
-            replay.tags.insert("batch".into(), format!("h{}", u64::MAX));
-            replay.encode()?;
             let channel = fold(&frame.params[0]);
+            let key = format!("system:{id}:{channel}");
             tx.execute(
-                "INSERT INTO messages(id,channel,time,message,is_system) VALUES (?1,?2,?3,?4,1)",
-                params![id, channel, time, serde_json::to_string(frame)?],
+                "INSERT INTO messages(id,channel,time,message,is_system,system_id) VALUES (?1,?2,?3,?4,1,?5)",
+                params![key, channel, time, serde_json::to_string(frame)?, id],
             )?;
             latest = tx.last_insert_rowid();
             prune_kind(&tx, &channel, true, keep, &cutoff)?;
@@ -75,5 +94,16 @@ impl Store {
         tx.commit()?;
         self.latest_message_seq = latest;
         Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn publish_system(&mut self, publisher: &str, frames: &mut [Message]) -> Result<()> {
+        let id = uuid::Uuid::new_v4().to_string();
+        let time = super::now();
+        for frame in &mut *frames {
+            crate::system::stamp(frame, publisher, &id, &time);
+            crate::system::check_history_frame(frame)?;
+        }
+        self.commit_system(frames)
     }
 }

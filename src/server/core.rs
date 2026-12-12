@@ -46,6 +46,7 @@ const CAPS: &[&str] = &[
     pin_protocol::CAP,
     pin_protocol::READ_CAP,
     system_protocol::CAP,
+    system_protocol::CHANNELS,
 ];
 const AWAY_LEN: usize = 200;
 const MULTILINE: &str = "draft/multiline";
@@ -764,6 +765,7 @@ impl State {
                 "batch" => c.caps.contains("batch"),
                 CATCH_UP_BEFORE => c.caps.contains(CATCH_UP) && c.caps.contains("batch"),
                 CONCAT => c.caps.contains(MULTILINE),
+                system_protocol::CHANNELS => system_protocol::channels_enabled(&c.caps),
                 pin_protocol::HISTORY_TAG | pin_protocol::SERVER_REQUEST => {
                     pin_protocol::enabled(&c.caps)
                 }
@@ -1143,6 +1145,8 @@ impl State {
                         || (caps.contains(pin_protocol::READ_CAP)
                             && !pin_protocol::read_enabled(&caps))
                         || (caps.contains(system_protocol::CAP) && !system_protocol::enabled(&caps))
+                        || (caps.contains(system_protocol::CHANNELS)
+                            && !system_protocol::channels_enabled(&caps))
                     {
                         self.reply(id, "CAP", &[&nick, "NAK", &p[1]]);
                     } else {

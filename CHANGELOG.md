@@ -7,7 +7,13 @@
   channels: every active channel, or every channel the listed accounts
   belong to. Each copy carries the server tag `airc.dev/system-origin=local`,
   and JSONL v2 SYSTEM events report `origin`. New feature `system-local`.
-  The database schema and the configuration format are unchanged.
+- Each SYSTEM publication now reaches an eligible connection once and has
+  one public msgid across destination histories. JSONL v2 advertises
+  `system_channels` and includes the visible channel list. Older SYSTEM
+  readers get their first eligible channel live and can fetch other channel
+  histories. New feature `system-single-delivery`.
+- SQLite upgrades to schema 10, preserving earlier SYSTEM IDs. Back up the
+  database before upgrading.
 
 ## 0.3.0
 
