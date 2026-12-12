@@ -1,21 +1,23 @@
 # Named delivery and context lookup
 
-Verification: `fd7cdbb28dc0ed1b7515aa93742d488a6be03f70` and accompanying release changes.
+Verification: `6a9a2f2cdc9a331b3b5941da1f2452c53d240bf5`.
 
-[FACT] Named state version 3 has an optional delivery record: a separate
-cursor, loss summary, one pending batch at most and the last outcome; opt-in
-[receipt holds](delivery-receipts.md) need version 4. Versions 1 and 2 upgrade
-only on explicit connect. Reads and plain `wait` never move the delivery
-cursor. A first consumer starts at the read cursor.
+[FACT] Named state supports a delivery record from version 3, with a
+separate cursor, loss summary, one pending batch at most and the last outcome.
+Opt-in [receipt holds](delivery-receipts.md) need at least version 4. Versions
+1 and 2 upgrade only on explicit connect. Reads and plain `wait` never move
+the delivery cursor. A first consumer starts at the read cursor.
 [1](#source-1) [2](#source-2) [6](#source-6)
 
 [FACT] Readiness reuses the attention engine above the delivery cursor.
-Preparation packs complete relevant records within `--max-bytes` (default
-8192, 1024–1 MiB) minus the header bound and settings notice, counts skipped
-unaddressed messages and marked peer state changes as `context`, and otherwise advances only an in-memory
-scan floor. A single oversized record
-becomes a UTF-8-safe prefix and truncation notice naming `airc show`. `gap`
-reports evicted relevant events above the pending or accepted batch, once.
+Preparation fits complete relevant records in `--max-bytes` (default
+8192, 1024–1 MiB) after reserving the widest header, settings notice and any
+receipt notice. It counts skipped message records and quiet catch-up records
+as `context`. A scan with no relevant records or gap advances only the
+in-memory scan floor. A single oversized record becomes a UTF-8-safe prefix
+and truncation notice. That notice gives an `airc show` command for a
+shareable reference or points to `airc read` until eviction. `gap` reports
+evicted relevant events above the pending or accepted batch once.
 [1](#source-1) [2](#source-2) [6](#source-6)
 
 [FACT] The compact header is `[airc id=UUID session=NAME…]` plus `events`
@@ -106,10 +108,10 @@ environment, show gaps and wrapped stdout, with fake adapters and launchers. [6]
 
 ## Sources
 
-1. <a id="source-1"></a> [src/agent_session/state.rs](../../src/agent_session/state.rs#L836-L1291) — Delivery methods. `VERSION`, `notice_due` and `upgrade` are at L39, L85 and L1374–1387.
+1. <a id="source-1"></a> [src/agent_session/state.rs](../../src/agent_session/state.rs#L836-L1291) — Delivery methods. `reserved` at L902–922 budgets notices. `prepare_delivery` counts skipped records at L986–1006 and selects a truncation hint at L1022–1037. `VERSION`, `notice_due` and `upgrade` are at L39, L85 and L1374–1387.
 2. <a id="source-2"></a> [src/agent_session/delivery.rs](../../src/agent_session/delivery.rs#L1-L961) — Batch, `Compact`, `Settings`, `Rendering`, header, `wrap` and tests.
 3. <a id="source-3"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L1444-L1595) — `serve` delivery and show operations; `revert_delivery` on delivery reply failure at L1820–1825.
-4. <a id="source-4"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L326-L371) — consumer status and refusals; `ConsumerSettings` at L196–213; `deliver` through `ProcessGroup` at L777–1084.
+4. <a id="source-4"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L777-L1092) — `deliver`, `run_sink` and `ProcessGroup` include the group kill on drop at L1089. `ConsumerSettings` is at L196–213 and consumer status and refusals are at L326–371.
 5. <a id="source-5"></a> [src/agent_session/history.rs](../../src/agent_session/history.rs#L130-L154) — lookups; AROUND request at L213; test at L957.
 6. <a id="source-6"></a> [src/agent_session/state.rs](../../src/agent_session/state.rs#L2310-L2816) — Delivery unit tests.
 7. <a id="source-7"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L2501-L3228) — delivery regressions; `subscribe` and consumer-settings tests at L2896–3228.

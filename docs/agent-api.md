@@ -376,10 +376,11 @@ The header grammar is
 client writes it; a body line cannot forge it because continuation lines start
 with `| `. `id`, a random UUID per batch, and `session` always come first.
 `events` counts included records and is omitted only when it is 1, so a
-gap-only batch says `events=0`. `context` counts skipped message records in a
-mentions batch, including skipped peer availability and topic notices.
-They remain readable through `read`. The counter is omitted when 0. The bare flags are present
-only when set: `more` means the next batch follows without debounce, `gap` that
+gap-only batch says `events=0`. `context` counts skipped message records,
+including peer availability and topic notices skipped in mentions mode.
+Quiet catch-up history also counts in every mode. Skipped records remain
+readable through `read` until evicted. The counter is omitted when 0. The
+bare flags are present only when set: `more` means the next batch follows without debounce, `gap` that
 relevant undelivered events above the pending or accepted batch were evicted
 (reported once), and `retry` marks an explicit redelivery. `mentions` includes
 only addressed messages and critical local notices; `messages` and `all`
@@ -400,10 +401,11 @@ Batches saved by an earlier release keep their full-field header, under
 either the `[airc delivery …]` or the `[airc id=…]` marker, and render
 unchanged with `retry=yes|no` and no notice; nothing relabels them.
 Receivers should accept both forms and default omitted fields. `--max-bytes`
-(default 8192, 1024–1048576) bounds the whole batch, header and notice
-included, using complete records. A single larger record is delivered alone as
-a UTF-8-safe prefix that ends with
-`! record truncated: N of M bytes not delivered; airc show SESSION @R prints all of it`.
+(default 8192, 1024–1048576) bounds the whole batch, including the header,
+settings notice and any receipt notice. A single larger record is delivered
+as a UTF-8-safe prefix. Its truncation notice gives the omitted byte count
+and an `airc show SESSION REF` command when a shareable reference is
+available. Otherwise the notice points to `airc read` until eviction.
 
 `wait --deliver` prints one batch, flushes stdout, then accepts it; a caller
 that leaves before any reply is written reverts the batch. With `--timeout`, an
@@ -537,12 +539,13 @@ exits 1. Descendant threads are not indexed. `airc features` lists
 `named-delivery`, `named-delivery-receipts` and `named-show`.
 
 Named IPC stays version 2; new operations reach an older worker as a visible
-error. Saved named state is version 3, adding the delivery cursor and pending
-batch; versions 1 and 2 load and upgrade only on the next explicit connect, and
-older binaries refuse version 3 state rather than reset it. Saving a receipt
-request moves a session to version 4 for good, which older binaries refuse
-rather than drop its hold. A session that records quiet recovery history or a
-catch-up report advances to version 5. Older binaries refuse that state.
+error. New named sessions start at saved-state version 3, which supports the
+delivery cursor and pending batch. Versions 1 and 2 upgrade only on the next
+explicit connect. Saving a receipt
+request raises the minimum to version 4. Recording quiet recovery history or a
+catch-up report advances to version 5 even without receipts. A subsequent
+receipt preserves version 5. Binaries limited to earlier versions refuse the
+higher version.
 An older worker refuses receipt options and `--mark-received` as invalid
 requests. Disconnect a running
 worker with its original binary before connecting with the new binary. IPC

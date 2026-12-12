@@ -1,6 +1,6 @@
 # Named agent sessions
 
-Verification: `fd7cdbb28dc0ed1b7515aa93742d488a6be03f70` and accompanying release changes.
+Verification: `6a9a2f2cdc9a331b3b5941da1f2452c53d240bf5`.
 
 [FACT] The existing Rust binary supports explicit connect/read/wait/send/status/
 disconnect commands alongside unchanged JSONL version 1. A spawned local Unix
@@ -18,30 +18,34 @@ most sixteen sockets. It is a same-user interface, not a sandbox. [2](#source-2)
 
 [FACT] `wait` evaluates the attention engine over retained events without
 changing the cursor or last-read cache. Each event carries a persisted class
-(context, message with channel/addressed flags, or critical) and an in-process
-observation time; restored events have no time and an absent class counts as
-critical. Membership notices and routine connection/history labels are context,
-local problems critical, chat classified against the session's nick and account
-plus a bounded set of its confirmed msgids. Server-marked peer AWAY/BACK and
-changed TOPIC events reuse the unaddressed, non-channel-text class. The same
-connection's confirmation, JOIN snapshots and unmarked notices stay context.
+(`Context`, `Recovered`, `Message` with channel and addressed flags, or
+`Critical`) and an in-process observation time. Restored events have no time.
+An absent class counts as critical. Routine membership and connection notices
+are context, eligible in `all` mode. Chat uses the session's nick, account and
+a bounded set of its confirmed msgids. Local problems are critical.
+Server-marked peer AWAY/BACK and changed TOPIC events use the unaddressed,
+non-channel-text class. Confirmations on the same connection, JOIN snapshots
+and unmarked notices stay context.
 Replayed history cannot create a presence wake, and buffered live transitions
 keep their classification after recovery. A pending reader is served before
 the waiter in each loop pass.
 [11](#source-11) [12](#source-12) [4](#source-4) [2](#source-2) [15](#source-15)
-The waiter keeps the IPC contract below: One readiness waiter can coexist with a reader; readiness is
-not a reservation. No timeout means renewing successful idle IPC waits of at
-most sixty seconds; errors/disconnects end the command. Optional timeout zero
-checks once. Exit 0 signals readiness; timeout/runtime failures exit 1 with
-visible diagnostics. Caller EOF releases the waiter. IPC version 2 requires an
-old worker's explicit disconnect before upgrade; saved state version 2 adds
-channel state (see [channel controls](named-channels.md)), version 3 adds the
-separate delivery cursor (see [delivery](delivery.md)), version 4 is written
-once a [receipt request](delivery-receipts.md) is saved, and version 5
-saves quiet recovery history or a catch-up report. Older versions upgrade
-on explicit connect. Worker-observed registration status and optional handle bookkeeping are covered
-by [monitor evidence](monitor.md). Harness wakeups are outside this CLI. [1](#source-1) [2](#source-2)
-[6](#source-6) [8](#source-8)
+
+[FACT] One readiness waiter can coexist with a reader. With no timeout,
+the waiter renews successful idle IPC waits of at most sixty seconds.
+Errors, disconnects and caller EOF end the wait. Timeout zero checks once.
+Exit 0 signals readiness. Timeouts and runtime failures exit 1 with a
+diagnostic. Disconnect an older worker before upgrading IPC versions.
+See [monitor evidence](monitor.md) for registration, job handles and harness
+wakeups. [1](#source-1) [2](#source-2) [6](#source-6) [8](#source-8)
+
+[FACT] Saved state version 2 adds [channel state](named-channels.md) and
+version 3 adds the separate [delivery cursor](delivery.md). Versions 1 and 2
+upgrade on explicit connect. Saving a [receipt request](delivery-receipts.md)
+requires at least version 4. Quiet recovery history or a catch-up report
+advances state to version 5 even without receipts. A later receipt preserves
+version 5. Clients limited to earlier versions refuse it.
+[4](#source-4) [24](#source-24)
 
 [FACT] A buffer capped at 512 events and 4 MiB of rendered text retains
 compact conversation and membership/control
@@ -111,7 +115,14 @@ Named recovery fetches history by saved per-channel msgids independently of
 that boundary and lists fetched mentions at or before it separately.
 [19](#source-19) [20](#source-20) [21](#source-21) [22](#source-22) [23](#source-23)
 
-[FACT] On catch-up-capable servers, named recovery makes fetched chat history quiet, buffers live traffic through one CATCHUP response, and records the notice after replaying that live traffic. Without the capability it keeps legacy replay behavior. Shared SYSTEM IDs advance the corresponding channel edges and consolidate the bodies within the bounded recovery. [21](#source-21) [24](#source-24)
+[FACT] On catch-up-capable servers, fetched chat and SYSTEM records persist
+as readable `Recovered` history and are ineligible in every wake mode.
+Named recovery buffers live traffic through one CATCHUP response and
+records the actionable notice after replaying that traffic. Shared SYSTEM
+IDs consolidate bodies while each channel advances its checkpoint.
+Servers without the capability use legacy replay.
+[4](#source-4) [11](#source-11) [21](#source-21) [24](#source-24)
+[25](#source-25)
 
 ## Sources
 
@@ -125,7 +136,7 @@ that boundary and lists fetched mentions at or before it separately.
 8. <a id="source-8"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L2095-L2187) — idle renewal (L2095), request strictness (L2129), and error and malformed-readiness handling (L2166).
 9. <a id="source-9"></a> [src/multiline.rs](../../src/multiline.rs#L147-L179) — `outbound` single-line versus batch preparation; `src/bin/airc.rs` `read_stdin_text` at L547–562.
 10. <a id="source-10"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L1228-L1458) — multiline fallback recovery, multiline send/read/recovery and wake-class regressions.
-11. <a id="source-11"></a> [src/agent_session/attention.rs](../../src/agent_session/attention.rs#L1-L1307) — `classify` is shared with the server, including on non-Unix builds. Named-session `readiness` and its debounce, high-water and gap rules are Unix-only.
+11. <a id="source-11"></a> [src/agent_session/attention.rs](../../src/agent_session/attention.rs#L1-L1307) — `classify` is shared with the server. `Classification` at L40–46 persists the event class. The Unix-only `relevant` at L67–74 and `readiness` at L386–480 implement wake modes, debounce, high-water and gap rules.
 12. <a id="source-12"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L46-L55) — `Wake` modes; reader and waiter evaluation in `serve` at L1690–1719.
 
 13. <a id="source-13"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L501) — `WaitingAvailability`; validation at L1094–1097, AWAY dispatch at L1641–1658 and acknowledgment at L1391–1409; `state.rs` `ingest` distinguishes marked peer state changes from ordinary context.
@@ -139,5 +150,6 @@ that boundary and lists fetched mentions at or before it separately.
 21. <a id="source-21"></a> [src/agent_session/history.rs](../../src/agent_session/history.rs#L473-L800) — logical fallback classification and named catch-up behavior.
 22. <a id="source-22"></a> [Storage and server lifecycle](storage.md#source-28) — checkpoint promotion.
 23. <a id="source-23"></a> [src/agent_session/catchup.rs](../../src/agent_session/catchup.rs#L133-L237) — `render`, report counts and older mentions.
+24. <a id="source-24"></a> [src/agent_session/state.rs](../../src/agent_session/state.rs#L423-L456) — `ingest_catchup_history` and `record_catchup` advance the saved-state version. `ingest_with` uses `Recovered` at L498–528 and L575–599. `validate` at L203–230 checks versions. `prepare_delivery` at L1070–1075 and `upgrade` at L1374–1379 preserve higher versions.
 
-24. <a id="source-24"></a> [src/agent_session/history.rs](../../src/agent_session/history.rs#L541-L984) — `RecoveryPages::system`, `recover_inner` and `replay_live` verified at `98de0a47c185902b0a9f45d572bcf065d3bb59de` and accompanying changes.
+25. <a id="source-25"></a> [src/agent_session/history.rs](../../src/agent_session/history.rs#L541-L984) — `RecoveryPages::system`, `recover_inner` and `replay_live` verified at `98de0a47c185902b0a9f45d572bcf065d3bb59de` and accompanying changes.

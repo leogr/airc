@@ -1,6 +1,6 @@
 # Agent client and file operations
 
-Verification: `fd7cdbb28dc0ed1b7515aa93742d488a6be03f70` and accompanying release changes.
+Verification: `6a9a2f2cdc9a331b3b5941da1f2452c53d240bf5`.
 
 [FACT] Client config is strict, resolves credential/CA paths relative to its file,
 and requires TLS for remote connections unless plaintext is explicit. Tokens are
@@ -84,7 +84,7 @@ under existing server visibility checks. [14](#source-14)
 5. <a id="source-5"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L786-L894) — `frontend_scenario`, SASL/JSONL and artifact round trip.
 6. <a id="source-6"></a> [src/client.rs](../../src/client.rs#L1927-L2162) — pending-receipt matching and `cursor_pages_report_gaps_and_resume_without_skipping`.
 7. <a id="source-7"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L1201-L1245) — `client_quit_exits_with_stdin_still_open`.
-8. <a id="source-8"></a> [src/transport.rs](../../src/transport.rs#L26-L176) — `connect`, `proxy_url`, bounded CONNECT; transport regressions at L178–281.
+8. <a id="source-8"></a> [src/transport.rs](../../src/transport.rs#L26-L176) — `connect`, `proxy_url` and bounded CONNECT. Transport tests at L178–291 include rejected tunnels and no direct fallback at L256–291.
 9. <a id="source-9"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L20-L71) — `Proxy`; `proxy_sasl_and_artifact_round_trip` at L791–793, `proxy_tls_requires_trust_and_checks_hostname` at L1160–1162.
 10. <a id="source-10"></a> [Named session evidence](named-sessions.md) — lifecycle, confirmation and bounded recovery.
 11. <a id="source-11"></a> [src/client.rs](../../src/client.rs#L172-L573) — `connect_with`, multiline negotiation, assembly and frame-group writer.

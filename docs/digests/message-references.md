@@ -1,6 +1,6 @@
 # Shared message references
 
-Verification: `fd7cdbb28dc0ed1b7515aa93742d488a6be03f70` and accompanying release changes.
+Verification: `6a9a2f2cdc9a331b3b5941da1f2452c53d240bf5`.
 
 [FACT] A canonical (lowercase, hyphenated) UUID msgid has one shared reference:
 `m:` plus the unpadded base64url encoding of its 16 bytes in display order, 24
@@ -37,8 +37,13 @@ exact reference; otherwise it fetches one message by `CHATHISTORY AROUND` with
 round-trips and notes a cut, escaped or `unavailable` one. There is no prefix
 search, sequence number or new server operation. [2](#source-2) [3](#source-3)
 
-[FACT] References add no saved-state version: state stays version 3, or 4
-once a [delivery receipt](delivery-receipts.md) request was saved. Each retained
+[FACT] Shared references use the existing saved-state version. Delivery state
+starts at version 3. Saving a receipt request requires at least version 4.
+Quiet recovery history or a catch-up report advances state to version 5 even
+without receipts. A later receipt preserves version 5, which clients limited
+to earlier versions refuse. [8](#source-8)
+
+[FACT] Each retained
 msgid keeps its internal number, used for deduplication and to map records an
 earlier release saved under `@N`. Such records, recovered-send notices, omission
 notices and saved send outcomes show the msgid's reference in `read`, fresh
@@ -62,7 +67,8 @@ retained and one fetched from server history; and refuse `@N` arguments.
 1. <a id="source-1"></a> [Codec](../../src/agent_session/reference.rs#L1-L247) — `compact`, `decode`, `resolve`, `present`, `exact`, `shareable` and their unit tests.
 2. <a id="source-2"></a> [Presentation](../../src/agent_session/state.rs#L341-L719) — `remember` at L341, `legacy`, `shown`, `header` at L662, `retained_show` at L695; `read` at L794, `prepare_delivery` at L962, `describe` at L1513, `record_token` at L1571 and `local_number` at L1577.
 3. <a id="source-3"></a> [Show walk](../../src/agent_session/mod.rs#L390-L472) — `advance`, `push`; `validate` calls `reference::resolve` for reply at L1115 and show at L1191.
-4. <a id="source-4"></a> [Delivery hint](../../src/agent_session/delivery.rs#L612-L618) — `record_reference` offers only shareable references.
+4. <a id="source-4"></a> [Delivery hint](../../src/agent_session/delivery.rs#L612-L618) — `record_reference` offers only shareable references. `prepare_delivery` chooses between a show hint and a read hint at `src/agent_session/state.rs:1022–1037`.
 5. <a id="source-5"></a> [Shared vectors](../../tests/data/message-references.json#L1-L53) — valid, invalid, uncompactable and opaque entries.
 6. <a id="source-6"></a> [State and argument tests](../../src/agent_session/state.rs#L1695-L2252) — shared headers and send outcomes, saved-number records, byte-preserved pending batches, combined receipt-hold restore; `mod.rs` refusal test at L2215.
 7. <a id="source-7"></a> [Named-session tests](../../tests/named_sessions.rs#L195-L293) — send/reply refusal and confirmation; two-client test at L2740, show chain at L2816.
+8. <a id="source-8"></a> [Saved-state version transitions](delivery-receipts.md#source-14).
