@@ -76,7 +76,7 @@ bucket debits, second-insert rollback and lost replies. [23](#source-23)
 9. <a id="source-9"></a> [src/client.rs](../../src/client.rs#L603-L690) — `SystemInput::observe` validates routing. `open_connection` negotiates the CAP at L262–419 and filters before buffering at L453–462 and L530–542. `frontend_with_system` reports capabilities at L854–872. `Ring::message` emits typed records at L989–1004.
 10. <a id="source-10"></a> [src/agent_session/history.rs](../../src/agent_session/history.rs#L541-L984) — page state, `check_recovery_error`, `recover_inner` and `replay_live`.
 11. <a id="source-11"></a> [src/agent_session/state.rs](../../src/agent_session/state.rs#L711-L808) — checkpoint, rendering and classification methods; `render_system` at L1638–1664.
-12. <a id="source-12"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L3731-L4169) — `system_single_delivery_follows_each_connection_and_current_joins`, `explicit_system_channels_scope_live_delivery_and_restarted_history`, `compact_channel_post`. CAP tests at L309–339.
+12. <a id="source-12"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L3731-L4170) — `system_single_delivery_follows_each_connection_and_current_joins`, `explicit_system_channels_scope_live_delivery_and_restarted_history`, `compact_channel_post`. CAP tests at L309–339.
 13. <a id="source-13"></a> [src/system.rs](../../src/system.rs#L359-L463) — exact-width literal and compact routing validation.
 14. <a id="source-14"></a> [src/store.rs](../../src/store.rs#L918-L1167) — storage and migration rollback, legacy ID survival, indexed lookup and twice-restarted high water.
 15. <a id="source-15"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L1614-L1896) — `system_local_named_wakes_like_any_system_record_and_never_on_replay` and `system_mixed_rejoin_page_keeps_both_durable_channel_checkpoints`.
@@ -87,5 +87,5 @@ bucket debits, second-insert rollback and lost replies. [23](#source-23)
 20. <a id="source-20"></a> [src/client.rs](../../src/client.rs#L930-L966) — `PendingSystem::observe` correlates the server and label before settling the publish result.
 21. <a id="source-21"></a> [src/agent_session/attention.rs](../../src/agent_session/attention.rs#L67-L75) — `Classification::relevant` selects which events can wake each mode.
 22. <a id="source-22"></a> [src/lib.rs](../../src/lib.rs#L18-L61) — `FEATURES` and `feature_probe`. Live `status` at `src/server/core.rs:276–290`.
-23. <a id="source-23"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L4190-L4364) — `refused_local_posts_store_and_relay_nothing`, lost reply and rollback tests.
+23. <a id="source-23"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L4191-L4365) — `refused_local_posts_store_and_relay_nothing`, lost reply and rollback tests.
 24. <a id="source-24"></a> [tests/managed.rs](../../tests/managed.rs#L1824-L1997) — `local_system_channel_targets_follow_the_applied_catalog_and_acl`. `explicit_channels_resolve_before_charging_and_charge_both_buckets_per_row` at `src/server/core/system.rs:466–523`.

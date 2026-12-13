@@ -3891,6 +3891,7 @@ mod system_local {
 
         drop((human, legacy, no_opt_in));
         server.shutdown().await.unwrap();
+        fixture.config.control_unix = None;
         let server = fixture.start().await;
         let mut reader = Peer::login_caps(&server, "human", Some(CAPS)).await;
         for (name, expected) in [("#build", id), ("#ops", id), ("#space", &quota[0].1)] {
@@ -4334,7 +4335,6 @@ mod system_local {
     #[tokio::test]
     async fn explicit_channels_roll_back_the_first_row_if_the_second_insert_fails() {
         let mut fixture = Fixture::new();
-        let socket = with_control(&mut fixture);
         fixture.config.channels.push(channel("#extra", &["human"]));
         // Install the trigger after setup releases the exclusive store lock.
         fixture.start().await.shutdown().await.unwrap();
@@ -4346,6 +4346,7 @@ mod system_local {
                  BEGIN SELECT RAISE(ABORT, 'second row refused'); END;",
             ).unwrap();
         }
+        let socket = with_control(&mut fixture);
         let server = fixture.start().await;
         let mut human = Peer::login_caps(&server, "human", Some(CAPS)).await;
         human.join().await;
