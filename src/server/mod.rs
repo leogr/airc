@@ -81,11 +81,12 @@ pub(super) struct LocalPublish {
     pub to: LocalTarget,
 }
 
-/// The server picks the channels: every active one, or every active channel
-/// whose configured members include one of these canonical accounts.
+/// Select all active channels, active channels by configured membership, or
+/// an explicit list of distinct canonical active channel names.
 pub(super) enum LocalTarget {
     All,
     Accounts(Vec<String>),
+    Channels(Vec<String>),
 }
 
 pub struct RunningServer {

@@ -140,8 +140,8 @@ Servers without the capability use legacy replay.
 12. <a id="source-12"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L46-L55) — `Wake` modes; reader and waiter evaluation in `serve` at L1697–1726.
 
 13. <a id="source-13"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L501) — `WaitingAvailability`; validation at L1094–1097, AWAY dispatch at L1648–1665 and acknowledgment at L1398–1416; `state.rs` `ingest` distinguishes marked peer state changes from ordinary context.
-14. <a id="source-14"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L2175-L2257) — Explicit claims, self-confirmation and peer wakes. The lost or timed-out acknowledgment is at L2466–2514.
-15. <a id="source-15"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L2258-L2464) — Topic wakes and a buffered live transition during reconnect. Server topic and away markers are in `src/server/core.rs:2105–2146` and L2275–2286.
+14. <a id="source-14"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L2256-L2338) — Explicit claims, self-confirmation and peer wakes. The lost or timed-out acknowledgment is at L2547–2595.
+15. <a id="source-15"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L2339-L2545) — Topic wakes and a buffered live transition during reconnect. Server topic and away markers are in `src/server/core.rs:2105–2146` and L2275–2286.
 16. <a id="source-16"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L1311-L1347) — `ListenerPresence` and `serve` calls at L1712 and L1724.
 17. <a id="source-17"></a> [src/server/core.rs](../../src/server/core.rs#L2210-L2273) — Registration check, connection state and peer snapshots.
 18. <a id="source-18"></a> [src/client.rs](../../src/client.rs#L430-L462) — JOIN-time listener filter. The steady reader filters at L530–532 and `frontend_with_system` reports negotiation at L865.

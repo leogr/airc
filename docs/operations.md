@@ -107,6 +107,7 @@ WHO H/G and away-notify. `channel-add-reload` covers reload channel additions;
 events. `system-messages` covers scoped publication, opted-in history and
 typed JSONL v2 SYSTEM records. `system-local` covers the control socket's
 `system_publish` request and the `origin` of typed JSONL v2 SYSTEM records.
+`system-local-channels` covers the explicit channel selector on that socket.
 `system-single-delivery` covers shared publication IDs and negotiated
 channel routing. Older readers of SYSTEM get only their first visible
 channel live and can fetch other joined channels' history. The live control status includes the same implemented
@@ -155,33 +156,66 @@ one line capped at 1 MiB and then closed, with a ten-second connection deadline:
   must be an object. Its 1,024-byte bound applies to its compact JSON
   encoding, where the IRC path measures the tag text as sent. `source` is a
   canonical IRC name that is not a configured account; it becomes the
-  publisher tag. `to` is an object with exactly one member (a repeated name is
-  refused): `{"all":true}`,
-  every active channel, occupied or not, or `{"accounts":[…]}`, a non-empty
-  list of distinct canonical configured accounts: every active
-  channel whose configured members include one of them, once each, whether
-  or not they are connected. The list is bounded only by the request size.
+  publisher tag. Supply exactly one member in `to`.
+
+  | Selector | Destinations |
+  | --- | --- |
+  | `{"all":true}` | Every active channel, including channels with no joined sessions. |
+  | `{"accounts":[…]}` | Every active channel whose configured members include a listed account, including offline accounts. List distinct canonical configured accounts, with at least one entry and within the request size. |
+  | `{"channels":[…]}` | Exactly the 1–128 distinct active channels named in the list. Use `#` followed by 1–47 characters from `[a-z0-9_-]`. An active channel with no joined sessions qualifies. |
+
+  For `channels`, the server sorts by folded name and preserves configured
+  spelling in receipts and frames. Request `#ops` for configured `#Ops`.
+  The actor resolves names against the catalog applied when the post runs.
+  If a name was recreated, it addresses the replacement channel.
+
   Every copy carries `airc.dev/system-origin=local`. In one actor step the
   server commits one row per destination in one transaction, queues one
   live frame to each eligible joined, opted-in session and then replies
   `{"ok":true,"result":{"time":"…","records":[{"channel":"#…","msgid":"…"},…]}}`,
   with one entry per channel and the same public msgid in each entry.
-  Nothing on this socket returns chat
-  messages. A refusal stores nothing: `INVALID_REQUEST` (a field, an unknown
-  field, a second target form, a source that is a configured account),
-  `INVALID_TARGET` (an unknown account, or no active channel has the listed
-  accounts), `RATE_LIMITED` (`Retry in N ms`) or `STORE_FAILED`. Each source
+  The receipt confirms commit. Socket delivery is asynchronous, and a full
+  queue can disconnect a recipient.
+  Each refusal applies to the whole request. An invalid field, repeated
+  selector, duplicate or malformed channel name, or configured account used
+  as the source gives `INVALID_REQUEST`. An unknown account, an account
+  selection with no active channels or any unavailable channel in an
+  explicit list gives `INVALID_TARGET`. The latter returns
+  `SYSTEM target unavailable` for every missing or inactive name.
+  The server resolves the list before charging. Each source
   has its own bucket of two copies per second, bursting to 128, apart from
   account publishers; all share the server's four per second. Each
-  destination copy costs one. A v0.3.0 server answers `INVALID_REQUEST`:
-  check `system-local` first.
+  destination copy costs one even when nobody is joined. `RATE_LIMITED`
+  includes a `Retry in N ms` delay before any credit deduction.
+  `STORE_FAILED` rolls back all rows and can consume admitted credit.
+
+  Check protocol 1 and `system-local` in verified live status before
+  sending. Require `system-local-channels` as well for explicit channels.
+  Skip the post if the live server lacks the feature. An older daemon
+  that supports local posting can refuse the new selector with
+  `INVALID_REQUEST`.
+
+  This quota request names one channel and returns one record.
+
+  ```jsonl
+  {"op":"system_publish","version":1,"source":"yoloctl","kind":"yoloctl.quota","severity":"info","text":"Quota · main · codex · week · 42% used · observed 2026-12-12 18:00 UTC","to":{"channels":["#space"]}}
+  {"ok":true,"result":{"time":"2026-12-12T18:00:02.000Z","records":[{"channel":"#space","msgid":"5b1d1f2e-1c55-4d39-9d3e-1f7c2a6c9b02"}]}}
+  ```
+
+  This maintenance request names two channels. The receipt orders the
+  channels and uses a shared msgid.
+
+  ```jsonl
+  {"op":"system_publish","version":1,"source":"controller","kind":"project.lifecycle","severity":"warning","text":"Maintenance in ten minutes","to":{"channels":["#ops","#build"]}}
+  {"ok":true,"result":{"time":"2026-12-12T18:05:00.000Z","records":[{"channel":"#build","msgid":"92ee19cf-eb58-4fa2-b849-f2b6fad6beaa"},{"channel":"#ops","msgid":"92ee19cf-eb58-4fa2-b849-f2b6fad6beaa"}]}}
+  ```
 - Errors are `{"ok":false,"code":"…","error":"…"}`; invalid configuration is
   `INVALID_CONFIG` and malformed requests `INVALID_REQUEST`.
 
 If the control connection closes without a reply, inspect status before deciding
 whether the reload applied; losing the reply does not roll back an applied change.
-A post committed before its reply was lost is still delivered; treat it as
-uncertain and never send it again.
+A lost reply can follow commit and queueing. Treat the outcome as uncertain
+and never send the post again.
 
 Reload applies atomically in the server's state actor. Every session whose
 account was removed or whose token hash changed loses authority in that step;

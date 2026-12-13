@@ -787,7 +787,9 @@ lists the visible channels for the one live event. `channel` remains its
 first name. History and legacy singleton events have a one-element array.
 A record's `origin` is
 `local` for a record posted through the server's control socket and `account`
-for one an account published. A producer can send an operation such as
+for one an account published. Local posts can explicitly name one or several
+active channels.
+An account producer can send an operation such as
 
 ```json
 {"id":"restart","op":"system_publish","version":1,"target":["#space","#work"],"kind":"project.lifecycle","severity":"info","text":"Worker restarted"}

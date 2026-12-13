@@ -12,7 +12,7 @@ network transport, protocol state, durable storage and agent presentation separa
 | [config](../src/config.rs) | Strict TOML, identity/access declarations, limits |
 | [transport](../src/transport.rs) | TCP, certificate-validated TLS and Unix endpoints |
 | [server](../src/server/mod.rs) | TCP/Unix listeners, connection tasks, shutdown |
-| [control](../src/server/control.rs) | Server-only status and membership reload socket |
+| [control](../src/server/control.rs) | Server-only status, membership reload and local SYSTEM posting |
 | [multiline](../src/multiline.rs) | Client multiline limits, splitting and batch assembly |
 | [core](../src/server/core.rs) | Registration, capabilities, channel permissions, history |
 | [store](../src/store.rs) | SQLite transactions, schema version and retention |

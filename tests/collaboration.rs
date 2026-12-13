@@ -3739,10 +3739,7 @@ mod system_local {
             .config
             .channels
             .push(channel("#extra", &["human", "alice"]));
-        fixture
-            .config
-            .channels
-            .push(channel("#hidden", &["outsider"]));
+        fixture.config.channels.push(channel("#h", &["outsider"]));
         let server = fixture.start().await;
         let mut human = Peer::login_caps(&server, "human", Some(&caps)).await;
         let mut second = Peer::login_as(&server, "human", "human-2", Some(&caps)).await;
@@ -3752,7 +3749,15 @@ mod system_local {
         human.send("JOIN #extra").await;
         human.until("366").await;
 
-        let initial = records(&control(&socket, &post(json!({"all":true}))).await);
+        let initial =
+            records(&control(&socket, &post(json!({"channels":["#work","#h","#extra"]}))).await);
+        assert_eq!(
+            initial
+                .iter()
+                .map(|(channel, _)| channel.as_str())
+                .collect::<Vec<_>>(),
+            ["#extra", "#h", "#work"]
+        );
         assert!(initial.iter().all(|(_, id)| id == &initial[0].1));
         let event = human.until("SYSTEM").await;
         assert_eq!(event.tags[ROUTE], "#extra,#work");
@@ -3762,10 +3767,11 @@ mod system_local {
         no_system_until_pong(&mut no_access).await;
 
         second.join().await;
-        outsider.send("JOIN #hidden").await;
+        outsider.send("JOIN #h").await;
         outsider.until("366").await;
-        let offline = records(&control(&socket, &post(json!({"accounts":["alice"]}))).await);
-        assert_eq!(offline.len(), 2);
+        let selected =
+            records(&control(&socket, &post(json!({"channels":["#work","#extra"]}))).await);
+        assert_eq!(selected.len(), 2);
         let full = human.until("SYSTEM").await;
         let one = second.until("SYSTEM").await;
         assert_eq!(full.tags[ROUTE], "#extra,#work");
@@ -3775,7 +3781,7 @@ mod system_local {
             no_system_until_pong(reader).await;
         }
 
-        human.send(&format!("@+airc.dev/system-request=0123456789abcdef0123456789abcdef;{ROUTE}=#hidden SYSTEM #work,#extra 1 test.status info :Account publishing")).await;
+        human.send(&format!("@+airc.dev/system-request=0123456789abcdef0123456789abcdef;{ROUTE}=#h SYSTEM #work,#extra 1 test.status info :Account publishing")).await;
         let ack = human.until("SYSTEM").await;
         assert_eq!(ack.params, ["ACK", "2"]);
         let full = human.until("SYSTEM").await;
@@ -3791,9 +3797,10 @@ mod system_local {
         second.until("KICK").await;
         human.send("PART #extra").await;
         human.until("PART").await;
-        let latest = records(&control(&socket, &post(json!({"all":true}))).await);
+        let latest =
+            records(&control(&socket, &post(json!({"channels":["#work","#h","#extra"]}))).await);
         assert_eq!(human.until("SYSTEM").await.tags[ROUTE], "#work");
-        assert_eq!(outsider.until("SYSTEM").await.tags[ROUTE], "#hidden");
+        assert_eq!(outsider.until("SYSTEM").await.tags[ROUTE], "#h");
         no_system_until_pong(&mut second).await;
         second.join().await;
         let replay = second
@@ -3806,7 +3813,112 @@ mod system_local {
     }
 
     #[tokio::test]
+    async fn explicit_system_channels_scope_live_delivery_and_restarted_history() {
+        const ROUTE: &str = "airc.dev/system-channels";
+        const TARGETS: &str = "CHATHISTORY TARGETS timestamp=1970-01-01T00:00:00.000Z timestamp=2100-01-01T00:00:00.000Z 10";
+        let caps = format!("{CAPS} {ROUTE}");
+        let mut fixture = Fixture::new();
+        let socket = with_control(&mut fixture);
+        fixture.config.channels = vec![
+            channel("#space", &["human", "bob"]),
+            channel("#ops", &["human", "alice", "bob"]),
+            channel("#build", &["human", "alice"]),
+        ];
+        let server = fixture.start().await;
+        let mut human = Peer::login_caps(&server, "human", Some(&caps)).await;
+        let mut legacy = Peer::login_caps(&server, "alice", Some(CAPS)).await;
+        let mut no_opt_in = Peer::login(&server, "bob", true).await;
+        for (reader, joined) in [
+            (&mut human, &["#space", "#ops", "#build"][..]),
+            (&mut legacy, &["#ops", "#build"][..]),
+            (&mut no_opt_in, &["#space", "#ops"][..]),
+        ] {
+            for name in joined {
+                reader.send(&format!("JOIN {name}")).await;
+                reader.until("366").await;
+            }
+        }
+        let quota = json!({
+            "op":"system_publish","version":1,"source":"yoloctl","kind":"yoloctl.quota",
+            "severity":"info","text":"Quota · main · codex · week · 42% used · observed 2026-12-12 18:00 UTC",
+            "to":{"channels":["#space"]},
+        });
+        let quota = records(&control(&socket, &quota).await);
+        assert_eq!(quota.len(), 1);
+        assert_eq!(quota[0].0, "#space");
+        let frame = human.until("SYSTEM").await;
+        assert_eq!(frame.params[0], "#space");
+        assert_eq!(frame.params[2], "yoloctl.quota");
+        assert_eq!(frame.tags[ROUTE], "#space");
+        assert_eq!(frame.tags["msgid"], quota[0].1);
+        no_system_until_pong(&mut human).await;
+        no_system_until_pong(&mut legacy).await;
+
+        let maintenance = json!({
+            "op":"system_publish","version":1,"source":"controller","kind":"project.lifecycle",
+            "severity":"warning","text":"Maintenance in ten minutes","to":{"channels":["#ops","#build"]},
+        });
+        let published = records(&control(&socket, &maintenance).await);
+        assert_eq!(published.len(), 2);
+        let id = &published[0].1;
+        assert_eq!(published[0].0, "#build");
+        assert_eq!(published[1], ("#ops".to_owned(), id.clone()));
+        let routed = human.until("SYSTEM").await;
+        assert_eq!(routed.params[0], "#build");
+        assert_eq!(routed.tags[ROUTE], "#build,#ops");
+        assert_eq!(routed.tags["msgid"], *id);
+        let first = legacy.until("SYSTEM").await;
+        assert_eq!(first.params[0], "#build");
+        assert_eq!(first.tags["msgid"], *id);
+        assert!(!first.tags.contains_key(ROUTE));
+        for reader in [&mut human, &mut legacy, &mut no_opt_in] {
+            no_system_until_pong(reader).await;
+        }
+        let targets = legacy.history(TARGETS).await;
+        let mut visible = targets
+            .iter()
+            .map(|message| message.params[1].as_str())
+            .collect::<Vec<_>>();
+        visible.sort_unstable();
+        assert_eq!(visible, ["#build", "#ops"]);
+        assert!(no_opt_in.history(TARGETS).await.is_empty());
+        legacy.send("CHATHISTORY LATEST #space * 10").await;
+        assert_eq!(legacy.until("FAIL").await.params[1], "INVALID_TARGET");
+        human
+            .send(&format!("CHATHISTORY AROUND #space msgid={id} 1"))
+            .await;
+        assert_eq!(human.until("FAIL").await.params[1], "HISTORY_LOST");
+
+        drop((human, legacy, no_opt_in));
+        server.shutdown().await.unwrap();
+        let server = fixture.start().await;
+        let mut reader = Peer::login_caps(&server, "human", Some(CAPS)).await;
+        for (name, expected) in [("#build", id), ("#ops", id), ("#space", &quota[0].1)] {
+            reader.send(&format!("JOIN {name}")).await;
+            reader.until("366").await;
+            let page = reader
+                .history(&format!("CHATHISTORY LATEST {name} * 10"))
+                .await;
+            let rows = system_rows(&page);
+            assert_eq!(rows.len(), 1, "{page:?}");
+            assert_eq!(rows[0].tags["msgid"], *expected);
+            assert_eq!(rows[0].tags[ORIGIN], "local");
+            assert!(!rows[0].tags.contains_key(ROUTE));
+        }
+        server.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
     async fn system_jsonl_expands_a_compact_subset_against_128_confirmed_joins() {
+        compact_channel_post(Some(63)).await;
+    }
+
+    #[tokio::test]
+    async fn system_jsonl_expands_a_full_compact_route_with_the_maximum_envelope() {
+        compact_channel_post(None).await;
+    }
+
+    async fn compact_channel_post(omit: Option<usize>) {
         use anyhow::{Context, Result, ensure};
         use std::collections::BTreeSet;
         use tokio::{io::DuplexStream, time::timeout};
@@ -3937,19 +4049,22 @@ mod system_local {
         let socket = with_control(&mut fixture);
         let names = (0..128).map(|i| format!("#{i:047}")).collect::<Vec<_>>();
         let mut visible = names.clone();
-        let unrelated = visible.remove(63);
+        if let Some(index) = omit {
+            visible.remove(index);
+        }
+        fixture.config.server_name = format!("{}.airc", "a".repeat(58));
         fixture.config.channels = names
             .iter()
-            .map(|name| {
-                let peers = if name == &unrelated {
-                    &["human"][..]
-                } else {
-                    &["human", "alice"][..]
-                };
-                channel(name, peers)
-            })
+            .map(|name| channel(name, &["human", "alice"]))
             .collect();
         let server = fixture.start().await;
+        const ROUTE: &str = "airc.dev/system-channels";
+        let caps = format!("{CAPS} {ROUTE}");
+        let mut wire = Peer::login_caps(&server, "alice", Some(&caps)).await;
+        for name in &names {
+            wire.send(&format!("JOIN {name}")).await;
+            wire.until("366").await;
+        }
         let mut config = fixture.client_config(&server, "human");
         config.channels = names.into_iter().rev().collect();
         // Keep initial registration numerics within the existing startup
@@ -3993,9 +4108,25 @@ mod system_local {
             .confirm_joins("live JOINs", 1, &remaining, server_name)
             .await;
 
-        let reply = control(&socket, &post(json!({"accounts":["alice"]}))).await;
+        let mut request = post(json!({"channels":visible.iter().rev().collect::<Vec<_>>()}));
+        request["source"] = json!("p".repeat(24));
+        request["kind"] = json!(format!("{}.b", "a".repeat(62)));
+        request["severity"] = json!("warning");
+        request["text"] = json!("\"".repeat(300));
+        request["data"] = json!({"v": ";".repeat(1016)});
+        let reply = control(&socket, &request).await;
         let published = records(&reply);
-        assert_eq!(published.len(), 127);
+        assert_eq!(channels(&reply), visible);
+        assert!(published.iter().all(|(_, id)| id == &published[0].1));
+        let routed = wire.until("SYSTEM").await;
+        let route = &routed.tags[ROUTE];
+        let (mask, digest) = route.strip_prefix('~').unwrap().split_once('.').unwrap();
+        let expected_mask = omit.map_or(u128::MAX, |index| u128::MAX ^ (1 << index));
+        assert_eq!(mask, format!("{expected_mask:032x}"));
+        assert_eq!(digest.len(), 64);
+        assert_eq!(routed.tags["msgid"], published[0].1);
+        assert_eq!(routed.tags[DATA], request["data"].to_string());
+        no_system_until_pong(&mut wire).await;
 
         // The post queues live delivery before replying. WHO's terminator on
         // the same connection bounds the search for an extra SYSTEM event.
@@ -4026,6 +4157,8 @@ mod system_local {
         assert_eq!(event["channel"], visible[0]);
         assert_eq!(event["channels"], json!(visible));
         assert_eq!(event["msgid"], published[0].1);
+        assert_eq!(event["origin"], "local");
+        assert_eq!(event["publisher"], request["source"]);
         frontend
             .input
             .write_all(b"{\"id\":2,\"op\":\"quit\"}\n")
@@ -4062,7 +4195,7 @@ mod system_local {
         let mut human = Peer::login_caps(&server, "human", Some(CAPS)).await;
         human.join().await;
         let with = |field: &str, value: Value| {
-            let mut request = post(json!({"all":true}));
+            let mut request = post(json!({"channels":["#work"]}));
             request[field] = value;
             request
         };
@@ -4109,6 +4242,28 @@ mod system_local {
             assert_eq!(reply["ok"], false, "{request} -> {reply}");
             assert_eq!(reply["code"], code, "{request} -> {reply}");
         }
+        let too_long = format!("#{}", "x".repeat(48));
+        let too_many = (0..129).map(|i| format!("#c{i}")).collect::<Vec<_>>();
+        for to in [
+            json!({"channel":"#work"}),
+            json!({"channels":"#work"}),
+            json!({"channels":null}),
+            json!({"channels":[]}),
+            json!({"channels":too_many}),
+            json!({"channels":["#work","#work"]}),
+            json!({"channels":["#work","#Work"]}),
+            json!({"channels":["#work",too_long]}),
+            json!({"channels":["#work","#"]}),
+            json!({"channels":["#work","#é"]}),
+            json!({"channels":["#work","#bad!"]}),
+            json!({"channels":["#work","#work,#other"]}),
+            json!({"channels":["#work","*"]}),
+            json!({"channels":["#work",1]}),
+            json!({"channels":["#work"],"accounts":["human"]}),
+        ] {
+            let reply = control(&socket, &post(to.clone())).await;
+            assert_eq!(reply["code"], "INVALID_REQUEST", "{to} -> {reply}");
+        }
         // A repeated name, as raw text: a `json!` value keeps only one copy.
         let mut head = post(json!({"all":true}));
         head.as_object_mut().unwrap().remove("to");
@@ -4117,11 +4272,24 @@ mod system_local {
         for to in [
             r#"{"accounts":["nobody"],"accounts":["alice"]}"#,
             r#"{"all":true,"all":true}"#,
+            r##"{"channels":["#work"],"channels":["#work"]}"##,
+            r##"{"channels":["#work","\u0023work"]}"##,
         ] {
             let request = format!("{head},\"to\":{to}}}");
             let reply = control_text(&socket, &request).await;
             assert_eq!(reply["ok"], false, "{request} -> {reply}");
             assert_eq!(reply["code"], "INVALID_REQUEST", "{request} -> {reply}");
+        }
+        for request in [
+            format!(r##"{head},"to":{{"channels":["#work"]}},"to":{{"all":true}}}}"##),
+            format!(
+                "{}{}",
+                post(json!({"channels":["#work"]})),
+                " ".repeat(16 * 1024)
+            ),
+        ] {
+            let reply = control_text(&socket, &request).await;
+            assert_eq!(reply["code"], "INVALID_REQUEST", "{reply}");
         }
         no_system_until_pong(&mut human).await;
         let page = human.history("CHATHISTORY LATEST #work * 10").await;
@@ -4133,22 +4301,65 @@ mod system_local {
     async fn a_local_post_whose_caller_leaves_is_delivered_once() {
         let mut fixture = Fixture::new();
         let socket = with_control(&mut fixture);
+        fixture.config.channels.push(channel("#extra", &["human"]));
         let server = fixture.start().await;
         let mut human = Peer::login_caps(&server, "human", Some(CAPS)).await;
         human.join().await;
+        human.send("JOIN #extra").await;
+        human.until("366").await;
         let mut stream = tokio::net::UnixStream::connect(&socket).await.unwrap();
+        let request = post(json!({"channels":["#work","#extra"]}));
         stream
-            .write_all(format!("{}\n", post(json!({"all":true}))).as_bytes())
+            .write_all(format!("{request}\n").as_bytes())
             .await
             .unwrap();
         drop(stream);
         let live = human.until("SYSTEM").await;
         assert_eq!(live.tags[ORIGIN], "local");
         no_system_until_pong(&mut human).await;
-        let page = human.history("CHATHISTORY LATEST #work * 10").await;
-        let stored = system_rows(&page);
-        assert_eq!(stored.len(), 1);
-        assert_eq!(stored[0].tags["msgid"], live.tags["msgid"]);
+        for channel in ["#extra", "#work"] {
+            let page = human
+                .history(&format!("CHATHISTORY LATEST {channel} * 10"))
+                .await;
+            let stored = system_rows(&page);
+            assert_eq!(stored.len(), 1);
+            assert_eq!(stored[0].tags["msgid"], live.tags["msgid"]);
+        }
+        let independent = records(&control(&socket, &request).await);
+        assert_ne!(independent[0].1, live.tags["msgid"]);
+        assert_eq!(independent[0].1, independent[1].1);
+        server.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn explicit_channels_roll_back_the_first_row_if_the_second_insert_fails() {
+        let mut fixture = Fixture::new();
+        let socket = with_control(&mut fixture);
+        fixture.config.channels.push(channel("#extra", &["human"]));
+        // Install the trigger after setup releases the exclusive store lock.
+        fixture.start().await.shutdown().await.unwrap();
+        {
+            let db = rusqlite::Connection::open(&fixture.config.database).unwrap();
+            db.execute_batch(
+                "CREATE TRIGGER refuse_second BEFORE INSERT ON messages
+                 WHEN NEW.channel = '#work' AND EXISTS (SELECT 1 FROM messages WHERE channel = '#extra')
+                 BEGIN SELECT RAISE(ABORT, 'second row refused'); END;",
+            ).unwrap();
+        }
+        let server = fixture.start().await;
+        let mut human = Peer::login_caps(&server, "human", Some(CAPS)).await;
+        human.join().await;
+        human.send("JOIN #extra").await;
+        human.until("366").await;
+        let reply = control(&socket, &post(json!({"channels":["#work","#extra"]}))).await;
+        assert_eq!(reply["code"], "STORE_FAILED", "{reply}");
+        no_system_until_pong(&mut human).await;
+        for channel in ["#extra", "#work"] {
+            let page = human
+                .history(&format!("CHATHISTORY LATEST {channel} * 10"))
+                .await;
+            assert!(system_rows(&page).is_empty(), "{page:?}");
+        }
         server.shutdown().await.unwrap();
     }
 

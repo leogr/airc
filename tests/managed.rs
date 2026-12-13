@@ -403,6 +403,7 @@ async fn both_binaries_print_the_same_feature_probe() {
         "channel-archive-reload",
         "system-messages",
         "system-local",
+        "system-local-channels",
         "client-topic",
         "named-channels",
         "named-delivery",
@@ -411,6 +412,7 @@ async fn both_binaries_print_the_same_feature_probe() {
     ] {
         assert!(features.iter().any(|f| f == feature), "{feature}");
     }
+    assert!(!features.iter().any(|f| f == "system-local-channel"));
 }
 
 async fn control(socket: &Path, request: &str) -> serde_json::Value {
@@ -1663,7 +1665,11 @@ async fn local_system_targets_follow_reloaded_membership() {
     let server = server::start_file(&file).await.unwrap();
     let status = control(&socket, r#"{"op":"status"}"#).await;
     let features = status["result"]["features"].as_array().unwrap();
-    assert!(features.iter().any(|f| f == "system-local"), "{status}");
+    assert_eq!(status["result"]["protocol"], 1, "{status}");
+    assert_eq!(
+        features,
+        airc::feature_probe()["features"].as_array().unwrap()
+    );
     let refused = control(&socket, LOCAL_POST).await;
     assert_eq!(refused["code"], "INVALID_TARGET", "{refused}");
     let mut joined = config.clone();
@@ -1815,7 +1821,26 @@ async fn running_aircd_delivers_local_posts_to_opted_in_sessions_only() {
 }
 
 #[tokio::test]
-async fn local_system_posts_never_reach_an_archived_channel() {
+async fn local_system_channel_targets_follow_the_applied_catalog_and_acl() {
+    use tokio::net::UnixStream;
+
+    async fn expect(peer: &mut BufReader<UnixStream>, command: &str) -> Message {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let message =
+                    Message::parse(&read_line(peer, 4608).await.unwrap().unwrap()).unwrap();
+                if message.command == command {
+                    break message;
+                }
+                if command == "PONG" {
+                    assert_ne!(message.command, "SYSTEM", "{message:?}");
+                }
+            }
+        })
+        .await
+        .unwrap()
+    }
+
     let dir = tempfile::tempdir().unwrap();
     let mut config = unix_config(dir.path());
     let control_dir = dir.path().join("control");
@@ -1824,7 +1849,7 @@ async fn local_system_posts_never_reach_an_archived_channel() {
     config.control_unix = Some(socket.clone());
     config.membership_generation = Some(1);
     config.channels.push(Channel {
-        name: "#ops".into(),
+        name: "#work".into(),
         members: vec!["alice".into()],
         operators: Vec::new(),
         moderated: false,
@@ -1832,24 +1857,141 @@ async fn local_system_posts_never_reach_an_archived_channel() {
     let file = dir.path().join("server.toml");
     render(&file, &config);
     let server = server::start_file(&file).await.unwrap();
-    let status = control(&socket, r##"{"op":"channel_status","channel":"#ops"}"##).await;
-    let id = status["result"]["id"].as_str().unwrap().to_owned();
+    let status = r##"{"op":"channel_status","channel":"#work"}"##;
+    let reload = r#"{"op":"reload"}"#;
+    let request = LOCAL_POST.replace(
+        r#"{"accounts":["carol"]}"#,
+        r##"{"channels":["#space","#work"]}"##,
+    );
+    let id = control(&socket, status).await["result"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let identity = ChannelIdentity {
+        name: "#work".into(),
+        id: id.clone(),
+    };
+    let unavailable =
+        serde_json::json!({"ok":false,"code":"INVALID_TARGET","error":"SYSTEM target unavailable"});
+    let mut alice = BufReader::new(
+        UnixStream::connect(server.unix.as_ref().unwrap())
+            .await
+            .unwrap(),
+    );
+    alice.get_mut().write_all(format!(
+        "CAP LS 302\r\nCAP REQ :message-tags server-time batch airc.dev/system-messages airc.dev/system-channels\r\nPASS alice:{TOKEN}\r\nNICK alice\r\nUSER alice 0 * :Alice\r\nCAP END\r\nJOIN #space\r\nJOIN #work\r\n"
+    ).as_bytes()).await.unwrap();
+    expect(&mut alice, "001").await;
+    expect(&mut alice, "366").await;
+    assert_eq!(expect(&mut alice, "366").await.params[1], "#work");
+
     let mut archive = config.clone();
-    archive.membership_generation = Some(2);
-    archive.channels.retain(|channel| channel.name != "#ops");
-    archive.archived_channels = vec![ChannelIdentity {
-        name: "#ops".into(),
-        id,
-    }];
+    archive.channels.retain(|channel| channel.name != "#work");
+    archive.archived_channels = vec![identity.clone()];
     render(&file, &archive);
-    let applied = control(&socket, r#"{"op":"reload"}"#).await;
+    let refused = control(&socket, reload).await;
+    assert_eq!(refused["code"], "GENERATION_CONFLICT", "{refused}");
+    let posted = control(&socket, &request).await;
+    assert_eq!(posted["ok"], true, "{posted}");
+    assert_eq!(
+        expect(&mut alice, "SYSTEM").await.tags["airc.dev/system-channels"],
+        "#space,#work"
+    );
+
+    archive.membership_generation = Some(2);
+    render(&file, &archive);
+    let applied = control(&socket, reload).await;
     assert_eq!(applied["ok"], true, "{applied}");
+    assert_eq!(expect(&mut alice, "KICK").await.params[0], "#work");
+    assert_eq!(control(&socket, &request).await, unavailable);
+    alice.get_mut().write_all(b"PING :quiet\r\n").await.unwrap();
+    expect(&mut alice, "PONG").await;
+
     for to in [r#"{"all":true}"#, r#"{"accounts":["alice"]}"#] {
         let request = LOCAL_POST.replace(r#"{"accounts":["carol"]}"#, to);
         let reply = control(&socket, &request).await;
         let records = reply["result"]["records"].as_array().unwrap();
         assert_eq!(records.len(), 1, "{reply}");
         assert_eq!(records[0]["channel"], "#space");
+        assert_eq!(expect(&mut alice, "SYSTEM").await.params[0], "#space");
     }
+
+    let mut restored = config.clone();
+    restored.membership_generation = Some(3);
+    restored.restore_channels = vec![identity.clone()];
+    render(&file, &restored);
+    assert_eq!(control(&socket, reload).await["ok"], true);
+    assert_eq!(control(&socket, status).await["result"]["id"], id);
+    alice.get_mut().write_all(b"JOIN #work\r\n").await.unwrap();
+    assert_eq!(expect(&mut alice, "366").await.params[1], "#work");
+    let posted = control(&socket, &request).await;
+    assert_eq!(posted["ok"], true, "{posted}");
+    assert_eq!(
+        expect(&mut alice, "SYSTEM").await.tags["airc.dev/system-channels"],
+        "#space,#work"
+    );
+
+    let mut revoked = config.clone();
+    revoked.membership_generation = Some(4);
+    revoked.channels[1].members = vec!["bob".into()];
+    render(&file, &revoked);
+    assert_eq!(control(&socket, reload).await["ok"], true);
+    assert_eq!(expect(&mut alice, "KICK").await.params[0], "#work");
+    let posted = control(&socket, &request).await;
+    assert_eq!(posted["result"]["records"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        expect(&mut alice, "SYSTEM").await.tags["airc.dev/system-channels"],
+        "#space"
+    );
+
+    archive.membership_generation = Some(5);
+    render(&file, &archive);
+    assert_eq!(control(&socket, reload).await["ok"], true);
+    let mut purged = archive;
+    purged.membership_generation = Some(6);
+    purged.archived_channels.clear();
+    purged.purge_archived_channels = vec![identity];
+    render(&file, &purged);
+    assert_eq!(control(&socket, reload).await["ok"], true);
+    assert_eq!(control(&socket, status).await["result"]["state"], "purged");
+    assert_eq!(control(&socket, &request).await, unavailable);
+
+    config.membership_generation = Some(7);
+    render(&file, &config);
+    assert_eq!(control(&socket, reload).await["ok"], true);
+    assert_ne!(control(&socket, status).await["result"]["id"], id);
+    let posted = control(&socket, &request).await;
+    assert_eq!(posted["ok"], true, "{posted}");
+    assert_eq!(posted["result"]["records"][1]["channel"], "#work");
+    assert_eq!(expect(&mut alice, "SYSTEM").await.params[0], "#space");
+
+    config.channels.pop();
+    config.removed_channels = vec!["#work".into()];
+    config.membership_generation = Some(8);
+    render(&file, &config);
+    assert_eq!(control(&socket, reload).await["ok"], true);
+    assert_eq!(control(&socket, &request).await, unavailable);
+    config.accounts.push(Account {
+        name: "yoloctl".into(),
+        token_sha256: token_hash(TOKEN),
+        system_publish: Vec::new(),
+    });
+    config.membership_generation = Some(9);
+    render(&file, &config);
+    assert_eq!(control(&socket, reload).await["ok"], true);
+    let refused = control(&socket, &request).await;
+    assert_eq!(refused["code"], "INVALID_REQUEST", "{refused}");
+    alice.get_mut().write_all(b"PING :quiet\r\n").await.unwrap();
+    expect(&mut alice, "PONG").await;
     server.shutdown().await.unwrap();
+    let db = rusqlite::Connection::open(&config.database).unwrap();
+    let count = |channel: &str| {
+        db.query_row(
+            "SELECT COUNT(*) FROM messages WHERE channel=?1",
+            [channel],
+            |row| row.get::<_, i64>(0),
+        )
+        .unwrap()
+    };
+    assert_eq!([count("#space"), count("#work")], [6, 0]);
 }

@@ -1582,10 +1582,14 @@ fn add_system_test_channel(f: &mut Fixture) {
 }
 
 async fn post_system(socket: &std::path::Path, text: &str) -> String {
+    post_system_to(socket, text, json!({"accounts":["alice"]})).await
+}
+
+async fn post_system_to(socket: &std::path::Path, text: &str, to: serde_json::Value) -> String {
     let request = json!({
         "op": "system_publish", "version": 1, "source": "yoloctl",
         "kind": "yoloctl.activity", "severity": "error", "text": text,
-        "to": {"accounts": ["alice"]},
+        "to": to,
     });
     let mut stream = BufReader::new(UnixStream::connect(socket).await.unwrap());
     stream
@@ -1611,9 +1615,13 @@ async fn system_local_named_wakes_like_any_system_record_and_never_on_replay() {
     let mut f = Fixture::new();
     let socket = enable_system_control(&mut f);
     add_system_test_channel(&mut f);
+    let mut unlisted = f.config.channels[1].clone();
+    unlisted.name = "#other".into();
+    f.config.channels.push(unlisted);
     let server = f.start().await;
     let mut client = f.client(&server, "alice");
     client.channels.push("#extra".into());
+    client.channels.push("#other".into());
     write_private(
         &f.dir.path().join("alice.toml"),
         toml::to_string(&client).unwrap().as_bytes(),
@@ -1621,7 +1629,13 @@ async fn system_local_named_wakes_like_any_system_record_and_never_on_replay() {
     .unwrap();
     f.connect(&server).await;
     f.ok(&["read", "trial"]).await;
-    post_system(&socket, "box start qa-1 done").await;
+    let other_id = post_system_to(&socket, "unrelated edge", json!({"channels":["#other"]})).await;
+    let other_edge = format!("history #other after=msgid={other_id}");
+    eventually(|| f.ok(&["status", "trial"]), |s| s.contains(&other_edge)).await;
+    f.ok(&["read", "trial"]).await;
+
+    let quota_text = "Quota · main · codex · week · 42% used";
+    let quota = post_system_to(&socket, quota_text, json!({"channels":["#work"]})).await;
     let wake = f.ok(&["wait", "trial", "--timeout", "8"]).await;
     assert!(wake.contains("Unread events"), "{wake}");
     let quiet = f
@@ -1634,25 +1648,50 @@ async fn system_local_named_wakes_like_any_system_record_and_never_on_replay() {
     );
     let read = f.ok(&["read", "trial"]).await;
     assert!(
-        read.contains("#extra,#work System [error]: box start qa-1 done"),
+        read.contains(&format!("#work System [error]: {quota_text}")),
         "{read}"
     );
+    assert_eq!(read.matches(quota_text).count(), 1, "{read}");
+    let status = f.ok(&["status", "trial"]).await;
+    assert!(
+        status.contains(&other_edge)
+            && status.contains(&format!("history #work after=msgid={quota}")),
+        "{status}"
+    );
+    assert!(!status.contains("history #extra after=msgid="), "{status}");
 
-    post_system(&socket, "box start qa-2 failed (exit 2) · @alice").await;
+    let pair = || json!({"channels":["#work","#extra"]});
+    let addressed = "box start qa-2 failed (exit 2) · @alice";
+    let live_id = post_system_to(&socket, addressed, pair()).await;
+    let wake = f
+        .ok(&["wait", "trial", "--wake", "messages", "--timeout", "8"])
+        .await;
+    assert!(wake.contains("Unread events"), "{wake}");
     let wake = f
         .ok(&["wait", "trial", "--wake", "mentions", "--timeout", "8"])
         .await;
     assert!(wake.contains("Unread events"), "{wake}");
     let read = f.ok(&["read", "trial"]).await;
     assert!(
-        read.contains("#extra,#work System [error]: box start qa-2 failed (exit 2) · @alice"),
+        read.contains(&format!("#extra,#work System [error]: {addressed}")),
         "{read}"
     );
+    assert_eq!(read.matches(addressed).count(), 1, "{read}");
+    let check_edges = |status: &str, msgid: &str| {
+        for channel in ["#extra", "#work"] {
+            assert!(
+                status.contains(&format!("history {channel} after=msgid={msgid}")),
+                "{status}"
+            );
+        }
+        assert!(status.contains(&other_edge), "{status}");
+    };
+    check_edges(&f.ok(&["status", "trial"]).await, &live_id);
 
     // An offline SYSTEM record is readable history. The catch-up notice
     // wakes once without replaying the record's text into delivery.
     f.ok(&["disconnect", "trial"]).await;
-    post_system(&socket, "@alice box stop qa-1 done").await;
+    let offline_id = post_system_to(&socket, "@alice box stop qa-1 done", pair()).await;
     f.connect(&server).await;
     let summary = f
         .ok(&[
@@ -1670,6 +1709,15 @@ async fn system_local_named_wakes_like_any_system_record_and_never_on_replay() {
         "{summary}"
     );
     assert!(!summary.contains("box stop qa-1"), "{summary}");
+    let detail = f.ok(&["catch-up", "trial"]).await;
+    for channel in ["#extra", "#work"] {
+        assert!(
+            detail.contains(&format!("{channel}: messages 1, mentions 1.")),
+            "{detail}"
+        );
+    }
+    assert_eq!(detail.matches(&shared(&offline_id)).count(), 2, "{detail}");
+    assert!(!detail.contains("#other:"), "{detail}");
     let quiet = f
         .cli(&[
             "wait",
@@ -1693,16 +1741,48 @@ async fn system_local_named_wakes_like_any_system_record_and_never_on_replay() {
         "{read}"
     );
     assert_eq!(read.matches("box stop qa-1 done").count(), 1, "{read}");
-    let status = f.ok(&["status", "trial"]).await;
-    let checkpoint = |channel| {
-        status
+    check_edges(&f.ok(&["status", "trial"]).await, &offline_id);
+
+    f.ok(&["disconnect", "trial"]).await;
+    for i in 0..5 {
+        post_system_to(
+            &socket,
+            &format!("only work {i}"),
+            json!({"channels":["#work"]}),
+        )
+        .await;
+    }
+    f.connect(&server).await;
+    let read = f.ok(&["read", "trial"]).await;
+    assert!(
+        read.lines().any(|line| line.contains("GAP")
+            && line.contains("#work")
+            && line.contains("HISTORY_LOST")),
+        "{read}"
+    );
+    assert!(
+        !read
             .lines()
-            .find_map(|line| line.strip_prefix(&format!("history {channel} after=msgid=")))
-            .unwrap()
-    };
-    assert_eq!(checkpoint("#work"), checkpoint("#extra"));
+            .any(|line| line.contains("GAP") && line.contains("#extra")),
+        "{read}"
+    );
+    let status = f.ok(&["status", "trial"]).await;
+    assert!(
+        status.contains(&other_edge)
+            && status.contains(&format!("history #extra after=msgid={offline_id}")),
+        "{status}"
+    );
     f.ok(&["disconnect", "trial"]).await;
     server.shutdown().await.unwrap();
+    let db = rusqlite::Connection::open(&f.config.database).unwrap();
+    let sibling: String = db
+        .query_row(
+            "SELECT channel FROM messages WHERE system_id=?1",
+            [&offline_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(sibling, "#extra");
 }
 
 fn write_system_trial_config(f: &Fixture, mut config: ClientConfig, extra: bool) {
@@ -1949,8 +2029,9 @@ async fn system_recovery_delivery(wake: &str, late: bool, restart_pending: bool)
         timeout(Duration::from_secs(8), proxy.history_open.notified())
             .await
             .unwrap();
-        let first = post_system(&socket, BODY).await;
-        let second = post_system(&socket, BODY).await;
+        let pair = || json!({"channels":["#work","#extra"]});
+        let first = post_system_to(&socket, BODY, pair()).await;
+        let second = post_system_to(&socket, BODY, pair()).await;
         proxy.resume_history.notify_one();
         [first, second]
     };

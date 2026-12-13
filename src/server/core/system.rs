@@ -243,6 +243,12 @@ impl State {
                     .into_iter()
                     .collect()
             }
+            LocalTarget::Channels(channels) => {
+                if !channels.iter().all(|name| self.channels.contains_key(name)) {
+                    return control_failure("INVALID_TARGET", "SYSTEM target unavailable");
+                }
+                channels
+            }
         };
         if targets.is_empty() {
             return control_failure("INVALID_TARGET", "no active channel has these accounts");
@@ -454,6 +460,66 @@ mod tests {
             .map(|record| record["msgid"].as_str().unwrap())
             .collect::<Vec<_>>();
         assert!(stored.iter().any(|entry| entry.id == ids[1]));
+    }
+
+    #[test]
+    fn explicit_channels_resolve_before_charging_and_charge_both_buckets_per_row() {
+        let (mut state, _directory) = state(&["alice"], &[("#A", &["alice"]), ("#z", &["alice"])]);
+        let later = Instant::now() + Duration::from_secs(3600);
+        state.system_rates.total.updated = later;
+        state
+            .system_rates
+            .local
+            .insert("yoloctl".into(), Bucket::new(later, PUBLISHER_RATE));
+        let publish = |state: &mut State, second: &str| {
+            state.local_system_publish(local(
+                "selected",
+                LocalTarget::Channels(vec!["#a".into(), second.into()]),
+            ))
+        };
+        let credits = |state: &State| {
+            [
+                state.system_rates.total.credit,
+                state.system_rates.local["yoloctl"].credit,
+            ]
+        };
+
+        assert_eq!(
+            publish(&mut state, "#missing"),
+            serde_json::json!({"ok":false,"code":"INVALID_TARGET","error":"SYSTEM target unavailable"})
+        );
+        assert_eq!(credits(&state), [BURST; 2]);
+        assert_eq!(
+            [system_rows(&state, "#a"), system_rows(&state, "#z")],
+            [0, 0]
+        );
+
+        let posted = publish(&mut state, "#z");
+        assert_eq!(posted["ok"], true, "{posted}");
+        assert_eq!(posted["result"]["records"][0]["channel"], "#A");
+        assert_eq!(posted["result"]["records"][1]["channel"], "#z");
+        assert_eq!(credits(&state), [BURST - Duration::from_secs(2); 2]);
+        assert_eq!(
+            [system_rows(&state, "#a"), system_rows(&state, "#z")],
+            [1, 1]
+        );
+
+        for (total, own) in [(1, 2), (2, 1)] {
+            state.system_rates.total.credit = Duration::from_secs(total);
+            state.system_rates.total.updated = later;
+            let source = state.system_rates.local.get_mut("yoloctl").unwrap();
+            source.credit = Duration::from_secs(own);
+            source.updated = later;
+            let before = credits(&state);
+            let refused = publish(&mut state, "#z");
+            assert_eq!(refused["code"], "RATE_LIMITED", "{refused}");
+            assert!(refused["error"].as_str().unwrap().starts_with("Retry in "));
+            assert_eq!(credits(&state), before);
+            assert_eq!(
+                [system_rows(&state, "#a"), system_rows(&state, "#z")],
+                [1, 1]
+            );
+        }
     }
 
     #[test]

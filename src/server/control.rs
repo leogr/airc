@@ -7,8 +7,8 @@
 use super::{ControlOp, Event, LocalPublish, LocalTarget, OwnedSocket};
 use crate::{
     config::Config,
-    protocol::{fold, read_line, valid_nick},
-    system::Envelope,
+    protocol::{fold, read_line, valid_channel, valid_nick},
+    system::{Envelope, MAX_TARGETS},
 };
 use anyhow::Result;
 use serde::Deserialize;
@@ -212,11 +212,22 @@ fn local_publish(
             }
             LocalTarget::Accounts(accounts)
         }
+        ("channels", Value::Array(list)) if (1..=MAX_TARGETS).contains(&list.len()) => {
+            let mut channels = BTreeSet::new();
+            for entry in &list {
+                let Some(name) = entry.as_str() else {
+                    return Err("channels must be distinct canonical channel names".into());
+                };
+                if !valid_channel(name) || name != fold(name) || !channels.insert(name) {
+                    return Err("channels must be distinct canonical channel names".into());
+                }
+            }
+            LocalTarget::Channels(channels.into_iter().map(str::to_owned).collect())
+        }
         _ => {
-            return Err(
-                "to must be exactly {\"all\":true} or {\"accounts\":[...]} with a non-empty list"
-                    .into(),
-            );
+            return Err(format!(
+                "to must contain exactly one selector: all=true, a nonempty accounts list, or 1–{MAX_TARGETS} channels"
+            ));
         }
     };
     Ok(LocalPublish {

@@ -62,10 +62,12 @@ is negotiated separately. Each channel's history carries the verified
 publisher and the publication's shared msgid. A live record wakes messages
 listeners once and addressed mentions listeners once. [7](#source-7)
 
-[FACT] A process that can open the server's control socket can post the same
-records with no account: the server picks every active channel or the
-channels of listed accounts, and marks each copy with a local origin that no
-client can set. The request returns no chat message. [7](#source-7)
+[FACT] The server's private control socket authorizes local SYSTEM posting.
+A local post can select all active channels, channels by configured account
+membership, or an explicit list of 1–128 distinct active channels. The actor
+resolves the full explicit list against its applied catalog before accepting
+the post. The server stamps the local origin and returns a receipt with one
+entry per channel. Treat SYSTEM text as event information. [7](#source-7)
 
 [FACT] Agents request bounded pages and waits. JSONL cursors belong to one
 process epoch. Version 1 sends return queued; version 2 sends return a pending

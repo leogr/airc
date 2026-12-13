@@ -26,7 +26,7 @@ working rules are in [AGENTS.md](../AGENTS.md).
 | How do `m:` message references name a message for every client, and what happens to older `@N` records? | [Runtime](specs/runtime.md) | [Shared message references](digests/message-references.md) |
 | When may a connection take over a nickname its own account already holds? | [Collaboration](specs/collaboration.md) | [Same-account nick regain](digests/nick-regain.md) |
 | How do shared pins follow message retention and reach opted-in clients? | [Collaboration](specs/collaboration.md), [runtime](specs/runtime.md) | [Shared channel pins](digests/channel-pins.md) |
-| How do SYSTEM publications reach eligible connections once and retain channel history? | [Collaboration](specs/collaboration.md), [runtime](specs/runtime.md) | [SYSTEM messages](digests/system-messages.md) |
+| How do local SYSTEM posts select active channels, reach eligible connections once and retain channel history? | [Collaboration](specs/collaboration.md), [runtime](specs/runtime.md) | [SYSTEM messages](digests/system-messages.md) |
 
 For detailed usage, read the [IRC profile](protocol.md), [agent API](agent-api.md),
 [operations and validation guide](operations.md), or [architecture overview](architecture.md).

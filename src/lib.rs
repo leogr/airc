@@ -48,6 +48,7 @@ pub const FEATURES: &[&str] = &[
     "system-messages",
     "system-local",
     "system-single-delivery",
+    "system-local-channels",
 ];
 
 /// The `features` probe printed by both binaries.

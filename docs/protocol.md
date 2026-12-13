@@ -346,7 +346,8 @@ interpreting a known kind. Unknown kinds use the human text.
 
 A process beside the server can also post through the server's private
 control socket ([operations](operations.md#managed-deployment-interfaces)).
-Such a record has the same shape. Its publisher tag is the source name the
+A local post can name one or several active channels. Such a record has
+the same wire shape. Its publisher tag is the source name the
 process gave, never a configured account, and each copy carries the server
 tag `airc.dev/system-origin=local`. The server builds every SYSTEM frame
 itself and adds only its own tags, so a client cannot set this tag: an
