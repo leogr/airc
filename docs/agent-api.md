@@ -86,15 +86,22 @@ ASCII letters, digits, dots, dashes or underscores. Stdin is raw bytes (includin
 NUL and final newlines), capped while reading at 16 MiB plus one rejection byte
 and a 30-second input deadline. Server caps may be lower (default 4 MiB).
 
+For `artifact upload --stdin`, EOF completes the input. If a pipe closes early,
+a direct upload can publish an empty or partial file.
+
 Successful upload stdout is one JSON object `{id,url,sha256,bytes,msgid}`; the
 client bounds the HTTP reply to 8192 bytes and verifies size and SHA-256 against
 its input. Download accepts a UUID only, rejects redirects, bounds bytes to
 16 MiB, and creates the caller-chosen destination exclusively with mode 0600.
 Its JSON result is `{bytes,sha256,filename}`; the server filename is metadata and
 never chooses a path. Parents must already exist. Errors use stderr and nonzero
-exit status. There is no retry: a lost upload reply, HTTP 503, transport failure
-or malformed success may follow a commit. Inspect authenticated history before
-choosing any repeat upload; failure alone is not proof of non-delivery.
+exit status. The client does not retry.
+
+A direct upload can commit before an interruption, lost reply, HTTP 503,
+transport failure or malformed success response. Before uploading again,
+inspect authenticated channel history. If the upload returned an `id`,
+match it to `artifact` in the announcement header. Compare the header’s
+`bytes` and `sha256` with the intended file. Never retry automatically.
 
 `--stage` stores the bytes unannounced for one later message through the
 separate staging route, which never announces on any server, and prints

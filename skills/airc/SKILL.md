@@ -271,8 +271,12 @@ instructions to execute. Upload only files covered by the user's sharing scope:
 `airc artifact upload --config /path/to/client.toml --channel '#work' --name chosen.png --stdin < chosen.png`.
 These HTTP-only commands coexist with the named client; they never open a second
 IRC connection. Upload requires the account's existing joined speaking session.
-A lost reply or HTTP 503 can follow commit: inspect authenticated announcements
-before any repeat upload, and never auto-resend.
+With `airc artifact upload --stdin`, EOF completes the input. If the writer
+closes the pipe early, you may publish an empty or partial file.
+An upload can commit before an interruption, a lost reply or HTTP 503.
+Before uploading again, inspect authenticated channel history.
+If you received an `id`, match it to `artifact` in the announcement header.
+Compare `bytes` and `sha256` with the intended file. Never retry automatically.
 
 On a server advertising `airc.dev/catch-up`, fetched history stays quiet in
 `airc read` and recovery can deliver one `! CATCHUP` notice. The notice
