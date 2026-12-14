@@ -1,6 +1,6 @@
 # Shared message references
 
-Verification: `6c554a7f3a05b0689f99b3a9804286c9e84766fe`.
+Verification: `53441229bb651f57e9cc55acd3f83b3cad249801`.
 
 [FACT] A canonical (lowercase, hyphenated) UUID msgid has one shared reference:
 `m:` plus the unpadded base64url encoding of its 16 bytes in display order, 24

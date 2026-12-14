@@ -1,6 +1,6 @@
 # Storage, transport and server lifecycle
 
-Verification: `6c554a7f3a05b0689f99b3a9804286c9e84766fe`.
+Verification: `53441229bb651f57e9cc55acd3f83b3cad249801`.
 
 [FACT] Strict TOML configuration validates identifiers, account/channel references,
 resource limits and remote plaintext opt-ins before listeners start. Relative
@@ -116,7 +116,7 @@ tests acquire the same guard when launching processes.
 ## Sources
 
 1. <a id="source-1"></a> [src/config.rs](../../src/config.rs#L157-L413) — `load_with_digest` and `validate`; authentication/access at L415–429, token generation and private writes at L460–481.
-2. <a id="source-2"></a> [src/server/mod.rs](../../src/server/mod.rs#L244-L413) — `start`, `start_file` and `start_inner`. `RunningServer` is at L91–122 and `session` is at L433–507.
+2. <a id="source-2"></a> [src/server/mod.rs](../../src/server/mod.rs#L245-L414) — `start`, `start_file` and `start_inner`. `RunningServer` is at L92–123 and `session` is at L434–508.
 3. <a id="source-3"></a> [src/server/core.rs](../../src/server/core.rs#L76-L787) — session roles, batch state, event handling, timeouts, pruning and output queues.
 4. <a id="source-4"></a> [src/store.rs](../../src/store.rs#L91-L162) — `open` and schema ownership. `commit` at L279–329, history index selection and decoding at L419–467, periodic pruning at L486–502.
 5. <a id="source-5"></a> [src/server/core.rs](../../src/server/core.rs#L2605-L2675) — `artifact` checks ACLs, persists the artifact and broadcasts the announcement.
@@ -147,7 +147,7 @@ tests acquire the same guard when launching processes.
 29. <a id="source-29"></a> [src/server/core/catchup.rs](../../src/server/core/catchup.rs#L14-L125) — `CHECKPOINT_INTERVAL`, `record_last_departure`, `finalize_departures`, `checkpoint` and `checkpoint_departures`.
 30. <a id="source-30"></a> [src/server/core.rs](../../src/server/core.rs#L550-L748) — `close` and `shutdown` at L550–592. `handle` maps socket write and idle timeouts at L629–656 and output overflow at L713–726. `input` records the last input at L733–748. `disconnect` passes the disposition to departure recording at L836–855. `register` seeds the first checkpoint at L1024–1043.
 31. <a id="source-31"></a> [src/store/catchup.rs](../../src/store/catchup.rs#L210-L224) — `finalize` upserts the exact or promoted departure and clears its checkpoint.
-32. <a id="source-32"></a> [src/server/mod.rs](../../src/server/mod.rs#L598-L614) — `socket_ownership_is_serialized_by_a_stable_lock`; shared `TEST_PROCESS_SPAWN` in `src/lib.rs:63–66`.
+32. <a id="source-32"></a> [src/server/mod.rs](../../src/server/mod.rs#L599-L615) — `socket_ownership_is_serialized_by_a_stable_lock`; shared `TEST_PROCESS_SPAWN` in `src/lib.rs:63–66`.
 33. <a id="source-33"></a> [src/server/core/catchup_tests.rs](../../src/server/core/catchup_tests.rs#L638-L651) — process-death parent acquires the guard for each child launch.
 34. <a id="source-34"></a> [src/agent_session/delivery.rs](../../src/agent_session/delivery.rs#L865-L876) — `shell_words_never_expand_split_or_execute` guards each shell invocation.
 35. <a id="source-35"></a> [src/server/core.rs](../../src/server/core.rs#L3137-L3160) — `catchup_write_timeout_keeps_messages_since_last_input_but_clean_close_does_not` covers the disconnect boundaries.

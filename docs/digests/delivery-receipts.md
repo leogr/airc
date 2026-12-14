@@ -1,6 +1,6 @@
 # Named delivery receipts
 
-Verification: `6c554a7f3a05b0689f99b3a9804286c9e84766fe`.
+Verification: `53441229bb651f57e9cc55acd3f83b3cad249801`.
 
 [FACT] `subscribe --receipt-timeout S --receipt-scope UUID` is opt-in: 0, the
 default, disables it; enabled values are 1–3600 seconds and at least
@@ -98,7 +98,7 @@ simulated FIFO receiver. These are mock checks, not live Codex or model runs.
 5. <a id="source-5"></a> [src/agent_session/state.rs](../../src/agent_session/state.rs#L931-L1360) — `set_receipt_store`, `receipt_refusal`, `reserved`, `prepare_delivery`, `finish_delivery`, `mark_received`, hold methods, `delivery_pressure` and status lines. Versions are at L38–44, `validate` at L203–257, `begin_epoch` and `restore_hold` at L275–294, and `receipt_request` at L1707–1719.
 6. <a id="source-6"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L1573-L1582) — `serve` saves a report before replying; tick expiry and hold gating at L1780–1823; consumer-connection restriction in `handle` at L1931–1939.
 7. <a id="source-7"></a> [src/agent_session/attention.rs](../../src/agent_session/attention.rs#L370-L381) — shared `high_water`, used by `readiness` at L386–480.
-8. <a id="source-8"></a> [src/lib.rs](../../src/lib.rs#L18-L51) — `FEATURES`.
+8. <a id="source-8"></a> [src/lib.rs](../../src/lib.rs#L18-L52) — `FEATURES`.
 9. <a id="source-9"></a> [src/agent_session/state.rs](../../src/agent_session/state.rs#L3004-L3385) — Receipt unit tests, including upgrade at L3336 and pressure at L3369. `delivery.rs` tests start at L780 and L858.
 10. <a id="source-10"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L3935-L4754) — helpers that run the printed command, hold, expiry, bypass, early-report, failed-save and IPC regressions; later ones at L5102–5611.
 11. <a id="source-11"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L4756-L5100) — `replay` counting harness with drain mode, `receipt_credit_reduces_records_queued_for_a_busy_receiver` and the ignored `receipt_measurement_matrix`.

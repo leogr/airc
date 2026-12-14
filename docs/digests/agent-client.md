@@ -1,6 +1,6 @@
 # Agent client and file operations
 
-Verification: `6c554a7f3a05b0689f99b3a9804286c9e84766fe`.
+Verification: `53441229bb651f57e9cc55acd3f83b3cad249801`.
 
 [FACT] Client config is strict, resolves credential/CA paths relative to its file,
 and requires TLS for remote connections unless plaintext is explicit. Tokens are
@@ -89,7 +89,7 @@ under existing server visibility checks. [14](#source-14)
 10. <a id="source-10"></a> [Named session evidence](named-sessions.md) — lifecycle, confirmation and bounded recovery.
 11. <a id="source-11"></a> [src/client.rs](../../src/client.rs#L172-L590) — `connect_with`, multiline negotiation, assembly and frame-group writer.
 12. <a id="source-12"></a> [src/client.rs](../../src/client.rs#L838-L1405) — `frontend_with`, ring, `rejects`, `observe`, `run_frontend_v2`; shared `src/multiline.rs` `Assembler` and its tests.
-13. <a id="source-13"></a> [tests/managed.rs](../../tests/managed.rs#L680-L775) — JSONL v2 receipts and v1 fallback. The pending-send regression is in `src/client.rs:2116–2162`.
+13. <a id="source-13"></a> [tests/managed.rs](../../tests/managed.rs#L682-L777) — JSONL v2 receipts and v1 fallback. The pending-send regression is in `src/client.rs:2116–2162`.
 14. <a id="source-14"></a> [src/client.rs](../../src/client.rs#L1522-L1763) — `away_message`, `to_message`; `connect_with` negotiates away-notify, `explicit_presence_and_roster_operations_validate_before_queueing` at L2423 validates bounds.
 15. <a id="source-15"></a> [src/bin/airc.rs](../../src/bin/airc.rs#L197-L296) — `ArtifactCommand`, `artifact_command` and early HTTP dispatch. `tests/collaboration.rs:2200–2461` covers CLI, HTTP and destination failures. `tests/managed.rs:126–249` exercises Unix-only artifact commands.
 16. <a id="source-16"></a> [src/agent_session/state.rs](../../src/agent_session/state.rs#L653-L680) — header rendering; `artifact_metadata` at L1755–1785 and replay regression at L1964–2006.

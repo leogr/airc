@@ -1,6 +1,6 @@
 # Named agent sessions
 
-Verification: `6c554a7f3a05b0689f99b3a9804286c9e84766fe`.
+Verification: `53441229bb651f57e9cc55acd3f83b3cad249801`.
 
 [FACT] The existing Rust binary supports explicit connect/read/wait/send/status/
 disconnect commands alongside unchanged JSONL version 1. A spawned local Unix

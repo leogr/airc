@@ -1,6 +1,6 @@
 # Managed transport and membership control
 
-Verification: `40e8e663e2e8b4d24168baaa4c3c7aabc408fbd2` and accompanying changes.
+Verification: `53441229bb651f57e9cc55acd3f83b3cad249801`.
 
 [FACT] Server configuration takes exactly one of `listen` and `listen_unix`, and
 for artifacts exactly one of `listen` and `listen_unix`. Unix IRC refuses TLS,
@@ -97,14 +97,14 @@ artifact access, durable purge, and a new identity on recreation.
 ## Sources
 
 1. <a id="source-1"></a> [src/config.rs](../../src/config.rs#L14-L48) — `MAX_REMOVED_CHANNELS`, `Config` fields; `load_with_digest` at L157–186, `validate` (Unix/control and `removed_channels` rules) at L188–413, `unix_path` at L440–451.
-2. <a id="source-2"></a> [src/server/mod.rs](../../src/server/mod.rs#L64-L237) — `ControlOp`, `Listener`, `OwnedSocket` and locked no-replace `bind_unix`. `start_file` and `start_inner` are at L256–413, and `session` is at L433–507. The graceful-close test starts at L515 and the stable socket-lock test at L599.
+2. <a id="source-2"></a> [src/server/mod.rs](../../src/server/mod.rs#L67-L243) — `ControlOp`, `Listener`, `OwnedSocket` and locked no-replace `bind_unix`. `start_file` and `start_inner` are at L257–414, and `session` is at L434–508. The graceful-close test starts at L516 and the stable socket-lock test at L600.
 3. <a id="source-3"></a> [src/server/http.rs](../../src/server/http.rs#L23-L55) — generic `serve` over an Axum listener and per-request shared configuration; `accept` admission snapshot at L122-L218.
 4. <a id="source-4"></a> [src/server/control.rs](../../src/server/control.rs#L1-L178) — bounded control listener, request handling, reply cap and the reload re-read in `operation`.
 5. <a id="source-5"></a> [src/server/core.rs](../../src/server/core.rs#L118-L572) — `Channel::since`, `reloadable_baseline`, `status`, `reload`, `reloaded` and `close`. `admit_upload` is at L2681–2702. Reload tests start at L3218.
 6. <a id="source-6"></a> [src/client.rs](../../src/client.rs#L26-L138) — Unix endpoint fields, absolute-base loading and `validate`. `artifact_origin` and `http_client` are at L1769–1795.
 7. <a id="source-7"></a> [src/transport.rs](../../src/transport.rs#L42-L59) — `connect_unix`.
 8. <a id="source-8"></a> [src/lib.rs](../../src/lib.rs#L18-L61) — `FEATURES` and `feature_probe`. Both binary entry points implement the `features` command.
-9. <a id="source-9"></a> [tests/managed.rs](../../tests/managed.rs#L126-L1263) — Transport, sockets, configuration, probe, control, channel addition, ACL removal and deletion tests. Stale-socket replacement and refusal are at L251–289.
+9. <a id="source-9"></a> [tests/managed.rs](../../tests/managed.rs#L126-L1265) — Transport, sockets, configuration, probe, control, channel addition, ACL removal and deletion tests. Stale-socket replacement and refusal are at L251–289.
 10. <a id="source-10"></a> [src/store.rs](../../src/store.rs#L91-L204) — `open`, `channel_status` and `change_channels`. `src/store/channel_lifecycle.rs` implements the schema migration and transitions.
-11. <a id="source-11"></a> [tests/managed.rs](../../tests/managed.rs#L1268-L1521) — `channel_archive_restores_the_original_history_and_purges_by_identity`. `PROCESS_SPAWN`, `spawn` and `restart_file` are at L25–L50.
+11. <a id="source-11"></a> [tests/managed.rs](../../tests/managed.rs#L1268-L1520) — `channel_archive_restores_the_original_history_and_purges_by_identity`. `PROCESS_SPAWN`, `spawn` and `restart_file` are at L25–L50.
 12. <a id="source-12"></a> [src/server/core/system.rs](../../src/server/core/system.rs#L198-L281) — `local_system_publish` resolves channel targets and commits the publication. `tests/managed.rs:1824–1997` exercises the applied catalog and ACL around reloads.

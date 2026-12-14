@@ -36,6 +36,16 @@
   Downgrading requires restoring the pre-upgrade backup and discards changes
   made since that backup. See the [backup and upgrade notes](docs/operations.md).
 
+## 0.4.0-rc.5
+
+- Local SYSTEM posts can name 1–128 distinct active channels with
+  `to.channels`. The server validates every destination before accepting
+  the post. Control status and both binaries advertise `system-local-channels`.
+- The agent API and distributed skill explain that EOF completes
+  `artifact upload --stdin`. If the pipe closes early, a direct upload may
+  publish an empty or partial file. Check authenticated channel history
+  before uploading again after an interruption or an uncertain result.
+
 ## 0.3.0
 
 - Named listeners using `--wake messages` receive notices for explicit peer

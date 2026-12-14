@@ -1,6 +1,6 @@
 # SYSTEM messages
 
-Verification: `40e8e663e2e8b4d24168baaa4c3c7aabc408fbd2` and accompanying changes.
+Verification: `53441229bb651f57e9cc55acd3f83b3cad249801`.
 
 [FACT] The SYSTEM CAP requires message tags, server time and batch.
 The routing CAP also requires SYSTEM. Account posts check their grant at
