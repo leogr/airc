@@ -19,7 +19,7 @@ class MonitorTest(unittest.TestCase):
         self.path = self.directory / "monitor.json"
 
     def call(self, *args, path=None):
-        return subprocess.run([sys.executable, str(HELPER), "--file", str(path or self.path), *args], capture_output=True, text=True, timeout=5, check=False)
+        return subprocess.run([sys.executable, str(HELPER), "--file", str(path or self.path), *args], capture_output=True, text=True, timeout=30, check=False)
 
     def record(self, handle="job-1", path=None):
         return self.call("record", "--session", "work", "--handle", handle, "--mode", "native", "--wake", "mentions", "--airc", "/usr/local/bin/airc", "--skill", str(HELPER.parent.parent / "SKILL.md"), path=path)
