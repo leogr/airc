@@ -1,6 +1,6 @@
 # Named delivery and context lookup
 
-Verification: `4b3e0ae059215cb9fc5717b0767ccc30f8262183` and accompanying changes.
+Verification: `3daeb431693375fbbb239b3a38049db967348950` and accompanying changes.
 
 [FACT] Named state supports a delivery record from version 3, with a
 separate cursor, loss summary, one pending batch at most and the last outcome.
@@ -114,15 +114,15 @@ environment, show gaps and wrapped stdout, with fake adapters and launchers. [6]
 4. <a id="source-4"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L777-L1092) — `deliver`, `run_sink` and `ProcessGroup` include the group kill on drop at L1089. `ConsumerSettings` is at L196–213 and consumer status and refusals are at L326–371.
 5. <a id="source-5"></a> [src/agent_session/history.rs](../../src/agent_session/history.rs#L130-L154) — lookups; AROUND request at L213; test at L1275.
 6. <a id="source-6"></a> [src/agent_session/state.rs](../../src/agent_session/state.rs#L2496-L3002) — Delivery unit tests.
-7. <a id="source-7"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L3398-L4125) — delivery regressions; `subscribe` and consumer-settings tests at L3793–4125.
-8. <a id="source-8"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L3713-L3791) — show regression; `ShowWalk` and `claim_lookup` in `src/agent_session/mod.rs` at L378–492.
+7. <a id="source-7"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L3510-L4237) — delivery regressions; `subscribe` and consumer-settings tests at L3905–4237.
+8. <a id="source-8"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L3825-L3903) — show regression; `ShowWalk` and `claim_lookup` in `src/agent_session/mod.rs` at L378–492.
 9. <a id="source-9"></a> [src/agent_session/attention.rs](../../src/agent_session/attention.rs#L224-L248) — `broadcast`; test `only_explicit_bounded_all_and_here_broadcast` in the attention tests.
 10. <a id="source-10"></a> [src/bin/airc-codex.rs](../../src/bin/airc-codex.rs#L1-L462) — adapter bounds, checks, queue call and receipt parsing at L454.
 11. <a id="source-11"></a> [tests/codex_adapter.rs](../../tests/codex_adapter.rs#L1-L319) — fake-`codex` tests; unit tests in `src/bin/airc-codex.rs` from L464.
 12. <a id="source-12"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L742-L759) — `DeliverOptions::wrap`; checked at L811–818, applied at L897–900.
 13. <a id="source-13"></a> [integrations/claude-plugin/scripts/airc-delivery](../../integrations/claude-plugin/scripts/airc-delivery#L1-L103) — launcher and its resubscribe loop, run by `monitors/monitors.json`.
-14. <a id="source-14"></a> [tests/claude_plugin.rs](../../tests/claude_plugin.rs#L1-L495) — launcher tests with a fake `airc`: reconnect, same-epoch refusals, unreadable epoch, termination while polling or in the grace.
-15. <a id="source-15"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L4128-L4215) — `subscribe_wrap_splits_long_stdout_lines_into_continuations`.
+14. <a id="source-14"></a> [tests/claude_plugin.rs](../../tests/claude_plugin.rs#L1-L618) — launcher tests with a fake `airc`: reconnect, same-epoch refusals, unreadable epoch, termination during a marked reconnect nap or busy-consumer grace.
+15. <a id="source-15"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L4240-L4327) — `subscribe_wrap_splits_long_stdout_lines_into_continuations`.
 16. <a id="source-16"></a> [src/server/core/catchup.rs](../../src/server/core/catchup.rs#L127-L238) — `catchup` and `catchup_frames`.
 17. <a id="source-17"></a> [src/server/core.rs](../../src/server/core.rs#L2470-L2481) — History-side departure marker.
-18. <a id="source-18"></a> [src/agent_session/catchup.rs](../../src/agent_session/catchup.rs#L133-L237) — Short notice and full report rendering. `src/agent_session/state.rs:458–501` implements report storage and lookup, with retry coverage at L2761. The two-reconnect CLI test starts at `tests/named_sessions.rs:1049`.
+18. <a id="source-18"></a> [src/agent_session/catchup.rs](../../src/agent_session/catchup.rs#L133-L237) — Short notice and full report rendering. `src/agent_session/state.rs:458–501` implements report storage and lookup, with retry coverage at L2761. The two-reconnect CLI test starts at `tests/named_sessions.rs:1127`.

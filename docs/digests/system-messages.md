@@ -1,6 +1,6 @@
 # SYSTEM messages
 
-Verification: `4b3e0ae059215cb9fc5717b0767ccc30f8262183` and accompanying changes.
+Verification: `3daeb431693375fbbb239b3a38049db967348950` and accompanying changes.
 
 [FACT] The SYSTEM CAP requires message tags, server time and batch.
 The routing CAP also requires SYSTEM. Account posts check their grant at
@@ -76,16 +76,16 @@ bucket debits, second-insert rollback and lost replies. [23](#source-23)
 9. <a id="source-9"></a> [src/client.rs](../../src/client.rs#L603-L690) — `SystemInput::observe` validates routing. `open_connection` negotiates the CAP at L262–419 and filters before buffering at L453–462 and L530–542. `frontend_with_system` reports capabilities at L854–872. `Ring::message` emits typed records at L989–1004.
 10. <a id="source-10"></a> [src/agent_session/history.rs](../../src/agent_session/history.rs#L541-L984) — page state, `check_recovery_error`, `recover_inner` and `replay_live`.
 11. <a id="source-11"></a> [src/agent_session/state.rs](../../src/agent_session/state.rs#L711-L808) — checkpoint, rendering and classification methods; `render_system` at L1638–1664.
-12. <a id="source-12"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L3731-L4170) — `system_single_delivery_follows_each_connection_and_current_joins`, `explicit_system_channels_scope_live_delivery_and_restarted_history`, `compact_channel_post`. CAP tests at L309–339.
+12. <a id="source-12"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L3742-L4181) — `system_single_delivery_follows_each_connection_and_current_joins`, `explicit_system_channels_scope_live_delivery_and_restarted_history`, `compact_channel_post`. CAP tests at L309–339.
 13. <a id="source-13"></a> [src/system.rs](../../src/system.rs#L359-L463) — exact-width literal and compact routing validation.
 14. <a id="source-14"></a> [src/store.rs](../../src/store.rs#L918-L1167) — storage and migration rollback, legacy ID survival, indexed lookup and twice-restarted high water.
-15. <a id="source-15"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L1861-L2143) — `system_local_named_wakes_like_any_system_record_and_never_on_replay` and `system_mixed_rejoin_page_keeps_both_durable_channel_checkpoints`.
-16. <a id="source-16"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L3632-L3693) — legacy primary delivery and secondary channel history under the same ID.
+15. <a id="source-15"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L1973-L2255) — `system_local_named_wakes_like_any_system_record_and_never_on_replay` and `system_mixed_rejoin_page_keeps_both_durable_channel_checkpoints`.
+16. <a id="source-16"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L3643-L3704) — legacy primary delivery and secondary channel history under the same ID.
 17. <a id="source-17"></a> [src/agent_session/history.rs](../../src/agent_session/history.rs#L1127-L1165) — duplicate SYSTEM checkpoint progress after ring eviction.
-18. <a id="source-18"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L2145-L2426) — quiet save, prefix failure and `system_recovery_delivery` for startup overlap, fallback and pending restart.
+18. <a id="source-18"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L2257-L2538) — quiet save, prefix failure and `system_recovery_delivery` for startup overlap, fallback and pending restart.
 19. <a id="source-19"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L1391-L1397) — the named worker records routing gaps before stopping, then saves status and settles waits at L1870–1894.
 20. <a id="source-20"></a> [src/client.rs](../../src/client.rs#L930-L966) — `PendingSystem::observe` correlates the server and label before settling the publish result.
 21. <a id="source-21"></a> [src/agent_session/attention.rs](../../src/agent_session/attention.rs#L67-L75) — `Classification::relevant` selects which events can wake each mode.
 22. <a id="source-22"></a> [src/lib.rs](../../src/lib.rs#L18-L61) — `FEATURES` and `feature_probe`. Live `status` at `src/server/core.rs:276–290`.
-23. <a id="source-23"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L4191-L4365) — `refused_local_posts_store_and_relay_nothing`, lost reply and rollback tests.
-24. <a id="source-24"></a> [tests/managed.rs](../../tests/managed.rs#L1824-L1997) — `local_system_channel_targets_follow_the_applied_catalog_and_acl`. `explicit_channels_resolve_before_charging_and_charge_both_buckets_per_row` at `src/server/core/system.rs:466–523`.
+23. <a id="source-23"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L4202-L4376) — `refused_local_posts_store_and_relay_nothing`, lost reply and rollback tests.
+24. <a id="source-24"></a> [tests/managed.rs](../../tests/managed.rs#L1815-L1988) — `local_system_channel_targets_follow_the_applied_catalog_and_acl`. `explicit_channels_resolve_before_charging_and_charge_both_buckets_per_row` at `src/server/core/system.rs:466–523`.

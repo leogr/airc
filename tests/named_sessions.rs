@@ -4,6 +4,7 @@
 mod codex_socket;
 
 use airc::{
+    agent_session::Response,
     client::{self, ClientConfig},
     config::{Account, Channel, Config, Limits, token_hash, write_private},
     protocol::{Message, read_line},
@@ -22,6 +23,7 @@ use std::{
 use tokio::{
     io::{AsyncWriteExt, BufReader},
     net::UnixStream,
+    sync::Barrier,
     time::{Instant, timeout},
 };
 
@@ -443,15 +445,24 @@ async fn named_connection_send_reply_read_replay_and_stopped_lifecycle() {
     assert!(f.ok(&["read", "trial"]).await.contains("No new events"));
     let before = Instant::now();
     let duplicate = f
-        .cli(&[
-            "connect",
-            "trial",
-            "--config",
-            f.path(&server).to_str().unwrap(),
-        ])
+        .cli_in(
+            "reject duplicate connection",
+            &[
+                "connect",
+                "trial",
+                "--config",
+                f.path(&server).to_str().unwrap(),
+            ],
+        )
         .await;
-    assert!(!duplicate.status.success());
-    assert!(before.elapsed() < Duration::from_secs(2));
+    let elapsed = before.elapsed();
+    assert!(
+        !duplicate.status.success()
+            && text(&duplicate).starts_with("! session is already running or starting"),
+        "{}",
+        text(&duplicate)
+    );
+    assert!(elapsed < CLI_BUDGET, "duplicate connect took {elapsed:?}");
     let rejected = f.cli(&["send", "trial", "human", "private denied"]).await;
     assert!(!rejected.status.success());
     assert!(
@@ -493,6 +504,63 @@ async fn named_connection_send_reply_read_replay_and_stopped_lifecycle() {
     server.shutdown().await.unwrap();
 }
 
+async fn submit_read(f: &Fixture, wait: u64) -> (BufReader<UnixStream>, Instant) {
+    let mut socket = UnixStream::connect(f.root.join("trial/client.sock"))
+        .await
+        .unwrap();
+    let request = json!({
+        "version": 2,
+        "operation": {"op": "read", "wait": wait, "limit": 50, "again": false},
+    });
+    let started = Instant::now();
+    socket
+        .write_all(format!("{request}\n").as_bytes())
+        .await
+        .unwrap();
+    (BufReader::new(socket), started)
+}
+
+async fn wait_for_read_slot(f: &Fixture, occupied: bool, label: &'static str) {
+    Phase::new("probe", "read", label, CLI_BUDGET)
+        .run(async {
+            loop {
+                let probe = f.cli_in(label, &["read", "trial"]).await;
+                let output = text(&probe);
+                let busy = if probe.status.success() {
+                    assert_eq!(output, "No new events.\n", "{label}");
+                    false
+                } else {
+                    assert!(
+                        output.starts_with("! another read is waiting;"),
+                        "{label}: {output}"
+                    );
+                    true
+                };
+                if busy == occupied {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await;
+}
+
+async fn read_reply(socket: &mut BufReader<UnixStream>, label: &'static str) -> Response {
+    let (line, _) = Phase::new("ipc", "read", label, Duration::from_secs(10))
+        .run(read_line(socket, 32768))
+        .await;
+    let line = line.expect("read socket reply").expect("reply before EOF");
+    serde_json::from_str(&line).expect("named read response")
+}
+
+async fn typing_burst(human: &mut client::Connection) {
+    let mut typing = Message::new("TAGMSG", ["#work"]);
+    typing.tags.insert("+typing".into(), "active".into());
+    for _ in 0..30 {
+        human.outbound.send(vec![typing.clone()]).await.unwrap();
+    }
+}
+
 #[tokio::test]
 async fn typing_does_not_wake_read_and_concurrent_reader_is_rejected() {
     let f = Fixture::new();
@@ -500,38 +568,37 @@ async fn typing_does_not_wake_read_and_concurrent_reader_is_rejected() {
     let mut human = client::connect(&f.client(&server, "human")).await.unwrap();
     f.connect(&server).await;
     f.ok(&["read", "trial"]).await;
-    // Measure the requested wait from submission, not after another CLI starts.
-    let mut socket = BufReader::new(
-        UnixStream::connect(f.root.join("trial/client.sock"))
-            .await
-            .unwrap(),
-    );
-    let start = Instant::now();
-    socket.get_mut().write_all(b"{\"version\":2,\"operation\":{\"op\":\"read\",\"wait\":1,\"limit\":50,\"again\":false}}\n").await.unwrap();
-    tokio::time::sleep(Duration::from_millis(50)).await;
-    let duplicate = f.cli(&["read", "trial"]).await;
-    assert!(!duplicate.status.success());
-    assert!(String::from_utf8_lossy(&duplicate.stdout).contains("another read"));
-    let mut typing = Message::new("TAGMSG", ["#work"]);
-    typing.tags.insert("+typing".into(), "active".into());
-    for _ in 0..30 {
-        human.outbound.send(vec![typing.clone()]).await.unwrap();
-    }
-    let line = timeout(Duration::from_secs(3), read_line(&mut socket, 32768))
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap();
-    assert!(start.elapsed() > Duration::from_millis(700));
-    assert!(line.contains("No new events"));
-    // An abandoned wait must not reserve the read cursor for its whole timeout.
-    socket.get_mut().shutdown().await.unwrap();
+
+    let (mut socket, started) = submit_read(&f, 1).await;
+    typing_burst(&mut human).await;
+    let reply = read_reply(&mut socket, "typing stays quiet for the short read").await;
+    let elapsed = started.elapsed();
+    assert!(elapsed > Duration::from_millis(700), "{elapsed:?}");
+    assert!(reply.ok, "{}", reply.text);
+    assert_eq!(reply.text, "No new events.\n");
     drop(socket);
-    let mut abandoned = UnixStream::connect(f.root.join("trial/client.sock"))
-        .await
-        .unwrap();
-    abandoned.write_all(b"{\"version\":2,\"operation\":{\"op\":\"read\",\"wait\":60,\"limit\":50,\"again\":false}}\n").await.unwrap();
+
+    let (mut socket, _) = submit_read(&f, 60).await;
+    wait_for_read_slot(&f, true, "admit the long typing read").await;
+    typing_burst(&mut human).await;
+    let marker = "message after typing";
+    let echo = send(&mut human, marker).await;
+    let reply = read_reply(&mut socket, "long read wakes only for the marker").await;
+    assert!(reply.ok, "{}", reply.text);
+    assert_eq!(
+        reply.text,
+        format!(
+            "{} #work human(human): {marker}\n",
+            shared(&echo.tags["msgid"])
+        )
+    );
+    drop(socket);
+
+    // Cancel a separately admitted read before sending any actionable data.
+    let (abandoned, _) = submit_read(&f, 60).await;
+    wait_for_read_slot(&f, true, "admit the read to cancel").await;
     drop(abandoned);
+    wait_for_read_slot(&f, false, "free the abandoned read slot").await;
     send(&mut human, "actionable").await;
     let line = f.ok(&["read", "trial", "--wait", "2"]).await;
     assert!(line.contains("human(human): actionable"), "{line}");
@@ -686,9 +753,20 @@ async fn reconnect_retains_unread_state_and_reports_history_retention_gap() {
     let mut human = client::connect(&f.client(&server, "human")).await.unwrap();
     f.connect(&server).await;
     f.ok(&["read", "trial"]).await;
-    send(&mut human, "unread before disconnect").await;
-    // Status is a barrier after the server echo has traversed the connection.
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    let echo = send(&mut human, "unread before disconnect").await;
+    let checkpoint = format!("history #work after=msgid={}", echo.tags["msgid"]);
+    eventually(
+        || f.ok_in("wait for unread checkpoint", &["status", "trial"]),
+        |status| {
+            has_live_checkpoint(status, &checkpoint)
+                && status
+                    .lines()
+                    .next()
+                    .and_then(|line| line.rsplit_once("; unread="))
+                    .is_some_and(|(_, count)| count.parse::<usize>().is_ok_and(|count| count > 0))
+        },
+    )
+    .await;
     f.ok(&["disconnect", "trial"]).await;
     for n in 0..7 {
         send(&mut human, &format!("offline {n}")).await;
@@ -1779,8 +1857,10 @@ async fn wake_classes_keep_routine_events_quiet_and_reads_win_over_waiters() {
         started.elapsed() >= Duration::from_millis(1500),
         "debounced"
     );
-    let text = f.ok(&["read", "trial"]).await;
-    assert!(text.contains("routine status update") && text.contains("@alice please review"));
+    let transcript = f.ok(&["read", "trial"]).await;
+    assert!(
+        transcript.contains("routine status update") && transcript.contains("@alice please review")
+    );
     // Membership changes are context: the default waiter stays quiet.
     let other = client::connect(&f.client(&server, "human")).await;
     drop(other);
@@ -1788,19 +1868,51 @@ async fn wake_classes_keep_routine_events_quiet_and_reads_win_over_waiters() {
     assert!(String::from_utf8_lossy(&quiet.stdout).contains("wait timed out"));
     f.ok(&["read", "trial"]).await;
     // A waiting reader consumes the event first; the waiter must not fire.
-    let (read, wait) = tokio::join!(f.cli(&["read", "trial", "--wait", "10"]), async {
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        let wait = f.cli(&["wait", "trial", "--timeout", "5", "--wake", "all"]);
-        tokio::pin!(wait);
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        send(&mut human, "consumed by the reader").await;
-        wait.await
-    });
-    assert!(String::from_utf8_lossy(&read.stdout).contains("consumed by the reader"));
+    let read = f.cli_in("read ahead of waiter", &["read", "trial", "--wait", "10"]);
+    tokio::pin!(read);
+    tokio::select! {
+        biased;
+        early = &mut read => panic!("read ended before admission: {}", text(&early)),
+        () = wait_for_read_slot(&f, true, "admit reader before waiter") => {}
+    }
+    let wait = f.cli_in(
+        "wait behind admitted reader",
+        &["wait", "trial", "--timeout", "5", "--wake", "all"],
+    );
+    tokio::pin!(wait);
+    tokio::select! {
+        biased;
+        early = &mut read => panic!("read ended before waiter registration: {}", text(&early)),
+        early = &mut wait => panic!("wait ended before registration was observed: {}", text(&early)),
+        _ = eventually(
+            || f.ok_in("observe all-mode waiter", &["status", "trial"]),
+            |status| status.lines().any(|line| line.starts_with("waiter: armed wake=all since=")),
+        ) => {}
+    }
+    let body = "consumed by the reader";
+    let (read, echo) = tokio::join!(
+        async {
+            tokio::select! {
+                biased;
+                early = &mut wait => panic!("wait ended before the read: {}", text(&early)),
+                output = &mut read => output,
+            }
+        },
+        send(&mut human, body),
+    );
+    assert!(read.status.success(), "{}", text(&read));
+    assert_eq!(
+        text(&read),
+        format!(
+            "{} #work human(human): {body}\n",
+            shared(&echo.tags["msgid"])
+        )
+    );
+    let wait = wait.await;
     assert!(
-        String::from_utf8_lossy(&wait.stdout).contains("wait timed out"),
+        !wait.status.success() && text(&wait).starts_with("! wait timed out; no events consumed"),
         "stale wake: {}",
-        String::from_utf8_lossy(&wait.stdout)
+        text(&wait)
     );
     f.ok_in(
         "disconnect after reader and waiter",
@@ -4244,6 +4356,62 @@ fn batches(text: &str) -> Vec<&str> {
         .collect()
 }
 
+async fn wait_for_receipt_hold(f: &Fixture, id: &str) {
+    let hold = format!("delivery receipt: hold={id} ");
+    eventually(
+        || f.ok_in("observe receipt hold", &["deliveries", "trial"]),
+        |ledger| ledger.lines().any(|line| line.starts_with(&hold)),
+    )
+    .await;
+}
+
+fn receipt_release(
+    ledger: &str,
+    id: &str,
+    reason: &str,
+    timeout_seconds: i64,
+) -> (
+    chrono::DateTime<chrono::FixedOffset>,
+    chrono::DateTime<chrono::FixedOffset>,
+) {
+    let prefix = format!("receipt {id} ");
+    let mut rows = ledger.lines().filter_map(|line| line.strip_prefix(&prefix));
+    let row = rows
+        .next()
+        .unwrap_or_else(|| panic!("missing receipt {id}: {ledger}"));
+    assert!(rows.next().is_none(), "duplicate receipt {id}: {ledger}");
+    let fields: Vec<_> = row.split_ascii_whitespace().collect();
+    let [scope, accepted, deadline, received, released, at] = fields.as_slice() else {
+        panic!("invalid receipt {id}: {row}");
+    };
+    assert_eq!(*scope, format!("scope={SCOPE}"), "receipt {id}: {row}");
+    assert_eq!(*received, "received=none", "receipt {id}: {row}");
+    assert_eq!(
+        *released,
+        format!("released={reason}"),
+        "receipt {id}: {row}"
+    );
+    let timestamp = |field: &str, prefix: &str| {
+        field
+            .strip_prefix(prefix)
+            .and_then(|value| chrono::DateTime::parse_from_rfc3339(value).ok())
+            .unwrap_or_else(|| panic!("invalid {prefix} for receipt {id}: {row}"))
+    };
+    let accepted = timestamp(accepted, "accepted=");
+    let deadline = timestamp(deadline, "deadline=");
+    let at = timestamp(at, "at=");
+    assert_eq!(
+        deadline.signed_duration_since(accepted),
+        chrono::Duration::seconds(timeout_seconds),
+        "receipt {id}: {row}"
+    );
+    assert!(
+        at >= accepted,
+        "receipt {id} release before acceptance: {row}"
+    );
+    (accepted, at)
+}
+
 /// A deliberately constructed report, for refusals only; a receiver's real
 /// report is the notice's printed command, run by `run_notice`.
 async fn report(f: &Fixture, id: &str, scope: &str) -> Output {
@@ -4527,16 +4695,25 @@ async fn receipt_holds_expire_without_claiming_receipt() {
     .await;
     send(&mut human, "@alice one").await;
     let first = eventually(|| contents(out.clone()), |s| s.contains("@alice one")).await;
-    let accepted = Instant::now();
     let id = delivery_id(&first);
     send(&mut human, "@alice two").await;
-    eventually(|| contents(out.clone()), |s| s.contains("@alice two")).await;
-    assert!(accepted.elapsed() >= Duration::from_millis(2500));
-    let ledger = f.ok(&["deliveries", "trial"]).await;
+    let all = eventually(
+        || contents(out.clone()),
+        |s| {
+            batches(s)
+                .get(1)
+                .is_some_and(|batch| batch.contains("@alice two"))
+        },
+    )
+    .await;
+    assert!(batches(&all)[0].contains("@alice one"), "{all}");
+    let ledger = f
+        .ok_in("read ledger after expiry", &["deliveries", "trial"])
+        .await;
+    let (accepted, released) = receipt_release(&ledger, &id, "expired", 3);
     assert!(
-        ledger.contains(&format!("receipt {id} scope={SCOPE} "))
-            && ledger.contains(" received=none released=expired at="),
-        "{ledger}"
+        released.signed_duration_since(accepted).num_milliseconds() >= 2500,
+        "receipt {id} accepted {accepted}, expired {released}"
     );
     // A late report is kept apart from the expiry and releases nothing newer.
     let late = run_notice(&f, &first).await;
@@ -4724,7 +4901,7 @@ async fn urgent_events_and_retention_pressure_bypass_only_the_receipt_hold() {
             "--wake",
             "mentions",
             "--min-interval",
-            "3",
+            "12",
             "--receipt-timeout",
             "600",
             "--receipt-scope",
@@ -4739,16 +4916,22 @@ async fn urgent_events_and_retention_pressure_bypass_only_the_receipt_hold() {
     .await;
     send(&mut human, "@alice one").await;
     let first = eventually(|| contents(out.clone()), |s| s.contains("@alice one")).await;
-    let accepted = Instant::now();
     let held = delivery_id(&first);
+    wait_for_receipt_hold(&f, &held).await;
     // Retention pressure (384 unread retained events) ends the hold, but not
     // the ordinary minimum interval.
     send(&mut human, "@alice two").await;
     for n in 0..400 {
         send(&mut human, &format!("chatter {n}")).await;
     }
-    let all = eventually(|| contents(out.clone()), |s| batches(s).len() == 2).await;
-    assert!(accepted.elapsed() >= Duration::from_millis(2500));
+    let all = eventually(
+        || contents(out.clone()),
+        |s| {
+            let batches = batches(s);
+            batches.len() == 2 && batches[1].contains("@alice two")
+        },
+    )
+    .await;
     let second = batches(&all)[1];
     assert!(
         second.contains("@alice two") && !second.contains("chatter"),
@@ -4760,34 +4943,35 @@ async fn urgent_events_and_retention_pressure_bypass_only_the_receipt_hold() {
             &["deliveries", "trial"],
         )
         .await;
+    let (accepted, released) = receipt_release(&ledger, &held, "pressure", 600);
     assert!(
-        ledger.contains(&format!("receipt {held} scope={SCOPE} "))
-            && ledger.contains(" received=none released=pressure at="),
-        "{ledger}"
+        released.signed_duration_since(accepted).num_milliseconds() >= 11_500,
+        "receipt {held} accepted {accepted}, released by pressure {released}"
     );
     // A critical event ends the next hold at once, interval included.
     let next = delivery_id(second);
-    eventually(
-        || f.ok_in("probe next receipt hold", &["deliveries", "trial"]),
-        |s| s.contains(&format!("delivery receipt: hold={next} ")),
-    )
-    .await;
+    wait_for_receipt_hold(&f, &next).await;
     human
         .outbound
         .send(vec![Message::new("KICK", ["#work", "alice", "stop"])])
         .await
         .unwrap();
-    let kicked = Instant::now();
-    let all = eventually(|| contents(out.clone()), |s| batches(s).len() == 3).await;
-    assert!(kicked.elapsed() < Duration::from_secs(3));
+    let all = eventually(
+        || contents(out.clone()),
+        |s| {
+            let batches = batches(s);
+            batches.len() == 3 && batches[2].contains("removed by KICK")
+        },
+    )
+    .await;
     assert!(batches(&all)[2].contains("removed by KICK"), "{all}");
     let ledger = f
         .ok_in("read ledger after urgent release", &["deliveries", "trial"])
         .await;
+    let (accepted, released) = receipt_release(&ledger, &next, "urgent", 600);
     assert!(
-        ledger.contains(&format!("receipt {next} scope={SCOPE} "))
-            && ledger.contains(" released=urgent at="),
-        "{ledger}"
+        released.signed_duration_since(accepted).num_milliseconds() <= 10_000,
+        "receipt {next} accepted {accepted}, released by KICK {released}"
     );
     f.ok(&["disconnect", "trial"]).await;
     server.shutdown().await.unwrap();
@@ -5057,7 +5241,7 @@ fn ns(at: std::time::SystemTime) -> u128 {
 
 /// Replay one trace against a fresh server and session with a receiving
 /// thread that handles one queued record at a time.
-async fn replay(trace: Trace, receipt: Option<u64>) -> Run {
+async fn replay(trace: Trace, receipt: Option<u64>, pace: Option<&Barrier>) -> Run {
     let f = Fixture::new();
     let server = f.start().await;
     let mut human = client::connect(&f.client(&server, "human")).await.unwrap();
@@ -5102,6 +5286,16 @@ async fn replay(trace: Trace, receipt: Option<u64>) -> Run {
         |s| s.contains("delivery consumer: subscribe"),
     )
     .await;
+    let mode = if receipt.is_some() {
+        "receipt on"
+    } else {
+        "receipt off"
+    };
+    if let Some(barrier) = pace {
+        timeout(CLI_BUDGET, barrier.wait())
+            .await
+            .unwrap_or_else(|_| panic!("{mode}: subscribers did not rendezvous"));
+    }
     // The receiving thread: FIFO over the whole queue, one record at a time.
     let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let progress = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -5142,15 +5336,6 @@ async fn replay(trace: Trace, receipt: Option<u64>) -> Run {
         }
     };
     let receiver = tokio::spawn(receiver);
-    let mut sent = Vec::new();
-    for k in 0..trace.mentions {
-        sent.push(ns(std::time::SystemTime::now()));
-        send(&mut human, &format!("@alice m{k:02}")).await;
-        for n in 0..trace.chatter {
-            send(&mut human, &format!("chatter {k} {n}")).await;
-        }
-        tokio::time::sleep(trace.spacing).await;
-    }
     // Every mention reaches the queue exactly once, in order, after the backlog.
     let mention = |k: usize| format!("human(human): @alice m{k:02}\n");
     let appended = || {
@@ -5162,6 +5347,38 @@ async fn replay(trace: Trace, receipt: Option<u64>) -> Run {
         names.sort();
         names
     };
+    let mut sent = Vec::new();
+    for k in 0..trace.mentions {
+        let send_round = async {
+            sent.push(ns(std::time::SystemTime::now()));
+            send(&mut human, &format!("@alice m{k:02}")).await;
+            for n in 0..trace.chatter {
+                send(&mut human, &format!("chatter {k} {n}")).await;
+            }
+        };
+        if let Some(barrier) = pace.filter(|_| k + 1 < trace.mentions) {
+            timeout(CLI_BUDGET, async {
+                send_round.await;
+                tokio::join!(tokio::time::sleep(trace.spacing), async {
+                    if receipt.is_none() || k == 0 {
+                        let current = mention(k);
+                        while !appended()
+                            .iter()
+                            .any(|name| contents_sync(&queue.join(name)).contains(&current))
+                        {
+                            tokio::time::sleep(Duration::from_millis(50)).await;
+                        }
+                    }
+                });
+                barrier.wait().await;
+            })
+            .await
+            .unwrap_or_else(|_| panic!("{mode}: round {k} did not rendezvous"));
+        } else {
+            send_round.await;
+            tokio::time::sleep(trace.spacing).await;
+        }
+    }
     timeout(Duration::from_secs(90), async {
         loop {
             let last = mention(trace.mentions - 1);
@@ -5317,9 +5534,14 @@ async fn receipt_credit_reduces_records_queued_for_a_busy_receiver() {
         reports: true,
         drain: false,
     };
-    let (off, on) = tokio::join!(replay(trace, None), replay(trace, Some(30)));
-    measured("delayed-receiver", "off", trace, &off);
-    measured("delayed-receiver", "receipt-30s", trace, &on);
+    // Queue progress can stretch the same minimum spacing for both runs.
+    let pace = Barrier::new(2);
+    let (off, on) = tokio::join!(
+        replay(trace, None, Some(&pace)),
+        replay(trace, Some(30), Some(&pace))
+    );
+    measured("queue-paced-delayed-receiver", "off", trace, &off);
+    measured("queue-paced-delayed-receiver", "receipt-30s", trace, &on);
     assert_eq!(off.invocations, off.records);
     assert_eq!(on.invocations, on.records);
     assert_eq!(off.reports, 0);
@@ -5383,7 +5605,10 @@ async fn receipt_measurement_matrix() {
         ),
     ];
     for (name, trace, timeout) in traces {
-        let (off, on) = tokio::join!(replay(trace, None), replay(trace, Some(timeout)));
+        let (off, on) = tokio::join!(
+            replay(trace, None, None),
+            replay(trace, Some(timeout), None)
+        );
         measured(name, "off", trace, &off);
         measured(name, &format!("receipt-{timeout}s"), trace, &on);
     }

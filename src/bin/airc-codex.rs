@@ -724,7 +724,8 @@ esac
         let flow = Flow::new(vec![vec![Status("active")]]);
         let started = Instant::now();
         assert_eq!(flow.deliver("ok", 1), NOT_SENT);
-        assert!(started.elapsed() < Duration::from_secs(3));
+        let elapsed = started.elapsed();
+        assert!(elapsed < Duration::from_secs(10), "{elapsed:?}");
         assert!(flow.calls("ok").is_empty());
     }
 

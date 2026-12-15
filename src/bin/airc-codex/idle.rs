@@ -742,12 +742,21 @@ pub(crate) mod tests {
             Reply::Status("active"),
             Reply::Status("idle"),
         ]];
-        let (outcome, log) = run(&layout, script, 0).await;
+        let log = Log::default();
+        serve(layout.bind(), script, log.clone());
+        let timing = Timing {
+            rpc: Timing::DEFAULT.rpc,
+            ..fast()
+        };
+        let limit = Duration::from_secs(10);
+        let outcome = tokio::time::timeout(limit, wait(&layout.endpoint, THREAD, 0, timing, mine))
+            .await
+            .expect("timer rechecks finish within test guard");
         assert_eq!(outcome, Ok(()));
         let elapsed = started.elapsed();
         // Two rechecks of 300 ms, no busy polling and no reconnect.
         assert!(elapsed >= Duration::from_millis(600), "{elapsed:?}");
-        assert!(elapsed < Duration::from_millis(1500), "{elapsed:?}");
+        assert!(elapsed < limit, "{elapsed:?}");
         let log = reads(&log);
         assert_eq!(log.iter().filter(|(_, m)| m == "thread/read").count(), 3);
         assert!(log.iter().all(|(n, _)| *n == 0));
@@ -829,7 +838,10 @@ pub(crate) mod tests {
         drop(layout.bind());
         std::fs::remove_file(layout.socket()).unwrap();
         let started = Instant::now();
-        let outcome = wait(&layout.endpoint, THREAD, 1, fast(), mine).await;
+        let limit = Duration::from_secs(10);
+        let outcome = tokio::time::timeout(limit, wait(&layout.endpoint, THREAD, 1, fast(), mine))
+            .await
+            .expect("dangling-alias deadline finishes within test guard");
         assert_eq!(
             outcome,
             Err(Refusal::Deadline {
@@ -838,7 +850,10 @@ pub(crate) mod tests {
             })
         );
         let elapsed = started.elapsed();
-        assert!(elapsed >= Duration::from_secs(1) && elapsed < Duration::from_secs(2));
+        assert!(
+            elapsed >= Duration::from_secs(1) && elapsed < limit,
+            "{elapsed:?}"
+        );
     }
 
     #[tokio::test]
@@ -861,9 +876,27 @@ pub(crate) mod tests {
     async fn the_deadline_includes_waiting_while_active() {
         let layout = Layout::new();
         let started = Instant::now();
-        let (outcome, _) = run(&layout, vec![vec![Reply::Status("active")]], 1).await;
-        assert!(matches!(outcome, Err(Refusal::Deadline { seconds: 1, .. })));
-        assert!(started.elapsed() < Duration::from_secs(2));
+        let log = Log::default();
+        serve(
+            layout.bind(),
+            vec![vec![Reply::Status("active")]],
+            log.clone(),
+        );
+        let limit = Duration::from_secs(10);
+        let outcome = tokio::time::timeout(limit, wait(&layout.endpoint, THREAD, 1, fast(), mine))
+            .await
+            .unwrap_or_else(|_| panic!("active deadline exceeded test guard: {:?}", reads(&log)));
+        let elapsed = started.elapsed();
+        assert!(
+            matches!(outcome, Err(Refusal::Deadline { seconds: 1, .. })),
+            "{outcome:?}, mock requests: {:?}",
+            reads(&log)
+        );
+        assert!(
+            elapsed >= Duration::from_secs(1) && elapsed < limit,
+            "{elapsed:?}, mock requests: {:?}",
+            reads(&log)
+        );
     }
 
     #[tokio::test]

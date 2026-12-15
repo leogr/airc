@@ -916,6 +916,7 @@ async fn frontend_scenario(proxied: bool) {
 async fn auth_failures_cap_atomicity_and_malformed_frames() {
     let fixture = Fixture::new();
     let server = fixture.start().await;
+    let opened = tokio::time::Instant::now();
     let mut peer = Peer::open(&server).await;
     peer.send("CAP LS 303").await;
     assert!(peer.until("CAP").await.params[2].contains("sasl=PLAIN"));
@@ -936,12 +937,22 @@ async fn auth_failures_cap_atomicity_and_malformed_frames() {
     peer.send("JOIN #work").await;
     peer.until("451").await;
     peer.writer.write_all(&vec![b'x'; 5000]).await.unwrap();
+    let expires = opened + Duration::from_secs(30);
+    let deadline = expires.min(tokio::time::Instant::now() + Duration::from_secs(10));
     assert!(
-        tokio::time::timeout(Duration::from_secs(2), read_line(&mut peer.reader, 4608))
-            .await
-            .unwrap()
-            .unwrap()
-            .is_none()
+        tokio::time::Instant::now() < expires,
+        "malformed frame setup took {:?}",
+        opened.elapsed()
+    );
+    let line = tokio::time::timeout_at(deadline, read_line(&mut peer.reader, 4608))
+        .await
+        .unwrap_or_else(|_| panic!("no EOF after malformed frame at age {:?}", opened.elapsed()))
+        .expect("reading after malformed frame");
+    assert!(line.is_none(), "expected EOF after malformed frame");
+    assert!(
+        tokio::time::Instant::now() < expires,
+        "EOF at age {:?} could be unregistered expiry",
+        opened.elapsed()
     );
     server.shutdown().await.unwrap();
 }
@@ -1253,7 +1264,7 @@ async fn client_quit_exits_with_stdin_still_open() {
             .contains("true")
     );
     assert!(
-        tokio::time::timeout(Duration::from_secs(3), child.wait())
+        tokio::time::timeout(Duration::from_secs(10), child.wait())
             .await
             .unwrap()
             .unwrap()

@@ -1,6 +1,6 @@
 # Protocol and permissions
 
-Verification: `6c554a7f3a05b0689f99b3a9804286c9e84766fe`.
+Verification: `3daeb431693375fbbb239b3a38049db967348950` and accompanying changes.
 
 [FACT] The parser accepts UTF-8, bounds the non-tag IRC message to 512 bytes,
 limits parameters to 15, decodes tag escapes, and rejects embedded CR/LF/NUL.
@@ -100,9 +100,9 @@ legacy peers, UTF-8 bounds, duplicate settings, clear and reconnect.
 5. <a id="source-5"></a> [src/server/core.rs](../../src/server/core.rs#L756-L787) — `send_frames` capability filtering and queue failure.
 6. <a id="source-6"></a> [src/server/core.rs](../../src/server/core.rs#L2384-L2595) — `history`, page rendering and `history_targets`. Indexed selection is in `src/store/history.rs`.
 7. <a id="source-7"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L606-L717) — moderation/DM/ACL and restart/history integration oracles.
-8. <a id="source-8"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L916-L947) — authentication failures, CAP atomicity and malformed-frame handling.
+8. <a id="source-8"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L916-L958) — authentication failures, CAP atomicity and malformed-frame handling.
 9. <a id="source-9"></a> [src/server/ban.rs](../../src/server/ban.rs#L1-L96) — bounded mask normalization, wildcard matching and boundary tests.
-10. <a id="source-10"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L1266-L1448) — ban listing, authorization, enforcement, exemptions, artifact access and persistence.
+10. <a id="source-10"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L1277-L1459) — ban listing, authorization, enforcement, exemptions, artifact access and persistence.
 
 11. <a id="source-11"></a> [src/server/core.rs](../../src/server/core.rs#L2336-L2358) — `userhost` response.
 12. <a id="source-12"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L575-L603) — USERHOST identity, limits, unknown users and registration.
@@ -111,10 +111,10 @@ legacy peers, UTF-8 bounds, duplicate settings, clear and reconnect.
 15. <a id="source-15"></a> [src/server/core.rs](../../src/server/core.rs#L1674-L1951) — Batch failures, discard, timeout, dispatch, lines and close.
 16. <a id="source-16"></a> [src/server/core.rs](../../src/server/core.rs#L1388-L1672) — `relay`, `deny` and `chat_frames`. `valid_middle` and `split_lines` are at L2777–2821.
 17. <a id="source-17"></a> [src/server/core.rs](../../src/server/core.rs#L2384-L2524) — History page rendering and trimming. `page_window` is at L2823–2850 and its unit test starts at L3187.
-18. <a id="source-18"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L1532-L1914) — multiline delivery, fallback, history, restart, rejection and paging tests.
+18. <a id="source-18"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L1543-L1925) — multiline delivery, fallback, history, restart, rejection and paging tests.
 19. <a id="source-19"></a> [IRCv3 multiline draft](https://github.com/ircv3/ircv3-specifications/blob/0efc8474e5997a00d452e227c3db0423c9081b20/extensions/multiline.md) — batch, fallback and FAIL semantics; client-batch framing in `extensions/client-batch.md` at the same revision.
 
 20. <a id="source-20"></a> [src/server/core.rs](../../src/server/core.rs#L2188-L2382) — Explicit away state, peer notice and roster. JOIN calls `notify_away` and `relay` sends permitted-DM 301.
-21. <a id="source-21"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L1917-L2098) — away, roster, visibility, reset, registration and denied DM/NOTICE.
+21. <a id="source-21"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L1928-L2109) — away, roster, visibility, reset, registration and denied DM/NOTICE.
 22. <a id="source-22"></a> [IRCv3 away-notify](https://ircv3.net/specs/extensions/away-notify) — checked 2026-10-19.
 23. <a id="source-23"></a> [AWAY profile](https://modern.ircdocs.horse/#away-message) — checked 2026-10-19.

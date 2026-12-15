@@ -1,6 +1,6 @@
 # Storage, transport and server lifecycle
 
-Verification: `53441229bb651f57e9cc55acd3f83b3cad249801`.
+Verification: `3daeb431693375fbbb239b3a38049db967348950` and accompanying changes.
 
 [FACT] Strict TOML configuration validates identifiers, account/channel references,
 resource limits and remote plaintext opt-ins before listeners start. Relative
@@ -123,18 +123,18 @@ tests acquire the same guard when launching processes.
 6. <a id="source-6"></a> [src/transport.rs](../../src/transport.rs#L11-L107) — TLS acceptor and verified connection.
 7. <a id="source-7"></a> [src/server/http.rs](../../src/server/http.rs#L23-L253) — routes, authentication, transfer limits and response headers at L243–249.
 8. <a id="source-8"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L720-L807) — artifact ACL, moderation and size tests.
-9. <a id="source-9"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L1130-L1217) — Persistent topic/moderation and direct and proxied TLS rejection.
+9. <a id="source-9"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L1141-L1228) — Persistent topic/moderation and direct and proxied TLS rejection.
 10. <a id="source-10"></a> [src/server/core.rs](../../src/server/core.rs#L2858-L2920) — `slow_output_disconnects_only_that_client`.
 11. <a id="source-11"></a> [src/bin/aircd.rs](../../src/bin/aircd.rs#L69-L148) — `init` private directory, credentials and configuration creation.
-12. <a id="source-12"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L1451-L1524) — Schema-1 migration retains history, topic/moderation and artifacts. Newer schema refusal preserves data.
+12. <a id="source-12"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L1462-L1535) — Schema-1 migration retains history, topic/moderation and artifacts. Newer schema refusal preserves data.
 13. <a id="source-13"></a> [src/server/core.rs](../../src/server/core.rs#L132-L171) — Persisted channel and ban state loading.
 14. <a id="source-14"></a> [src/server/core.rs](../../src/server/core.rs#L1953-L2103) — Ban queries and persist-before-broadcast mode mutation.
 
-15. <a id="source-15"></a> [src/server/core.rs](../../src/server/core.rs#L756-L787) — Outgoing capability filtering. `relay` at L1388–1518, `client_batch` at L1709–1818 and `batch_line` at L1820–1906 strip or reject forged metadata. `tests/collaboration.rs:2493–2582` covers atomic announcements and replay, and L2101–2177 covers anti-forgery.
+15. <a id="source-15"></a> [src/server/core.rs](../../src/server/core.rs#L756-L787) — Outgoing capability filtering. `relay` at L1388–1518, `client_batch` at L1709–1818 and `batch_line` at L1820–1906 strip or reject forged metadata. `tests/collaboration.rs:2504–2593` covers atomic announcements and replay, and L2112–2188 covers anti-forgery.
 16. <a id="source-16"></a> [src/store.rs](../../src/store.rs#L269-L417) — `publish`, `commit`, `sweep_staged`, `stage`, `staged` and `published`. Schema 4 migration is in `open`.
 17. <a id="source-17"></a> [src/server/core.rs](../../src/server/core.rs#L1520-L1599) — Attachment publication checks, tag-count probe and `refuse_attachments`. `stage` starts at L2707. `src/server/http.rs:99–218` covers the staging route, `refused` markers and lost-reply 503.
 18. <a id="source-18"></a> [src/attachments.rs](../../src/attachments.rs#L1-L210) — tag grammar, bounded offsets, marker positions, reserved encoding, record summary and detail.
-19. <a id="source-19"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L2493-L2919) — publication, refusals, multiline offsets, worst-case tag size, CLI staging, typed-refusal and old-server staging.
+19. <a id="source-19"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L2504-L2930) — publication, refusals, multiline offsets, worst-case tag size, CLI staging, typed-refusal and old-server staging.
 20. <a id="source-20"></a> [src/store.rs](../../src/store.rs#L536-L545) — `purge`, called by `open` and `change_channels`.
 21. <a id="source-21"></a> [src/store.rs](../../src/store.rs#L1281-L1347) — Reopening schema 5 and count-before-age retention.
 22. <a id="source-22"></a> [src/store/history.rs](../../src/store/history.rs#L6-L361) — ordinal backfill, insert trigger, `history_page`, reference resolution and indexed selection.

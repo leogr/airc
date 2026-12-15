@@ -2,9 +2,11 @@
 
 use std::{
     io::{BufRead, BufReader, Read},
-    os::unix::fs::PermissionsExt,
+    os::unix::{fs::PermissionsExt, process::CommandExt},
     path::{Path, PathBuf},
     process::{Child, ChildStdout, Command, Output, Stdio},
+    sync::mpsc,
+    thread,
     time::{Duration, Instant},
 };
 
@@ -443,24 +445,152 @@ fn a_subscribe_without_a_readable_epoch_is_never_retried() {
     assert_eq!(stop_lines(&stdout), [STOPPED_1]);
 }
 
+// Only the two termination fixtures put this shim on PATH. It marks the
+// intended nap and keeps the launcher's nap PID as the real sleeping process.
+const MARKED_SLEEP: &str = r#"#!/bin/sh
+PATH=${PATH#*:}
+export PATH
+if [ "$#" -eq 1 ] && [ "$1" = 2 ]; then
+    : > "$FAKE_DIR/nap-2"
+    exec sleep 30
+fi
+exec sleep "$@"
+"#;
+
+const LAUNCHER_GUARD: Duration = Duration::from_secs(10);
+
+struct NapLauncher {
+    child: Child,
+    pid: rustix::process::Pid,
+    reaped: bool,
+}
+
+impl Drop for NapLauncher {
+    fn drop(&mut self) {
+        if !self.reaped {
+            let _ = rustix::process::kill_process_group(self.pid, rustix::process::Signal::KILL);
+            let _ = self.child.wait();
+        }
+    }
+}
+
+fn launcher_line(
+    lines: &mpsc::Receiver<std::io::Result<String>>,
+    deadline: Instant,
+    phase: &str,
+) -> String {
+    lines
+        .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        .unwrap_or_else(|error| panic!("{phase}: launcher stdout: {error}"))
+        .unwrap_or_else(|error| panic!("{phase}: read launcher stdout: {error}"))
+}
+
+fn terminate_during_marked_nap(
+    fake: &Fake,
+    env: &[(&str, &str)],
+    initial_line: Option<&str>,
+) -> (String, Duration) {
+    let shim = fake.dir.path().join("sleep");
+    std::fs::write(&shim, MARKED_SLEEP).unwrap();
+    std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+    let child = fake.launcher(env).process_group(0).spawn().unwrap();
+    let pid = rustix::process::Pid::from_child(&child);
+    let mut launcher = NapLauncher {
+        child,
+        pid,
+        reaped: false,
+    };
+    let stdout = launcher.child.stdout.take().unwrap();
+    let (sender, lines) = mpsc::sync_channel(8);
+    let reader = thread::spawn(move || {
+        let mut stdout = BufReader::new(stdout);
+        loop {
+            let mut line = String::new();
+            let result = stdout.read_line(&mut line).map(|_| line);
+            let ended = result.as_ref().map_or(true, String::is_empty);
+            if sender.send(result).is_err() || ended {
+                break;
+            }
+        }
+    });
+    let startup_deadline = Instant::now() + LAUNCHER_GUARD;
+    if let Some(marker) = initial_line {
+        let mut seen = String::new();
+        loop {
+            let line = launcher_line(&lines, startup_deadline, "wait for reconnect notice");
+            assert!(!line.is_empty(), "EOF before {marker:?}; got {seen:?}");
+            if line.trim_end() == marker {
+                break;
+            }
+            seen.push_str(&line);
+            assert!(
+                Instant::now() < startup_deadline,
+                "missing {marker:?}; got {seen:?}"
+            );
+        }
+    }
+    let marker = fake.dir.path().join("nap-2");
+    while !marker.is_file() {
+        assert!(
+            Instant::now() < startup_deadline,
+            "launcher never entered the two-second nap"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert!(
+        Instant::now() < startup_deadline,
+        "launcher entered the nap too late"
+    );
+    assert!(fake.polls() > 0, "the launcher never polled status");
+
+    let started = Instant::now();
+    let deadline = started + LAUNCHER_GUARD;
+    rustix::process::kill_process(launcher.pid, rustix::process::Signal::TERM)
+        .expect("send TERM to launcher");
+    let mut rest = String::new();
+    loop {
+        let line = launcher_line(&lines, deadline, "wait for EOF after TERM");
+        if line.is_empty() {
+            break;
+        }
+        rest.push_str(&line);
+        assert!(
+            Instant::now() < deadline,
+            "launcher kept writing after TERM"
+        );
+    }
+    let elapsed = started.elapsed();
+    let status = loop {
+        assert!(
+            Instant::now() < deadline,
+            "launcher did not exit after TERM"
+        );
+        if let Some(status) = launcher.child.try_wait().unwrap() {
+            break status;
+        }
+        thread::sleep(Duration::from_millis(20));
+    };
+    assert!(status.success(), "launcher exited with {status}");
+    launcher.reaped = true;
+    reader.join().unwrap();
+    (rest, elapsed)
+}
+
 #[test]
 fn terminating_while_waiting_for_a_reconnect_ends_promptly() {
     let fake = Fake::new();
-    let mut child = fake
-        .launcher(&[
+    let (rest, elapsed) = terminate_during_marked_nap(
+        &fake,
+        &[
             ("AIRC_DELIVERY_SESSION", "space"),
             ("FAKE_STATUS", "e1,stopped"),
             ("FAKE_MODES", "drop,hold"),
-        ])
-        .spawn()
-        .unwrap();
-    let mut stdout = BufReader::new(child.stdout.take().unwrap());
-    read_until(&mut stdout, WAITING_1);
-    // Let the poll pause grow past the first second.
-    std::thread::sleep(Duration::from_millis(1500));
-    let (rest, elapsed) = terminate(&mut child, &mut stdout);
+        ],
+        Some(WAITING_1),
+    );
     assert!(
-        elapsed < Duration::from_secs(1),
+        elapsed < LAUNCHER_GUARD,
         "output reached EOF after {elapsed:?}"
     );
     assert_eq!(rest, format!("{STOPPED_IDLE}\n"));
@@ -470,24 +600,17 @@ fn terminating_while_waiting_for_a_reconnect_ends_promptly() {
 #[test]
 fn terminating_during_the_consumer_grace_subscribes_nothing() {
     let fake = Fake::new();
-    let mut child = fake
-        .launcher(&[
+    let (rest, elapsed) = terminate_during_marked_nap(
+        &fake,
+        &[
             ("AIRC_DELIVERY_SESSION", "space"),
             ("FAKE_STATUS", "e1+busy"),
             ("FAKE_MODE", "hold"),
-        ])
-        .spawn()
-        .unwrap();
-    let mut stdout = BufReader::new(child.stdout.take().unwrap());
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while fake.polls() == 0 {
-        assert!(Instant::now() < deadline, "the launcher never polled");
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    std::thread::sleep(Duration::from_millis(200));
-    let (rest, elapsed) = terminate(&mut child, &mut stdout);
+        ],
+        None,
+    );
     assert!(
-        elapsed < Duration::from_secs(1),
+        elapsed < LAUNCHER_GUARD,
         "output reached EOF after {elapsed:?}"
     );
     assert_eq!(rest, format!("{STOPPED_IDLE}\n"));

@@ -5,7 +5,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 use tempfile::TempDir;
-use tokio::net::UnixListener;
+use tokio::{net::UnixListener, sync::oneshot};
 use tokio_tungstenite::accept_async;
 
 const THREAD: &str = "0199a3b2-6c1d-7e00-8f00-000000000001";
@@ -15,12 +15,11 @@ const NEXT: &str = "0199a3b2-6c1d-7e00-8f00-000000000004";
 const BATCH: &str = "0199a3b2-6c1d-7e00-8f00-000000000005";
 const BODY: &str = "[airc id=0199a3b2-6c1d-7e00-8f00-000000000005 session=trial]\nm:Ej5FZ-ibQtOkVkJmFBdAAA #trial human(account): @codex use the corrected patch\n";
 
-#[derive(Clone)]
 enum Reply {
     Ok(Value),
     Error(i64, &'static str),
     Drop,
-    Hang,
+    Hang(oneshot::Sender<()>),
     CorruptJournal(Value),
     Raw(&'static str),
     ReplaceSocket(Value),
@@ -147,8 +146,23 @@ fn serve(
                     json!({"id":value["id"],"error":{"code":code,"message":message}})
                 }
                 Reply::Drop => return,
-                Reply::Hang => {
-                    tokio::time::sleep(Duration::from_secs(1)).await;
+                Reply::Hang(submitted) => {
+                    use tokio_tungstenite::tungstenite::{Error, error::ProtocolError};
+
+                    submitted.send(()).expect("observe the logged mutation");
+                    let ended = tokio::time::timeout(Duration::from_secs(15), ws.next())
+                        .await
+                        .expect("client closes after the reply timeout");
+                    assert!(
+                        matches!(
+                            &ended,
+                            None | Some(Ok(Message::Close(_)))
+                                | Some(Err(Error::Protocol(
+                                    ProtocolError::ResetWithoutClosingHandshake
+                                )))
+                        ),
+                        "expected client closure, got {ended:?}"
+                    );
                     return;
                 }
                 Reply::CorruptJournal(result) => {
@@ -191,7 +205,7 @@ async fn flow(f: &Fixture, journal: &Journal, parent_ok: bool) -> Outcome {
                 Err("subscriber gone".into())
             }
         },
-        timeout: Duration::from_millis(500),
+        timeout: RPC_TIMEOUT,
     })
     .await
 }
@@ -677,7 +691,13 @@ fn legacy_default_and_new_mode_flags_are_separate() {
 
 #[tokio::test]
 async fn timeout_and_receipt_storage_failure_keep_submission_unknown() {
-    for reply in [Reply::Hang, Reply::CorruptJournal(started(TURN))] {
+    for hanging in [true, false] {
+        let (submitted, mut observed) = oneshot::channel();
+        let reply = if hanging {
+            Reply::Hang(submitted)
+        } else {
+            Reply::CorruptJournal(started(TURN))
+        };
         let (f, listener) = Fixture::new();
         let journal = f.journal();
         let log = Log::default();
@@ -693,10 +713,19 @@ async fn timeout_and_receipt_storage_failure_keep_submission_unknown() {
             ],
             log.clone(),
         );
-        assert!(matches!(
-            flow(&f, &journal, true).await,
-            Outcome::Uncertain(_)
-        ));
+        let outcome = flow(&f, &journal, true).await;
+        if hanging {
+            observed.try_recv().expect("mock logged the mutation");
+            assert!(
+                matches!(&outcome, Outcome::Uncertain(reason) if reason == "app-server reply timed out"),
+                "{outcome:?}"
+            );
+        } else {
+            assert!(
+                matches!(&outcome, Outcome::Uncertain(reason) if reason.starts_with("receipt was not durably recorded:")),
+                "{outcome:?}"
+            );
+        }
         task.await.unwrap();
         let reopening = super::super::SPAWN_LOCK.lock().await;
         drop(journal);
@@ -718,6 +747,7 @@ async fn timeout_and_receipt_storage_failure_keep_submission_unknown() {
 
 #[tokio::test]
 async fn journal_exclusivity_covers_the_whole_submission() {
+    let (submitted, observed) = oneshot::channel();
     let (f, listener) = Fixture::new();
     let journal = f.journal();
     let log = Log::default();
@@ -728,7 +758,7 @@ async fn journal_exclusivity_covers_the_whole_submission() {
             ok("thread/read", status(THREAD, "idle")),
             Step {
                 method: "turn/start",
-                reply: Reply::Hang,
+                reply: Reply::Hang(submitted),
             },
         ],
         log.clone(),
@@ -736,11 +766,18 @@ async fn journal_exclusivity_covers_the_whole_submission() {
     let delivery = flow(&f, &journal, true);
     tokio::pin!(delivery);
     tokio::select! {
-        _= &mut delivery => panic!("must still be waiting for the receipt"),
-        _=tokio::time::sleep(Duration::from_millis(50)) => {},
+        biased;
+        outcome = &mut delivery => panic!("delivery ended before the receipt: {outcome:?}"),
+        result = tokio::time::timeout(Duration::from_secs(15), observed) => {
+            result.expect("submission within test guard").expect("mock logged the mutation");
+        }
     }
     assert!(Journal::open(f.state.path()).is_err());
-    assert!(matches!(delivery.await, Outcome::Uncertain(_)));
+    let outcome = delivery.await;
+    assert!(
+        matches!(&outcome, Outcome::Uncertain(reason) if reason == "app-server reply timed out"),
+        "{outcome:?}"
+    );
     task.await.unwrap();
     assert_eq!(effects(&log), vec!["turn/start"]);
 }

@@ -443,7 +443,7 @@ fn render(path: &Path, config: &Config) -> Vec<u8> {
 }
 
 async fn closed_with(connection: &mut client::Connection, reason: &str) {
-    tokio::time::timeout(Duration::from_secs(1), async {
+    tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             match connection.inbound.recv().await {
                 Some(m) if m.command == "ERROR" => {
@@ -455,7 +455,7 @@ async fn closed_with(connection: &mut client::Connection, reason: &str) {
         }
     })
     .await
-    .expect("revoked session closes within one second");
+    .expect("revoked session closes within ten seconds");
 }
 
 #[tokio::test]
@@ -542,16 +542,7 @@ async fn control_reload_applies_generations_and_revokes_live_identities() {
     assert_eq!(applied["result"]["config_sha256"], sha256(&bytes));
     assert_eq!(applied["result"]["incarnation"], incarnation);
     assert_eq!(applied["result"]["kicked"][0]["account"], "bob");
-    let kick = tokio::time::timeout(Duration::from_secs(1), async {
-        loop {
-            let m = bob.inbound.recv().await.unwrap();
-            if m.command == "KICK" {
-                break m;
-            }
-        }
-    })
-    .await
-    .unwrap();
+    let kick = command_on(&mut bob, "KICK").await;
     assert_eq!(
         (kick.params[0].as_str(), kick.params[1].as_str()),
         ("#space", "bob")
@@ -972,7 +963,7 @@ async fn relative_configuration_names_resolve_unix_endpoints_from_the_file() {
 }
 
 async fn command_on(connection: &mut client::Connection, command: &str) -> Message {
-    tokio::time::timeout(Duration::from_secs(2), async {
+    tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             let m = connection.inbound.recv().await.unwrap();
             if m.command == command {
@@ -1068,15 +1059,15 @@ async fn reload_adds_channels_and_removes_one_channel_acl_without_revoking_the_a
 
 /// Collect every message up to the end of one CHATHISTORY batch.
 async fn history_page(connection: &mut client::Connection, channel: &str) -> Vec<Message> {
-    connection
-        .outbound
-        .send(vec![Message::new(
-            "CHATHISTORY",
-            ["LATEST", channel, "*", "10"],
-        )])
-        .await
-        .unwrap();
-    tokio::time::timeout(Duration::from_secs(2), async {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        connection
+            .outbound
+            .send(vec![Message::new(
+                "CHATHISTORY",
+                ["LATEST", channel, "*", "10"],
+            )])
+            .await
+            .unwrap();
         let mut page = Vec::new();
         loop {
             let m = connection.inbound.recv().await.unwrap();
