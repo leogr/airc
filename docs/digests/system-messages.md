@@ -1,6 +1,6 @@
 # SYSTEM messages
 
-Verification: `bde7f0bcd22787a92d8b80f89eec780aacfdb7b4` and accompanying changes.
+Verification: `f064bf0e3ca2c2cb4bf0461290e612579d3ff46d` and accompanying changes.
 
 [FACT] The SYSTEM CAP requires message tags, server time and batch.
 The routing CAP also requires SYSTEM. Account posts check their grant at
@@ -36,6 +36,12 @@ decoding. SYSTEM history returns singleton rows with the public ID.
 CATCHUP counts per channel and uses public IDs. Reply ownership checks member
 rows. [6](#source-6)
 [7](#source-7) [8](#source-8)
+
+[FACT] The socket can post to an active channel under `+m` or with bans set.
+An opted-in member with an existing readable JOIN receives live SYSTEM and
+can read its history even when mode or a matching ban denies member speech.
+A matching ban denies a new JOIN. [2](#source-2) [26](#source-26)
+[27](#source-27)
 
 [FACT] Clients validate routes against confirmed JOINs in wire order.
 Invalid routing or prefix stops the connection with a gap, reported by
@@ -93,3 +99,5 @@ frame or stored row at any destination. [23](#source-23) [24](#source-24)
 23. <a id="source-23"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L4202-L4384) — `refused_local_posts_store_and_relay_nothing`, lost reply and rollback tests.
 24. <a id="source-24"></a> [tests/managed.rs](../../tests/managed.rs#L1815-L1988) — `local_system_channel_targets_follow_the_applied_catalog_and_acl`. `explicit_channels_resolve_before_charging_and_charge_both_buckets_per_row` at `src/server/core/system.rs:466–523`.
 25. <a id="source-25"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L4502-L4629) — `local_channel_accepts_a_48_byte_name` and `rate_limited_local_channel_post_adds_no_rows_or_live_frame`.
+26. <a id="source-26"></a> [src/server/core.rs](../../src/server/core.rs#L1239-L1313) — `join` and `may_speak`. `history` at L2384–2441 requires a current JOIN and uses `history_visibility` at L2597–2603.
+27. <a id="source-27"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L4631-L4690) — `local_system_reaches_joined_readers_under_moderation_and_bans`.

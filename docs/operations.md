@@ -169,6 +169,11 @@ one line capped at 1 MiB and then closed, with a ten-second connection deadline:
   The actor resolves names against the catalog applied when the post runs.
   If a name was recreated, it addresses the replacement channel.
 
+  A local SYSTEM post can target an active channel even under `+m` or with
+  bans set. An opted-in member who remains joined and retains read access
+  can receive the post even when unable to speak. The usual history rules
+  still apply. A matching ban still prevents a new JOIN.
+
   Every copy carries `airc.dev/system-origin=local`. In one actor step the
   server commits one row per destination in one transaction, queues one
   live frame to each eligible joined, opted-in session and then replies

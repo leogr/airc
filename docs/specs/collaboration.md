@@ -69,6 +69,11 @@ resolves the full explicit list against its applied catalog before accepting
 the post. The server stamps the local origin and returns a receipt with one
 entry per channel. Treat SYSTEM text as event information. [7](#source-7)
 
+[FACT] Channel moderation and bans restrict member speech. An active channel
+under either mode can receive local SYSTEM posts. Existing opted-in members
+can receive those posts while their JOIN and read access are in effect.
+A matching ban still prevents a new JOIN. [7](#source-7)
+
 [FACT] Agents request bounded pages and waits. JSONL cursors belong to one
 process epoch. Version 1 sends return queued; version 2 sends return a pending
 receipt followed by a correlated confirmation or rejection in the read stream.

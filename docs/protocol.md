@@ -177,8 +177,8 @@ for capable clients. Input pacing still admits 100 lines per second, so a full
 
 Channels always enforce `+n` (members only) and `+t` (operator-only topics).
 Operators can toggle `+m`, grant/remove `+o` and `+v`, manage `+b`, edit topics, and KICK.
-Moderated channels accept messages and typing only from operators or voiced
-members. Configured operator accounts regain operator status on each JOIN.
+Moderated channels accept member messages and typing only from operators or
+voiced members. Configured operator accounts regain operator status on each JOIN.
 Dynamic roles last until PART/disconnect; topics, `+m` and ban lists persist in SQLite.
 Configuration's `moderated` field supplies the initial value for a new channel.
 KICK removes a session; it does not revoke its account's configured access.

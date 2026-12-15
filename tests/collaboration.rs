@@ -4627,6 +4627,67 @@ mod system_local {
             assert_local_system(&frame, name, id, ACCEPTED);
         }
     }
+
+    #[tokio::test]
+    async fn local_system_reaches_joined_readers_under_moderation_and_bans() {
+        let mut fixture = Fixture::new();
+        let socket = with_control(&mut fixture);
+        let server = fixture.start().await;
+        let mut human = Peer::login(&server, "human", true).await;
+        human.join().await;
+        let mut alice = Peer::login_caps(&server, "alice", Some(CAPS)).await;
+        alice.join().await;
+        let mut bob = Peer::login_caps(&server, "bob", Some(CAPS)).await;
+
+        let mut expected = Vec::new();
+        for (phase, text) in [
+            ("moderated", "local post under moderation"),
+            ("banned", "local post with a channel ban"),
+        ] {
+            if phase == "moderated" {
+                human.send("MODE #work +m").await;
+                assert_eq!(alice.until("MODE").await.params, ["#work", "+m"]);
+            } else {
+                human.send("MODE #work -m").await;
+                assert_eq!(alice.until("MODE").await.params, ["#work", "-m"]);
+                human.send("MODE #work +b *!*@*").await;
+                assert_eq!(alice.until("MODE").await.params, ["#work", "+b", "*!*@*"]);
+                bob.send("JOIN #work").await;
+                assert_eq!(bob.until("474").await.params[..2], ["bob", "#work"]);
+            }
+            alice.send("PRIVMSG #work :blocked before SYSTEM").await;
+            assert_eq!(alice.until("404").await.params[..2], ["alice", "#work"]);
+
+            let mut request = post(json!({"channels":["#work"]}));
+            request["text"] = json!(text);
+            let published = records(&control(&socket, &request).await);
+            assert_eq!(published.len(), 1, "{published:?}");
+            let (target, id) = &published[0];
+            assert_eq!(target, "#work");
+            assert!(!id.is_empty());
+
+            let frames = alice.through_pong(&format!("{phase}-alice")).await;
+            let live = system_rows(&frames);
+            assert_eq!(live.len(), 1, "{frames:?}");
+            assert_local_system(live[0], "#work", id, text);
+            for (peer, nick) in [(&mut human, "human"), (&mut bob, "bob")] {
+                let frames = peer.through_pong(&format!("{phase}-{nick}")).await;
+                assert!(system_rows(&frames).is_empty(), "{nick}: {frames:?}");
+            }
+            alice.send("PRIVMSG #work :blocked after SYSTEM").await;
+            assert_eq!(alice.until("404").await.params[..2], ["alice", "#work"]);
+
+            expected.push((id.clone(), text));
+            let page = alice.history("CHATHISTORY LATEST #work * 10").await;
+            let stored = system_rows(&page);
+            assert_eq!(stored.len(), expected.len(), "{page:?}");
+            for (frame, (id, text)) in stored.iter().zip(&expected) {
+                assert_local_system(frame, "#work", id, text);
+            }
+        }
+        assert_ne!(expected[0].0, expected[1].0);
+        server.shutdown().await.unwrap();
+    }
 }
 
 #[tokio::test]
