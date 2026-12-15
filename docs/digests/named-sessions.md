@@ -1,6 +1,6 @@
 # Named agent sessions
 
-Verification: `53441229bb651f57e9cc55acd3f83b3cad249801`.
+Verification: `47afbb80c6691a9d2e5e7bdf0f18c84febf907d2` and accompanying changes.
 
 [FACT] The existing Rust binary supports explicit connect/read/wait/send/status/
 disconnect commands alongside unchanged JSONL version 1. A spawned local Unix
@@ -124,6 +124,12 @@ Servers without the capability use legacy replay.
 [4](#source-4) [11](#source-11) [21](#source-21) [24](#source-24)
 [25](#source-25)
 
+[FACT] The named-session integration harness records the operation, phase,
+deadline and elapsed time on helper failures. CLI diagnostics distinguish a
+child watchdog timeout, an IPC timeout and the disconnect owner-lock timeout.
+The multiline recovery test observes the exact live checkpoint and reads its
+anchor before disconnecting. [26](#source-26) [27](#source-27) [28](#source-28)
+
 ## Sources
 
 1. <a id="source-1"></a> [src/bin/airc.rs](../../src/bin/airc.rs#L1-L546) — CLI dispatch, JSONL preservation and shutdown.
@@ -131,17 +137,17 @@ Servers without the capability use legacy replay.
 3. <a id="source-3"></a> [src/agent_session/storage.rs](../../src/agent_session/storage.rs#L14-L152) — Ownership, native lock, bounded decode and durable publication.
 4. <a id="source-4"></a> [src/agent_session/state.rs](../../src/agent_session/state.rs#L30-L1360) — events with attention stamps, framing, confirmation matching, references, cursor, receipts and `readiness`.
 5. <a id="source-5"></a> [src/agent_session/history.rs](../../src/agent_session/history.rs#L626-L984) — `recover`, bounded paging and live staging. The overlap regression starts at L992.
-6. <a id="source-6"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L195-L1332) — Named CLI, non-consuming wait/cancellation and network-fault scenarios.
+6. <a id="source-6"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L378-L1530) — Named CLI, non-consuming wait/cancellation and network-fault scenarios.
 7. <a id="source-7"></a> [src/agent_session/state.rs](../../src/agent_session/state.rs#L1362-L2494) — state, identity, framing, control escaping at L2246, version-one upgrade at L2343 and fixed transcript at L2471.
 8. <a id="source-8"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L2102-L2194) — idle renewal (L2102), request strictness (L2136), and error and malformed-readiness handling (L2173).
 9. <a id="source-9"></a> [src/multiline.rs](../../src/multiline.rs#L147-L179) — `outbound` single-line versus batch preparation; `src/bin/airc.rs` `read_stdin_text` at L547–562.
-10. <a id="source-10"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L1334-L1564) — multiline fallback recovery, multiline send/read/recovery and wake-class regressions.
+10. <a id="source-10"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L1541-L1789) — multiline recovery after an offline batch, multiline send/read/recovery and wake-class regressions.
 11. <a id="source-11"></a> [src/agent_session/attention.rs](../../src/agent_session/attention.rs#L1-L1307) — `classify` is shared with the server. `Classification` at L40–46 persists the event class. The Unix-only `relevant` at L67–74 and `readiness` at L386–480 implement wake modes, debounce, high-water and gap rules.
 12. <a id="source-12"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L46-L55) — `Wake` modes; reader and waiter evaluation in `serve` at L1697–1726.
 
 13. <a id="source-13"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L501) — `WaitingAvailability`; validation at L1094–1097, AWAY dispatch at L1648–1665 and acknowledgment at L1398–1416; `state.rs` `ingest` distinguishes marked peer state changes from ordinary context.
-14. <a id="source-14"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L2256-L2338) — Explicit claims, self-confirmation and peer wakes. The lost or timed-out acknowledgment is at L2547–2595.
-15. <a id="source-15"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L2339-L2545) — Topic wakes and a buffered live transition during reconnect. Server topic and away markers are in `src/server/core.rs:2105–2146` and L2275–2286.
+14. <a id="source-14"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L2481-L2562) — Explicit claims, self-confirmation and peer wakes. The lost or timed-out acknowledgment is at L2773–2830.
+15. <a id="source-15"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L2564-L2771) — Topic wakes and a buffered live transition during reconnect. Server topic and away markers are in `src/server/core.rs:2105–2146` and L2275–2286.
 16. <a id="source-16"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L1311-L1347) — `ListenerPresence` and `serve` calls at L1712 and L1724.
 17. <a id="source-17"></a> [src/server/core.rs](../../src/server/core.rs#L2210-L2273) — Registration check, connection state and peer snapshots.
 18. <a id="source-18"></a> [src/client.rs](../../src/client.rs#L430-L462) — JOIN-time listener filter. The steady reader filters at L530–532 and `frontend_with_system` reports negotiation at L865.
@@ -153,3 +159,7 @@ Servers without the capability use legacy replay.
 24. <a id="source-24"></a> [src/agent_session/state.rs](../../src/agent_session/state.rs#L429-L462) — `ingest_catchup_history` and `record_catchup` advance the saved-state version. `ingest_with` uses `Recovered` at L504–519 and L566–590. `validate` at L203–230 checks versions. `prepare_delivery` at L1139–1144 and `upgrade` at L1443–1448 preserve higher versions.
 
 25. <a id="source-25"></a> [src/agent_session/history.rs](../../src/agent_session/history.rs#L541-L984) — `RecoveryPages::system`, `recover_inner` and `replay_live`.
+
+26. <a id="source-26"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L36-L375) — Phase timing, CLI failure classification and IRC receive diagnostics.
+27. <a id="source-27"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L1532-L1601) — `has_live_checkpoint` and the multiline recovery test.
+28. <a id="source-28"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L6119-L6230) — Deadline, CLI failure and checkpoint regressions.

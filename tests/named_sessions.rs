@@ -11,9 +11,12 @@ use airc::{
 };
 use serde_json::json;
 use std::{
+    future::Future,
     os::unix::fs::{MetadataExt, PermissionsExt},
+    panic::Location,
     path::PathBuf,
     process::{Output, Stdio},
+    sync::OnceLock,
     time::Duration,
 };
 use tokio::{
@@ -23,6 +26,59 @@ use tokio::{
 };
 
 const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+const CLI_BUDGET: Duration = Duration::from_secs(15);
+
+fn measure_phases() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var_os("AIRC_TEST_PHASE_TIMINGS").is_some())
+}
+
+#[derive(Clone, Copy)]
+struct Phase {
+    helper: &'static str,
+    operation: &'static str,
+    label: &'static str,
+    site: &'static Location<'static>,
+    budget: Duration,
+}
+
+impl Phase {
+    #[track_caller]
+    fn new(
+        helper: &'static str,
+        operation: &'static str,
+        label: &'static str,
+        budget: Duration,
+    ) -> Self {
+        Self {
+            helper,
+            operation,
+            label,
+            site: Location::caller(),
+            budget,
+        }
+    }
+
+    fn describe(self, elapsed: Duration) -> String {
+        format!(
+            "{} {} [{}] at {} budget={:?} elapsed={:?}",
+            self.helper, self.operation, self.label, self.site, self.budget, elapsed
+        )
+    }
+
+    async fn run<T>(self, future: impl Future<Output = T>) -> (T, Duration) {
+        let started = Instant::now();
+        let result = timeout(self.budget, future).await;
+        let elapsed = started.elapsed();
+        if measure_phases() {
+            eprintln!("airc-test-phase {}", self.describe(elapsed));
+        }
+        let value = result.unwrap_or_else(|_| {
+            panic!("{} timed out", self.describe(elapsed));
+        });
+        (value, elapsed)
+    }
+}
 
 /// The shared `m:` reference of a UUID msgid, computed independently of AIRC.
 fn shared(msgid: &str) -> String {
@@ -118,41 +174,140 @@ impl Fixture {
         }
         path
     }
-    async fn cli(&self, args: &[&str]) -> Output {
-        timeout(
-            Duration::from_secs(15),
-            tokio::process::Command::new(env!("CARGO_BIN_EXE_airc"))
-                .arg("--state-dir")
-                .arg(&self.root)
-                .args(args)
-                .stdin(Stdio::null())
-                .kill_on_drop(true)
-                .output(),
-        )
-        .await
-        .unwrap()
-        .unwrap()
+    #[track_caller]
+    fn cli<'a>(&'a self, args: &'a [&str]) -> impl Future<Output = Output> + 'a {
+        self.cli_in("command", args)
     }
-    async fn ok(&self, args: &[&str]) -> String {
-        let output = self.cli(args).await;
-        assert!(
-            output.status.success(),
-            "args={args:?}, stdout={}, stderr={}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-        String::from_utf8(output.stdout).unwrap()
+
+    #[track_caller]
+    fn cli_in<'a>(
+        &'a self,
+        label: &'static str,
+        args: &'a [&str],
+    ) -> impl Future<Output = Output> + 'a {
+        let phase = Phase::new("cli", cli_verb(args), label, CLI_BUDGET);
+        async move { self.run_cli(phase, args).await.0 }
     }
-    async fn connect(&self, server: &RunningServer) {
-        self.ok(&[
-            "connect",
-            "trial",
-            "--config",
-            self.path(server).to_str().unwrap(),
-        ])
-        .await;
+
+    async fn run_cli(&self, phase: Phase, args: &[&str]) -> (Output, Duration) {
+        let (output, elapsed) = phase
+            .run(
+                tokio::process::Command::new(env!("CARGO_BIN_EXE_airc"))
+                    .arg("--state-dir")
+                    .arg(&self.root)
+                    .args(args)
+                    .stdin(Stdio::null())
+                    .kill_on_drop(true)
+                    .output(),
+            )
+            .await;
+        let output = output.unwrap_or_else(|e| {
+            panic!(
+                "{} child I/O failed ({:?})",
+                phase.describe(elapsed),
+                e.kind()
+            )
+        });
+        (output, elapsed)
+    }
+
+    #[track_caller]
+    fn ok<'a>(&'a self, args: &'a [&str]) -> impl Future<Output = String> + 'a {
+        self.ok_in("command", args)
+    }
+
+    #[track_caller]
+    fn ok_in<'a>(
+        &'a self,
+        label: &'static str,
+        args: &'a [&str],
+    ) -> impl Future<Output = String> + 'a {
+        let phase = Phase::new("ok", cli_verb(args), label, CLI_BUDGET);
+        async move {
+            let (output, elapsed) = self.run_cli(phase, args).await;
+            require_cli_success(output, phase, elapsed)
+        }
+    }
+
+    #[track_caller]
+    fn connect<'a>(&'a self, server: &'a RunningServer) -> impl Future<Output = ()> + 'a {
+        self.connect_in(server, "connect session")
+    }
+
+    #[track_caller]
+    fn connect_in<'a>(
+        &'a self,
+        server: &'a RunningServer,
+        label: &'static str,
+    ) -> impl Future<Output = ()> + 'a {
+        let phase = Phase::new("ok", "connect", label, CLI_BUDGET);
+        async move {
+            let path = self.path(server);
+            let (output, elapsed) = self
+                .run_cli(
+                    phase,
+                    &["connect", "trial", "--config", path.to_str().unwrap()],
+                )
+                .await;
+            require_cli_success(output, phase, elapsed);
+        }
     }
 }
+
+fn cli_verb(args: &[&str]) -> &'static str {
+    const VERBS: &[&str] = &[
+        "away",
+        "back",
+        "catch-up",
+        "connect",
+        "deliveries",
+        "disconnect",
+        "features",
+        "join",
+        "part",
+        "read",
+        "send",
+        "show",
+        "status",
+        "subscribe",
+        "topic",
+        "wait",
+    ];
+    VERBS
+        .iter()
+        .copied()
+        .find(|verb| Some(*verb) == args.first().copied())
+        .unwrap_or("unknown")
+}
+
+fn require_cli_success(output: Output, phase: Phase, elapsed: Duration) -> String {
+    assert!(
+        output.status.success(),
+        "{}",
+        cli_failure(&output, phase, elapsed)
+    );
+    String::from_utf8(output.stdout)
+        .unwrap_or_else(|_| panic!("{} returned invalid UTF-8", phase.describe(elapsed)))
+}
+
+fn cli_failure(output: &Output, phase: Phase, elapsed: Duration) -> String {
+    const OWNER_LOCK_DEADLINE: &[u8] =
+        b"! disconnect requested but worker has not exited; inspect status: deadline has elapsed";
+    let category =
+        if phase.operation == "disconnect" && output.stdout.starts_with(OWNER_LOCK_DEADLINE) {
+            "post-reply owner lock timed out (3s)"
+        } else if output.stdout.starts_with(b"! deadline has elapsed;") {
+            "IPC exchange timed out"
+        } else {
+            "unexpected nonzero response"
+        };
+    format!(
+        "{}: {category} ({})",
+        phase.describe(elapsed),
+        output.status
+    )
+}
+
 impl Drop for Fixture {
     fn drop(&mut self) {
         // Explicitly close the disposable children even when an assertion panics.
@@ -169,26 +324,54 @@ impl Drop for Fixture {
     }
 }
 
-async fn next(connection: &mut client::Connection, command: &str) -> Message {
-    timeout(Duration::from_secs(5), async {
-        loop {
-            let m = connection.inbound.recv().await.unwrap();
-            if m.command == command {
-                break m;
-            }
-        }
-    })
-    .await
-    .unwrap()
+#[track_caller]
+fn next<'a>(
+    connection: &'a mut client::Connection,
+    command: &'static str,
+) -> impl Future<Output = Message> + 'a {
+    next_in(connection, command, "IRC receive")
 }
 
-async fn send(connection: &mut client::Connection, text: &str) -> Message {
-    connection
-        .outbound
-        .send(vec![Message::new("PRIVMSG", ["#work", text])])
-        .await
-        .unwrap();
-    next(connection, "PRIVMSG").await
+#[track_caller]
+fn next_in<'a>(
+    connection: &'a mut client::Connection,
+    command: &'static str,
+    label: &'static str,
+) -> impl Future<Output = Message> + 'a {
+    receive(
+        connection,
+        Phase::new("next", command, label, Duration::from_secs(5)),
+    )
+}
+
+async fn receive(connection: &mut client::Connection, phase: Phase) -> Message {
+    let (message, elapsed) = phase
+        .run(async {
+            while let Some(message) = connection.inbound.recv().await {
+                if message.command == phase.operation {
+                    return Some(message);
+                }
+            }
+            None
+        })
+        .await;
+    message.unwrap_or_else(|| panic!("{}: IRC input closed", phase.describe(elapsed)))
+}
+
+#[track_caller]
+fn send<'a>(
+    connection: &'a mut client::Connection,
+    text: &'a str,
+) -> impl Future<Output = Message> + 'a {
+    let phase = Phase::new("next", "PRIVMSG", "chat echo", Duration::from_secs(5));
+    async move {
+        connection
+            .outbound
+            .send(vec![Message::new("PRIVMSG", ["#work", text])])
+            .await
+            .unwrap();
+        receive(connection, phase).await
+    }
 }
 
 #[tokio::test]
@@ -599,8 +782,12 @@ async fn catchup_lists_pre_checkpoint_mentions_with_and_without_saved_positions(
             let mut human = client::connect(&f.client(&server, "human")).await.unwrap();
             send(&mut human, "checkpoint").await;
             f.connect(&server).await;
-            f.ok(&["read", "trial"]).await;
-            f.ok(&["disconnect", "trial"]).await;
+            f.ok_in("read saved checkpoint", &["read", "trial"]).await;
+            f.ok_in(
+                "disconnect before seeding history",
+                &["disconnect", "trial"],
+            )
+            .await;
         }
         server.shutdown().await.unwrap();
 
@@ -668,12 +855,15 @@ async fn catchup_lists_pre_checkpoint_mentions_with_and_without_saved_positions(
             "{full}"
         );
         assert!(full.contains(&shared(&seeded[after as usize])), "{full}");
-        let history = f.ok(&["read", "trial"]).await;
+        let history = f
+            .ok_in("read recovered checkpoint history", &["read", "trial"])
+            .await;
         assert!(
             history.contains("history") && history.contains("@alice tied timestamp"),
             "{history}"
         );
-        f.ok(&["disconnect", "trial"]).await;
+        f.ok_in("disconnect after catch-up", &["disconnect", "trial"])
+            .await;
         server.shutdown().await.unwrap();
     }
 }
@@ -953,8 +1143,8 @@ async fn killed_worker_reports_unclean_exit_and_recovers_without_losing_read_rep
     );
     drop(stream);
     for _ in 0..100 {
-        let result = f.cli(&["status", "trial"]).await;
-        if String::from_utf8_lossy(&result.stdout).starts_with("stopped") {
+        let status = f.ok(&["status", "trial"]).await;
+        if status.starts_with("stopped") {
             break;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
@@ -1231,6 +1421,12 @@ async fn fault_proxy(server: &RunningServer, fault: Fault) -> (u16, FaultProxy) 
 }
 
 async fn uncertain_scenario(fault: Fault) {
+    let phase = match fault {
+        Fault::BeforeSend => "fault BeforeSend",
+        Fault::AfterCommit => "fault AfterCommit",
+        Fault::EchoTimeout => "fault EchoTimeout",
+        _ => unreachable!(),
+    };
     let f = Fixture::new();
     let server = f.start().await;
     let mut human = client::connect(&f.client(&server, "human")).await.unwrap();
@@ -1242,15 +1438,18 @@ async fn uncertain_scenario(fault: Fault) {
         toml::to_string(&config).unwrap().as_bytes(),
     )
     .unwrap();
-    f.connect(&server).await;
-    f.ok(&["read", "trial"]).await;
-    let sending = f.cli(&["send", "trial", "#work", "never automatically resend"]);
+    f.connect_in(&server, phase).await;
+    f.ok_in(phase, &["read", "trial"]).await;
+    let sending = f.cli_in(
+        phase,
+        &["send", "trial", "#work", "never automatically resend"],
+    );
     let concurrent = async {
         if matches!(fault, Fault::EchoTimeout) {
-            let observed = next(&mut human, "PRIVMSG").await;
+            let observed = next_in(&mut human, "PRIVMSG", phase).await;
             assert_eq!(observed.params[1], "never automatically resend");
             let second = f
-                .cli(&["send", "trial", "#work", "must not be queued"])
+                .cli_in(phase, &["send", "trial", "#work", "must not be queued"])
                 .await;
             assert!(!second.status.success());
             assert!(
@@ -1269,21 +1468,21 @@ async fn uncertain_scenario(fault: Fault) {
     // Explicit disconnect also acts as a process-exit barrier if it was already
     // torn down by the network fault. It does not replay the pending request.
     for _ in 0..50 {
-        let status = f.ok(&["status", "trial"]).await;
+        let status = f.ok_in(phase, &["status", "trial"]).await;
         if status.starts_with("stopped") {
             break;
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    f.connect(&server).await;
-    let status = f.ok(&["status", "trial"]).await;
-    let text = f.ok(&["read", "trial"]).await;
+    f.connect_in(&server, phase).await;
+    let status = f.ok_in(phase, &["status", "trial"]).await;
+    let text = f.ok_in(phase, &["read", "trial"]).await;
     if matches!(fault, Fault::BeforeSend) {
         assert!(status.contains("uncertain"), "{status}");
         assert!(!status.contains("confirmed #work"));
     } else {
         if matches!(fault, Fault::AfterCommit) {
-            let observed = next(&mut human, "PRIVMSG").await;
+            let observed = next_in(&mut human, "PRIVMSG", phase).await;
             assert_eq!(observed.params[1], "never automatically resend");
         }
         assert!(status.contains("confirmed #work"), "{status}");
@@ -1297,7 +1496,7 @@ async fn uncertain_scenario(fault: Fault) {
         )])
         .await
         .unwrap();
-    next(&mut human, "BATCH").await;
+    next_in(&mut human, "BATCH", phase).await;
     let mut count = 0;
     loop {
         let m = human.inbound.recv().await.unwrap();
@@ -1313,7 +1512,7 @@ async fn uncertain_scenario(fault: Fault) {
         usize::from(!matches!(fault, Fault::BeforeSend)),
         "a mutation was replayed"
     );
-    f.ok(&["disconnect", "trial"]).await;
+    f.ok_in(phase, &["disconnect", "trial"]).await;
     server.shutdown().await.unwrap();
 }
 
@@ -1330,17 +1529,37 @@ async fn echo_timeout_closes_connection_and_recovery_does_not_resend() {
     uncertain_scenario(Fault::EchoTimeout).await;
 }
 
+fn has_live_checkpoint(status: &str, checkpoint: &str) -> bool {
+    let mut lines = status.lines();
+    lines
+        .next()
+        .is_some_and(|line| line.starts_with("connected;"))
+        && lines.any(|line| line == checkpoint)
+}
+
 #[tokio::test]
 async fn named_recovery_pages_multiline_fallback_without_losing_or_miscounting_lines() {
     let f = Fixture::new();
     let server = f.start().await;
     let mut human = client::connect(&f.client(&server, "human")).await.unwrap();
     f.connect(&server).await;
-    send(&mut human, "anchor").await;
-    tokio::time::sleep(Duration::from_millis(50)).await;
-    f.ok(&["read", "trial"]).await;
-    f.ok(&["disconnect", "trial"]).await;
-    // A multiline-capable raw sender; the named client negotiates only fallback.
+    let anchor = send(&mut human, "anchor").await;
+    let msgid = &anchor.tags["msgid"];
+    let checkpoint = format!("history #work after=msgid={msgid}");
+    eventually(
+        || f.ok_in("wait for anchor checkpoint", &["status", "trial"]),
+        |status| has_live_checkpoint(status, &checkpoint),
+    )
+    .await;
+    let read = f.ok_in("read anchor", &["read", "trial"]).await;
+    let expected = format!("{} #work human(human): anchor", shared(msgid));
+    assert!(read.lines().any(|line| line == expected), "anchor read");
+    f.ok_in(
+        "disconnect before offline traffic",
+        &["disconnect", "trial"],
+    )
+    .await;
+    // Send raw multiline traffic while the named client is offline.
     let stream = tokio::net::TcpStream::connect(server.address.unwrap())
         .await
         .unwrap();
@@ -1371,12 +1590,13 @@ async fn named_recovery_pages_multiline_fallback_without_losing_or_miscounting_l
     .await
     .unwrap();
     f.connect(&server).await;
-    let text = f.ok(&["read", "trial"]).await;
+    let text = f.ok_in("read recovered history", &["read", "trial"]).await;
     for expected in ["first line", "third line", "after"] {
         assert!(text.contains(expected), "{text}");
     }
     assert!(!text.contains("GAP"), "{text}");
-    f.ok(&["disconnect", "trial"]).await;
+    f.ok_in("disconnect after recovery", &["disconnect", "trial"])
+        .await;
     server.shutdown().await.unwrap();
 }
 
@@ -1403,17 +1623,15 @@ impl Fixture {
     }
 }
 
-async fn assembled(connection: &mut client::Connection) -> Message {
-    timeout(Duration::from_secs(10), async {
-        loop {
-            let m = connection.inbound.recv().await.unwrap();
-            if m.command == "PRIVMSG" {
-                break m;
-            }
-        }
-    })
-    .await
-    .unwrap()
+#[track_caller]
+fn assembled<'a>(
+    connection: &'a mut client::Connection,
+    phase: &'static str,
+) -> impl Future<Output = Message> + 'a {
+    receive(
+        connection,
+        Phase::new("assembled", "PRIVMSG", phase, Duration::from_secs(10)),
+    )
 }
 
 #[tokio::test]
@@ -1439,7 +1657,7 @@ async fn named_multiline_sends_reads_and_recovers_one_logical_message() {
         output.status.success() && stdout.starts_with("confirmed #work m:"),
         "{stdout}"
     );
-    let received = assembled(&mut human).await;
+    let received = assembled(&mut human, "stdin code block").await;
     assert_eq!(
         received.params[1], code,
         "exact text, one trailing newline removed"
@@ -1449,7 +1667,10 @@ async fn named_multiline_sends_reads_and_recovers_one_logical_message() {
     let long = "word ".repeat(150);
     let sent = f.ok(&["send", "trial", "#work", long.trim_end()]).await;
     assert!(sent.starts_with("confirmed"), "{sent}");
-    assert_eq!(assembled(&mut human).await.params[1], long.trim_end());
+    assert_eq!(
+        assembled(&mut human, "long single line").await.params[1],
+        long.trim_end()
+    );
     // Local refusals send nothing.
     for (text, expected) in [
         ("a\r\nb", "CR or NUL"),
@@ -1474,7 +1695,7 @@ async fn named_multiline_sends_reads_and_recovers_one_logical_message() {
     )
     .unwrap();
     human.outbound.send(frames).await.unwrap();
-    assembled(&mut human).await;
+    assembled(&mut human, "human live batch").await;
     let text = f.ok(&["read", "trial", "--wait", "5"]).await;
     let record = text
         .lines()
@@ -1499,7 +1720,7 @@ async fn named_multiline_sends_reads_and_recovers_one_logical_message() {
     )
     .unwrap();
     human.outbound.send(frames).await.unwrap();
-    assembled(&mut human).await;
+    assembled(&mut human, "human offline batch").await;
     f.connect(&server).await;
     let text = f.ok(&["read", "trial"]).await;
     assert!(text.contains("human(human): offline\n| second"), "{text}");
@@ -1559,7 +1780,11 @@ async fn wake_classes_keep_routine_events_quiet_and_reads_win_over_waiters() {
         "stale wake: {}",
         String::from_utf8_lossy(&wait.stdout)
     );
-    f.ok(&["disconnect", "trial"]).await;
+    f.ok_in(
+        "disconnect after reader and waiter",
+        &["disconnect", "trial"],
+    )
+    .await;
     server.shutdown().await.unwrap();
 }
 
@@ -2342,7 +2567,8 @@ async fn presence_wake_topics_distinguish_changes_from_acks() {
     let server = f.start().await;
     let mut human = client::connect(&f.client(&server, "human")).await.unwrap();
     f.connect(&server).await;
-    f.ok(&["read", "trial"]).await;
+    f.ok_in("read before topic changes", &["read", "trial"])
+        .await;
     let idle = f
         .cli(&["wait", "trial", "--deliver", "--timeout", "0"])
         .await;
@@ -2546,7 +2772,10 @@ async fn presence_wake_delivers_a_live_transition_during_reconnect_once() {
 
 #[tokio::test]
 async fn lost_away_ack_is_unconfirmed_and_reconnect_never_replays_the_claim() {
-    for fault in [Fault::AwayAfterCommit, Fault::AwayTimeout] {
+    for (fault, phase) in [
+        (Fault::AwayAfterCommit, "fault AwayAfterCommit"),
+        (Fault::AwayTimeout, "fault AwayTimeout"),
+    ] {
         let f = Fixture::new();
         let server = f.start().await;
         let mut human = client::connect(&f.client(&server, "human")).await.unwrap();
@@ -2558,28 +2787,35 @@ async fn lost_away_ack_is_unconfirmed_and_reconnect_never_replays_the_claim() {
             toml::to_string(&config).unwrap().as_bytes(),
         )
         .unwrap();
-        f.connect(&server).await;
-        let outcome = f.cli(&["away", "trial", "explicit claim"]).await;
+        f.connect_in(&server, phase).await;
+        let outcome = f.cli_in(phase, &["away", "trial", "explicit claim"]).await;
         let text = String::from_utf8_lossy(&outcome.stdout);
         assert!(
             !outcome.status.success() && text.contains("unconfirmed"),
             "{text}"
         );
-        assert_eq!(next(&mut human, "AWAY").await.params, ["explicit claim"]);
-        next(&mut human, "QUIT").await;
+        assert_eq!(
+            next_in(&mut human, "AWAY", phase).await.params,
+            ["explicit claim"]
+        );
+        next_in(&mut human, "QUIT", phase).await;
         // The server's QUIT only proves the IRC connection closed. Reconnect
         // once the old worker has really exited: status reports `stopped` only
         // when no worker answers the socket and the owner lock is free.
-        eventually(|| f.ok(&["status", "trial"]), |s| s.starts_with("stopped;")).await;
-        f.connect(&server).await;
-        next(&mut human, "JOIN").await;
+        eventually(
+            || f.ok_in(phase, &["status", "trial"]),
+            |s| s.starts_with("stopped;"),
+        )
+        .await;
+        f.connect_in(&server, phase).await;
+        next_in(&mut human, "JOIN", phase).await;
         human
             .outbound
             .send(vec![Message::new("WHO", ["#work"])])
             .await
             .unwrap();
         loop {
-            let row = next(&mut human, "352").await;
+            let row = next_in(&mut human, "352", phase).await;
             if row.params[5] == "alice" {
                 assert_eq!(
                     row.params[6], "H",
@@ -2588,7 +2824,7 @@ async fn lost_away_ack_is_unconfirmed_and_reconnect_never_replays_the_claim() {
                 break;
             }
         }
-        f.ok(&["disconnect", "trial"]).await;
+        f.ok_in(phase, &["disconnect", "trial"]).await;
         server.shutdown().await.unwrap();
     }
 }
@@ -2684,7 +2920,7 @@ async fn named_channel_controls_confirm_once_and_are_idempotent_from_live_member
     let server = f.start().await;
     let mut human = human_in_both(&f, &server).await;
     f.connect(&server).await;
-    f.ok(&["read", "trial"]).await;
+    f.ok_in("read initial membership", &["read", "trial"]).await;
     let joined = f.ok(&["join", "trial", "#extra"]).await;
     assert!(
         joined.starts_with("joined #extra; operation_id="),
@@ -2712,7 +2948,7 @@ async fn named_channel_controls_confirm_once_and_are_idempotent_from_live_member
             .starts_with("topic cleared for #extra")
     );
     // One fresh JOIN fetched one quiet initial page; the repeat fetched nothing.
-    let events = f.ok(&["read", "trial"]).await;
+    let events = f.ok_in("read join history", &["read", "trial"]).await;
     assert_eq!(
         events
             .matches("#extra: joined; initial bounded history window")
@@ -2759,7 +2995,11 @@ async fn named_channel_controls_confirm_once_and_are_idempotent_from_live_member
     );
     assert!(status.matches("operation_id=").count() >= 9, "{status}");
     // Reconnect follows the saved preference, not the configured channels.
-    f.ok(&["disconnect", "trial"]).await;
+    f.ok_in(
+        "disconnect before checking saved membership",
+        &["disconnect", "trial"],
+    )
+    .await;
     f.connect(&server).await;
     let status = f.ok(&["status", "trial"]).await;
     assert!(
@@ -2767,7 +3007,11 @@ async fn named_channel_controls_confirm_once_and_are_idempotent_from_live_member
         "{status}"
     );
     quiet(&mut human, "JOIN", "#extra").await;
-    f.ok(&["disconnect", "trial"]).await;
+    f.ok_in(
+        "disconnect after checking saved membership",
+        &["disconnect", "trial"],
+    )
+    .await;
     server.shutdown().await.unwrap();
 }
 
@@ -2866,7 +3110,7 @@ async fn named_startup_keeps_accessible_channels_when_followed_channels_are_refu
     )
     .unwrap();
     f.connect(&server).await;
-    let events = f.ok(&["read", "trial"]).await;
+    let events = f.ok_in("read initial refusal", &["read", "trial"]).await;
     assert!(
         events.contains("#private: JOIN refused by server 403"),
         "{events}"
@@ -2884,7 +3128,11 @@ async fn named_startup_keeps_accessible_channels_when_followed_channels_are_refu
     );
     // With every followed channel refused, the session stays authenticated.
     f.ok(&["part", "trial", "#work"]).await;
-    f.ok(&["disconnect", "trial"]).await;
+    f.ok_in(
+        "disconnect with only refused follow",
+        &["disconnect", "trial"],
+    )
+    .await;
     f.connect(&server).await;
     let status = f.ok(&["status", "trial"]).await;
     assert!(
@@ -2900,14 +3148,22 @@ async fn named_startup_keeps_accessible_channels_when_followed_channels_are_refu
             .await
             .starts_with("already absent from #private")
     );
-    f.ok(&["disconnect", "trial"]).await;
+    f.ok_in(
+        "disconnect before empty follow startup",
+        &["disconnect", "trial"],
+    )
+    .await;
     f.connect(&server).await;
     let status = f.ok(&["status", "trial"]).await;
     assert!(
         status.starts_with("connected") && !status.contains("channel #"),
         "{status}"
     );
-    f.ok(&["disconnect", "trial"]).await;
+    f.ok_in(
+        "disconnect after empty follow startup",
+        &["disconnect", "trial"],
+    )
+    .await;
     server.shutdown().await.unwrap();
 }
 
@@ -3082,23 +3338,28 @@ fn text(output: &Output) -> String {
     String::from_utf8_lossy(&output.stdout).into_owned()
 }
 
-/// Poll a fresh view until `ready`; reads, statuses and files are side-effect free.
-async fn eventually<F, Fut>(mut probe: F, ready: impl Fn(&str) -> bool) -> String
+/// Poll successful fresh views until `ready`.
+#[track_caller]
+fn eventually<F, Fut>(mut probe: F, ready: impl Fn(&str) -> bool) -> impl Future<Output = String>
 where
     F: FnMut() -> Fut,
-    Fut: std::future::Future<Output = String>,
+    Fut: Future<Output = String>,
 {
-    timeout(Duration::from_secs(15), async {
-        loop {
-            let seen = probe().await;
-            if ready(&seen) {
-                break seen;
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-    })
-    .await
-    .expect("condition not reached")
+    let phase = Phase::new("eventually", "probe", "wait for condition", CLI_BUDGET);
+    async move {
+        phase
+            .run(async {
+                loop {
+                    let seen = probe().await;
+                    if ready(&seen) {
+                        break seen;
+                    }
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+            })
+            .await
+            .0
+    }
 }
 
 fn delivery_id(batch: &str) -> String {
@@ -4471,7 +4732,12 @@ async fn urgent_events_and_retention_pressure_bypass_only_the_receipt_hold() {
         second.contains("@alice two") && !second.contains("chatter"),
         "{second}"
     );
-    let ledger = f.ok(&["deliveries", "trial"]).await;
+    let ledger = f
+        .ok_in(
+            "read ledger after pressure release",
+            &["deliveries", "trial"],
+        )
+        .await;
     assert!(
         ledger.contains(&format!("receipt {held} scope={SCOPE} "))
             && ledger.contains(" received=none released=pressure at="),
@@ -4480,7 +4746,7 @@ async fn urgent_events_and_retention_pressure_bypass_only_the_receipt_hold() {
     // A critical event ends the next hold at once, interval included.
     let next = delivery_id(second);
     eventually(
-        || f.ok(&["deliveries", "trial"]),
+        || f.ok_in("probe next receipt hold", &["deliveries", "trial"]),
         |s| s.contains(&format!("delivery receipt: hold={next} ")),
     )
     .await;
@@ -4493,7 +4759,9 @@ async fn urgent_events_and_retention_pressure_bypass_only_the_receipt_hold() {
     let all = eventually(|| contents(out.clone()), |s| batches(s).len() == 3).await;
     assert!(kicked.elapsed() < Duration::from_secs(3));
     assert!(batches(&all)[2].contains("removed by KICK"), "{all}");
-    let ledger = f.ok(&["deliveries", "trial"]).await;
+    let ledger = f
+        .ok_in("read ledger after urgent release", &["deliveries", "trial"])
+        .await;
     assert!(
         ledger.contains(&format!("receipt {next} scope={SCOPE} "))
             && ledger.contains(" released=urgent at="),
@@ -4640,11 +4908,7 @@ async fn a_report_that_cannot_be_saved_is_never_confirmed() {
         .await
         .unwrap();
     // The worker stopped instead of replying; the saved hold is unreported.
-    eventually(
-        || async { text(&f.cli(&["status", "trial"]).await) },
-        |s| s.contains("stopped;"),
-    )
-    .await;
+    eventually(|| f.ok(&["status", "trial"]), |s| s.contains("stopped;")).await;
     f.connect(&server).await;
     assert!(
         f.ok(&["deliveries", "trial"])
@@ -5140,11 +5404,7 @@ async fn an_acceptance_that_cannot_be_saved_starts_no_hold() {
     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
     assert!(!ended.success());
     let id = delivery_id(&contents(out.clone()).await);
-    eventually(
-        || async { text(&f.cli(&["status", "trial"]).await) },
-        |s| s.contains("stopped;"),
-    )
-    .await;
+    eventually(|| f.ok(&["status", "trial"]), |s| s.contains("stopped;")).await;
     f.connect(&server).await;
     let status = f.ok(&["deliveries", "trial"]).await;
     assert!(
@@ -5314,7 +5574,8 @@ async fn printed_report_commands_keep_a_default_store_when_xdg_changes() {
         .unwrap();
     assert!(output.status.success(), "{}", text(&output));
     f.root = std::fs::canonicalize(xdg.join("airc")).unwrap();
-    f.ok(&["read", "trial"]).await;
+    f.ok_in("read through default store", &["read", "trial"])
+        .await;
     let out = f.dir.path().join("batches");
     let _child = receipt_subscriber(&f, &out, &[]).await;
     send(&mut human, "@alice one").await;
@@ -5852,4 +6113,118 @@ async fn named_listener_presence_tracks_wait_and_consumer() {
     assert_eq!(report(&mut reader).await.params, ["off"]);
     f.ok(&["disconnect", "trial"]).await;
     server.shutdown().await.unwrap();
+}
+
+#[cfg(test)]
+mod harness_regressions {
+    use super::*;
+    use std::{
+        os::unix::process::ExitStatusExt,
+        sync::{
+            Arc,
+            atomic::{AtomicU32, Ordering},
+        },
+    };
+
+    fn panic_text(error: tokio::task::JoinError) -> String {
+        *error.into_panic().downcast::<String>().unwrap()
+    }
+
+    #[tokio::test]
+    async fn deadline_names_phase_and_budget_and_runs_once() {
+        let calls = Arc::new(AtomicU32::new(0));
+        let attempts = Arc::clone(&calls);
+        let phase = Phase::new(
+            "cli",
+            "send",
+            "controlled pending",
+            Duration::from_millis(1),
+        );
+        let failure = tokio::spawn(phase.run(async move {
+            attempts.fetch_add(1, Ordering::Relaxed);
+            std::future::pending::<()>().await;
+        }))
+        .await
+        .unwrap_err();
+        let diagnostic = panic_text(failure);
+        assert!(diagnostic.contains("cli send [controlled pending]"));
+        assert!(diagnostic.contains("tests/named_sessions.rs:"));
+        assert!(diagnostic.contains("budget=1ms elapsed="));
+        assert!(diagnostic.ends_with("timed out"));
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+    }
+
+    #[tokio::test]
+    async fn cli_failure_redacts_content_and_stops_a_probe_on_nonzero_exit() {
+        const PRIVATE: &str = "sentinel-private";
+        const IPC: &str = "! deadline has elapsed; request was not retried; use read --again to recover a previous read\n";
+        const OWNER_LOCK: &str = "! disconnect requested but worker has not exited; inspect status: deadline has elapsed\n";
+        let args = ["disconnect", PRIVATE, "/path/to/sentinel-private"];
+        let phase = Phase::new("ok", cli_verb(&args), "owner lock check", CLI_BUDGET);
+        let mut output = Output {
+            status: std::process::ExitStatus::from_raw(1 << 8),
+            stdout: format!("! {PRIVATE}\n{IPC}{OWNER_LOCK}").into_bytes(),
+            stderr: PRIVATE.as_bytes().to_vec(),
+        };
+        let ordinary = cli_failure(&output, phase, Duration::ZERO);
+        assert!(ordinary.contains("unexpected nonzero response"));
+        assert!(!ordinary.contains(PRIVATE));
+        assert_eq!(cli_verb(&[PRIVATE]), "unknown");
+
+        output.stderr.clear();
+        output.stdout = IPC.as_bytes().to_vec();
+        let ipc = cli_failure(&output, phase, Duration::from_secs(5));
+        assert!(ipc.contains("IPC exchange timed out"));
+        assert!(!ipc.contains(IPC.trim_end()));
+        assert!(!ipc.contains(PRIVATE));
+
+        output.stdout = OWNER_LOCK.as_bytes().to_vec();
+        let lock = cli_failure(&output, phase, Duration::from_secs(3));
+        assert!(lock.contains("post-reply owner lock timed out (3s)"));
+        assert!(!lock.contains(OWNER_LOCK.trim_end()));
+        assert!(!lock.contains(PRIVATE));
+        let read = Phase::new("ok", "read", "checkpoint read", CLI_BUDGET);
+        assert!(cli_failure(&output, read, Duration::ZERO).contains("unexpected nonzero response"));
+
+        let calls = Arc::new(AtomicU32::new(0));
+        let attempts = Arc::clone(&calls);
+        let failure = tokio::spawn(eventually(
+            move || {
+                let attempts = Arc::clone(&attempts);
+                async move {
+                    attempts.fetch_add(1, Ordering::Relaxed);
+                    let output = Output {
+                        status: std::process::ExitStatus::from_raw(1 << 8),
+                        stdout: PRIVATE.as_bytes().to_vec(),
+                        stderr: PRIVATE.as_bytes().to_vec(),
+                    };
+                    require_cli_success(output, phase, Duration::ZERO)
+                }
+            },
+            |_| false,
+        ))
+        .await
+        .unwrap_err();
+        assert!(panic_text(failure).contains("unexpected nonzero response"));
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn recovery_checkpoint_requires_live_status_and_exact_anchor_line() {
+        let checkpoint = "history #work after=msgid=12345678";
+        for status in [
+            "connected; alice(alice)",
+            "connected; alice(alice)\nhistory #work after=msgid=stale",
+            "connected; alice(alice)\nhistory #work after=msgid=123456789",
+            "connected; alice(alice)\n! history #work after=msgid=12345678",
+            "stopped; alice(alice)\nhistory #work after=msgid=12345678",
+            "! reading saved state\nconnected; alice(alice)\nhistory #work after=msgid=12345678",
+        ] {
+            assert!(!has_live_checkpoint(status, checkpoint));
+        }
+        assert!(has_live_checkpoint(
+            "connected; alice(alice)\nhistory #work after=msgid=12345678\nwaiter: none",
+            checkpoint
+        ));
+    }
 }

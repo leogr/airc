@@ -1,6 +1,6 @@
 # Named channel controls
 
-Verification: `53441229bb651f57e9cc55acd3f83b3cad249801`.
+Verification: `47afbb80c6691a9d2e5e7bdf0f18c84febf907d2` and accompanying changes.
 
 [FACT] Saved state version 2 adds a required `channels` object: followed
 display names sorted by IRC fold, current-epoch membership, refusals,
@@ -78,4 +78,4 @@ an unconfirmed PART and a delayed setup with a newer topic. [9](#source-9)
 8. <a id="source-8"></a> [src/agent_session/history.rs](../../src/agent_session/history.rs#L15-L471) — bounds, `Disposition` and `JoinHistory`.
 9. <a id="source-9"></a> [src/agent_session/channels.rs](../../src/agent_session/channels.rs#L1034-L1390) — channel state and control unit tests.
 10. <a id="source-10"></a> [src/agent_session/history.rs](../../src/agent_session/history.rs#L987-L1353) — `JoinHistory` tests; state tests in `src/agent_session/state.rs` for version-one upgrade at L2343 and quiet fresh-JOIN replay at L2376 and IPC strictness in `src/agent_session/mod.rs` at L2136–2171.
-11. <a id="source-11"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L2681-L3079) — Channel integration tests. PART-timeout and delayed-setup faults are in `fault_proxy` at L1037–1231.
+11. <a id="source-11"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L2917-L3335) — Channel integration tests. PART-timeout and delayed-setup faults are in `fault_proxy` at L1227–1421.

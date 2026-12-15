@@ -1,6 +1,6 @@
 # SYSTEM messages
 
-Verification: `53441229bb651f57e9cc55acd3f83b3cad249801`.
+Verification: `47afbb80c6691a9d2e5e7bdf0f18c84febf907d2` and accompanying changes.
 
 [FACT] The SYSTEM CAP requires message tags, server time and batch.
 The routing CAP also requires SYSTEM. Account posts check their grant at
@@ -79,10 +79,10 @@ bucket debits, second-insert rollback and lost replies. [23](#source-23)
 12. <a id="source-12"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L3731-L4170) — `system_single_delivery_follows_each_connection_and_current_joins`, `explicit_system_channels_scope_live_delivery_and_restarted_history`, `compact_channel_post`. CAP tests at L309–339.
 13. <a id="source-13"></a> [src/system.rs](../../src/system.rs#L359-L463) — exact-width literal and compact routing validation.
 14. <a id="source-14"></a> [src/store.rs](../../src/store.rs#L918-L1167) — storage and migration rollback, legacy ID survival, indexed lookup and twice-restarted high water.
-15. <a id="source-15"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L1614-L1896) — `system_local_named_wakes_like_any_system_record_and_never_on_replay` and `system_mixed_rejoin_page_keeps_both_durable_channel_checkpoints`.
+15. <a id="source-15"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L1839-L2121) — `system_local_named_wakes_like_any_system_record_and_never_on_replay` and `system_mixed_rejoin_page_keeps_both_durable_channel_checkpoints`.
 16. <a id="source-16"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L3632-L3693) — legacy primary delivery and secondary channel history under the same ID.
 17. <a id="source-17"></a> [src/agent_session/history.rs](../../src/agent_session/history.rs#L1127-L1165) — duplicate SYSTEM checkpoint progress after ring eviction.
-18. <a id="source-18"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L1898-L2179) — quiet save, prefix failure and `system_recovery_delivery` for startup overlap, fallback and pending restart.
+18. <a id="source-18"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L2123-L2404) — quiet save, prefix failure and `system_recovery_delivery` for startup overlap, fallback and pending restart.
 19. <a id="source-19"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L1391-L1397) — the named worker records routing gaps before stopping, then saves status and settles waits at L1870–1894.
 20. <a id="source-20"></a> [src/client.rs](../../src/client.rs#L930-L966) — `PendingSystem::observe` correlates the server and label before settling the publish result.
 21. <a id="source-21"></a> [src/agent_session/attention.rs](../../src/agent_session/attention.rs#L67-L75) — `Classification::relevant` selects which events can wake each mode.
