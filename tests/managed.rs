@@ -1072,6 +1072,91 @@ async fn reload_adds_channels_and_removes_one_channel_acl_without_revoking_the_a
     server.shutdown().await.unwrap();
 }
 
+#[tokio::test]
+async fn read_ids_use_current_channel_access_after_reload() {
+    async fn until(peer: &mut BufReader<tokio::net::UnixStream>, command: &str) -> Message {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let frame = read_line(peer, 4608).await.unwrap().unwrap();
+                let message = Message::parse(&frame).unwrap();
+                if message.command == command {
+                    return message;
+                }
+            }
+        })
+        .await
+        .expect("read reply")
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = unix_config(dir.path());
+    let control_dir = dir.path().join("control");
+    std::fs::create_dir(&control_dir).unwrap();
+    let control_path = control_dir.join("control.sock");
+    config.control_unix = Some(control_path.clone());
+    config.membership_generation = Some(1);
+    let server_path = dir.path().join("server.toml");
+    render(&server_path, &config);
+    let server = server::start_file(&server_path).await.unwrap();
+    let stream = tokio::net::UnixStream::connect(config.listen_unix.as_ref().unwrap())
+        .await
+        .unwrap();
+    let mut peer = BufReader::new(stream);
+    peer.get_mut().write_all(
+        format!("CAP REQ :message-tags batch draft/chathistory airc.dev/read-id\r\nPASS bob:{TOKEN}\r\nNICK bob\r\nUSER bob 0 * :Test\r\nCAP END\r\n").as_bytes()
+    ).await.unwrap();
+    assert_eq!(until(&mut peer, "CAP").await.params[1], "ACK");
+    until(&mut peer, "001").await;
+    peer.get_mut()
+        .write_all(b"@+airc.dev/read-id=0000000000000001 JOIN #space\r\n")
+        .await
+        .unwrap();
+    assert_eq!(
+        until(&mut peer, "366").await.tags["airc.dev/read-id"],
+        "0000000000000001"
+    );
+    peer.get_mut()
+        .write_all(b"@+airc.dev/read-id=0000000000000002 CHATHISTORY LATEST #space * 1\r\n")
+        .await
+        .unwrap();
+    assert_eq!(
+        until(&mut peer, "BATCH").await.tags["airc.dev/read-id"],
+        "0000000000000002"
+    );
+    until(&mut peer, "BATCH").await;
+
+    config.channels[0]
+        .members
+        .retain(|account| account != "bob");
+    config.membership_generation = Some(2);
+    render(&server_path, &config);
+    let reloaded = control(&control_path, r#"{"op":"reload"}"#).await;
+    assert_eq!(reloaded["result"]["applied_generation"], 2, "{reloaded}");
+    assert_eq!(
+        until(&mut peer, "KICK").await.params[..2],
+        ["#space", "bob"]
+    );
+    peer.get_mut()
+        .write_all(b"@+airc.dev/read-id=0000000000000003 CHATHISTORY LATEST #space * 1\r\n")
+        .await
+        .unwrap();
+    let denied = until(&mut peer, "FAIL").await;
+    assert_eq!(denied.tags["airc.dev/read-id"], "0000000000000003");
+    assert_eq!(
+        denied.params[..3],
+        ["CHATHISTORY", "INVALID_TARGET", "#space"]
+    );
+    peer.get_mut()
+        .write_all(b"@+airc.dev/read-id=0000000000000004 JOIN #space\r\n")
+        .await
+        .unwrap();
+    assert_eq!(
+        until(&mut peer, "403").await.tags["airc.dev/read-id"],
+        "0000000000000004"
+    );
+    server.shutdown().await.unwrap();
+}
+
 /// Collect every message up to the end of one CHATHISTORY batch.
 async fn history_page(connection: &mut client::Connection, channel: &str) -> Vec<Message> {
     tokio::time::timeout(Duration::from_secs(10), async {

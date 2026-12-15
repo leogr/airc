@@ -217,7 +217,8 @@ the preference, never the configuration identity. Startup joins followed,
 unquarantined channels in order. A 403 or 474 refusal is recorded with a critical
 notice, the preference is kept and startup continues; the session stays
 connected even when every JOIN is refused or nothing is followed. Authentication,
-transport and setup-bound failures still fail `connect`.
+transport and missing JOIN confirmation still fail `connect`. Topic and
+NAMES setup can finish after startup.
 
 Each `join`, `part` or `topic` invocation generates a fresh 128-bit
 `operation_id` before contacting the worker. The worker saves the ID, exact
@@ -231,30 +232,37 @@ and `part` of one known absent, succeed without network output. After a lost
 reply, find that ID in `status`: a repeated invocation has its own ID and cannot
 claim the first outcome. A request repeating a retained ID returns its saved
 outcome without network output; a different request with that ID is refused.
-Nothing is retried automatically.
+The worker never retries a channel control.
 
 One send, availability update or channel control is pending at a time; reads
-and waits continue. A control unconfirmed within 10 seconds closes the connection
-so a late reply cannot settle a later request, and its receipt becomes uncertain.
+and waits continue. A join, part or topic change unconfirmed within 10 seconds
+closes the connection and leaves an uncertain receipt. A topic query timeout
+ends only that query.
 An interrupted join or part quarantines that channel: reconnect does not join it
 until an explicit `join` or `part`. A KICK of this session marks the channel
 absent, keeps the preference, records the refusal, quarantines the channel and
 adds a critical notice; nothing rejoins automatically.
 
-A fresh live JOIN confirms membership, not history. The worker then fetches one
-LATEST page of up to 20 messages and 2 MiB of text per newly joined channel,
-one request at a time, within 20 seconds including queueing. Its records are
-`history` context that never wakes `wait` for ordinary messages; incomplete,
-failed and overflowing pages produce critical GAP notices. Status shows
-`queued`, `loading`, `complete`, `incomplete` or `unavailable`. A timeout or
-uncorrelated history reply stops further page fetches on that connection rather
-than misattribute them; reconnect to recover. Repeating `join` fetches nothing.
+A fresh live JOIN confirms membership. The worker fetches one quiet LATEST
+page per newly joined channel, up to 20 messages and 2 MiB of text. It
+collects one page at a time. The 20-second budget includes queueing. With
+`airc.dev/read-id`, a stalled fetch can use one replacement request within
+that budget. A late reply cannot complete another request. On older servers
+a replacement waits for the old reply to end and can start a new bounded
+window. Other channels continue. Status shows `queued`, `loading`, `complete`,
+`incomplete` or `unavailable`. Ordinary `history` records stay quiet. A failed
+or incomplete window produces a critical GAP. Repeating `join` fetches nothing.
+History records and checkpoints become visible only after a complete batch.
+A fallback replay with multiple frames for one message is printed under one
+reference. An unanswered legacy exchange can delay another read of the same
+kind on that channel until the old exchange ends.
 
 `topic` alone queries; `--set TEXT` (1–200 UTF-8 bytes, no CR/LF/NUL) and
 `--clear` need channel-operator rights. After a JOIN the server sends the topic
-and member list, ending with 366. A query is refused unsent until that end of
-NAMES; a setup unfinished after 10 seconds leaves topic and roster evidence
-unknown and refuses queries until reconnect, without implying absence. The
+and member list, ending with 366. With `airc.dev/read-id`, topic queries can
+start after confirmed membership. After 10 seconds the worker requests
+missing setup data once. Older servers require the end of NAMES before
+another topic read. Delayed setup leaves membership intact. The
 initial topic never replaces a newer authenticated TOPIC. Saved state tracks at
 most 128 channels and 32 control receipts.
 
@@ -596,18 +604,20 @@ Nothing is resent.
 `status` retains the last 32 outcomes. Recovered history can resolve uncertainty;
 absence from bounded history cannot prove that a message was never sent.
 
-Every explicit reconnect uses saved per-channel msgids for AFTER catch-up of
-the channels it joined,
-up to six pages of at most 20 messages per channel under a 20-second recovery
-deadline. Byte-bounded pages can be short; paging stops at an empty page.
+Every explicit reconnect uses saved per-channel msgids for AFTER catch-up
+on joined channels. Recovery accepts up to six pages per channel under a
+20-second deadline, including the server report. A stalled page can be
+requested again once per channel within that deadline. Short pages can
+reflect the byte limit. An empty page ends AFTER paging. If the report times
+out, the client summarizes only the history it fetched.
 
 Recovered multiline history is assembled into one record per message, like live
 messages. Against a server without draft/multiline, messages arrive as the
 server's separate lines.
-A missing reference is reported as GAP, followed by a bounded LATEST window.
-An initial connection also reads up to 20 recent messages and labels the limit.
-A server with a smaller history-page limit can reject that request; this is
-visible, never a claim of complete recovery. Live events during recovery are
+A missing reference produces a GAP. Within the recovery deadline the worker
+requests one LATEST page even on loss at the sixth AFTER request. Initial
+connections also use one LATEST page. Named pages use the lower of 20 and
+the server's advertised positive limit. Live events during recovery are
 bounded to 512; overflow fails startup without replacing saved state.
 Shared SYSTEM IDs advance the checkpoint for each channel whose history
 returned the record and produce one retained body during recovery. A live

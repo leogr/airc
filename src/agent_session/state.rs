@@ -7,12 +7,12 @@ use super::{
         self, Batch, Compact, Credit, Delivery, Header, Lost, Options, Outcome, Reason,
         ReceiptRequest, Release, Rendering, Settings, prefix, record_reference,
     },
-    history::{Disposition, Notice},
+    history::{self, Disposition, JoinHistory, LookupKey, Notice},
     reference,
 };
 use crate::{
     attachments,
-    client::{ClientConfig, JoinRefusal},
+    client::{ClientConfig, ReadIds},
     multiline::{self, Limits},
     protocol::{Message, fold, valid_channel, valid_nick},
 };
@@ -42,6 +42,13 @@ const VERSION: u8 = 3;
 /// that never used receipts stays readable by it.
 const RECEIPTS_VERSION: u8 = 4;
 const CATCHUP_VERSION: u8 = 5;
+
+#[derive(Default)]
+pub(super) struct LiveOutcome {
+    pub confirmed: Option<String>,
+    pub control: Option<(bool, String)>,
+    pub ordinary: bool,
+}
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -430,9 +437,16 @@ impl State {
         self.ingest_with(message, history.then_some(Replay::Recovery))
     }
 
-    pub fn ingest_catchup_history(&mut self, message: &Message) {
-        self.version = self.version.max(CATCHUP_VERSION);
-        self.ingest_with(message, Some(Replay::QuietRecovery));
+    pub fn ingest_recovery_row(&mut self, row: &history::Row, quiet: bool, live: bool) {
+        let replay = if live {
+            None
+        } else if quiet {
+            self.version = self.version.max(CATCHUP_VERSION);
+            Some(Replay::QuietRecovery)
+        } else {
+            Some(Replay::Recovery)
+        };
+        self.ingest_classified(&row.message, replay, !row.fallback);
     }
 
     pub fn recovery_mention(&self, message: &Message) -> bool {
@@ -502,6 +516,15 @@ impl State {
     }
 
     fn ingest_with(&mut self, message: &Message, replay: Option<Replay>) -> Option<String> {
+        self.ingest_classified(message, replay, true)
+    }
+
+    fn ingest_classified(
+        &mut self,
+        message: &Message,
+        replay: Option<Replay>,
+        exact_body: bool,
+    ) -> Option<String> {
         let history = replay.is_some();
         let quiet_recovery = replay == Some(Replay::QuietRecovery);
         let joined_page = matches!(replay, Some(Replay::Join { .. }));
@@ -526,7 +549,8 @@ impl State {
                     .as_deref()
                     .and_then(|p| p.split_once('!'))
                     .is_some_and(|(nick, _)| fold(nick) == fold(&self.nick));
-            if own
+            if exact_body
+                && own
                 && let Some(token) = message.tags.get(SEND_TAG)
                 && let Some(index) = self.receipts.iter().position(|r| {
                     r.token == *token
@@ -812,15 +836,32 @@ impl State {
         })
     }
 
-    pub fn begin_lookup(&mut self, channel: &str, msgid: &str) -> Result<(), String> {
+    pub fn begin_lookup(
+        &mut self,
+        channel: &str,
+        msgid: &str,
+        until: Instant,
+    ) -> Result<LookupKey, String> {
+        if !self.joined(channel) {
+            return Err(format!(
+                "history lookup requires current membership in {channel}"
+            ));
+        }
         match self.channels.as_mut() {
-            Some(channels) => channels.live.history.lookup(channel, msgid, Instant::now()),
+            Some(channels) => channels
+                .live
+                .history
+                .lookup(channel, msgid, Instant::now(), until),
             None => Err("this session state has no channel controls".into()),
         }
     }
 
-    pub fn take_lookup(&mut self) -> Option<(String, Result<Message, String>)> {
+    pub fn take_lookup(&mut self) -> Option<(LookupKey, Result<Message, String>)> {
         self.channels.as_mut()?.live.history.take_lookup()
+    }
+
+    pub fn cancel_lookup(&mut self, key: &LookupKey) {
+        self.channels_mut().live.history.cancel_lookup(key);
     }
 
     pub fn has_unread(&self) -> bool {
@@ -1359,6 +1400,12 @@ impl State {
 
     /// Frames for one send: a single PRIVMSG, or one multiline batch when the
     /// text has newlines or exceeds a line and draft/multiline is negotiated.
+    pub fn legacy_refusal_pending(&self, target: &str) -> bool {
+        self.channels
+            .as_ref()
+            .is_some_and(|channels| channels.legacy_refusal_pending(target))
+    }
+
     pub fn prepare_send(
         &mut self,
         target: &str,
@@ -1462,14 +1509,21 @@ impl State {
             .unwrap_or_default()
     }
 
-    /// Begin this connection's channel evidence and record startup JOIN outcomes.
-    pub fn start_channels(&mut self, server: &str, joined: &[String], refusals: &[JoinRefusal]) {
+    /// Startup and steady-state reads share one connection-local ID sequence.
+    pub fn start_channels(&mut self, server: &str, reads: ReadIds) {
         let (epoch, nick, account) = (self.epoch.clone(), self.nick.clone(), self.account.clone());
         let channels = self.channels_mut();
         channels.reset(&epoch, &nick, &account, server);
-        for notice in channels.started(joined, refusals) {
-            self.notice(notice);
-        }
+        channels.live.reads = reads;
+    }
+
+    pub fn startup_joined(&mut self, channel: &str, label: Option<String>, now: Instant) {
+        self.channels_mut().startup_joined(channel, label, now);
+    }
+
+    pub fn startup_refused(&mut self, channel: &str, code: &str, reason: &str) {
+        let notice = self.channels_mut().startup_refused(channel, code, reason);
+        self.notice(notice);
     }
 
     pub fn joined(&self, channel: &str) -> bool {
@@ -1487,10 +1541,18 @@ impl State {
     }
 
     /// Track channel evidence from one live event; history replay is not evidence.
-    pub fn track(&mut self, message: &Message) {
+    pub fn track(&mut self, message: &Message) -> bool {
         let Some(channels) = self.channels.as_mut() else {
-            return;
+            return false;
         };
+        if channels.consume_read(message) {
+            return true;
+        }
+        if let Some(limit) =
+            history::page_limit(message, &channels.live.server, &channels.live.nick)
+        {
+            channels.live.page_limit = Some(limit);
+        }
         let (change, mut notices) = channels.track(message);
         match change {
             Change::Joined(channel) => {
@@ -1503,29 +1565,58 @@ impl State {
             Change::None => {}
         }
         self.record_notices(notices);
+        false
     }
 
     /// Handle one live inbound event: correlate a fresh JOIN's history page,
     /// track channel evidence, settle a pending channel control, then record
     /// it. Returns a confirmed send token and the settled control, if any.
-    pub fn ingest_live(&mut self, message: &Message) -> (Option<String>, Option<(bool, String)>) {
+    pub fn ingest_live(&mut self, message: &Message) -> Result<LiveOutcome> {
+        self.ingest_live_at(message, Instant::now())
+    }
+
+    pub fn ingest_live_at(&mut self, message: &Message, now: Instant) -> Result<LiveOutcome> {
         if self.channels.is_none() {
-            return (self.ingest(message, false), None);
+            return Ok(LiveOutcome {
+                confirmed: self.ingest(message, false),
+                control: None,
+                ordinary: true,
+            });
         }
-        let (disposition, notice) = self.channels_mut().live.history.observe(message);
-        self.record_notices(notice);
-        match disposition {
+        let live = &mut self.channels_mut().live;
+        let (disposition, notices) =
+            live.history
+                .observe(message, &live.server, &live.nick, now)?;
+        self.record_notices(notices);
+        Ok(match disposition {
             Disposition::Live => {
-                self.track(message);
-                let control = self.channels_mut().resolve(message);
-                (self.ingest(message, false), control)
+                if self.track(message) {
+                    return Ok(LiveOutcome::default());
+                }
+                let channels = self.channels_mut();
+                let control = channels
+                    .resolve(message)
+                    .or_else(|| channels.cancel_absent_query());
+                let ordinary = !message.tags.contains_key(crate::protocol::READ_ID_REPLY);
+                let confirmed = ordinary.then(|| self.ingest(message, false)).flatten();
+                LiveOutcome {
+                    confirmed,
+                    control,
+                    ordinary,
+                }
             }
-            Disposition::Replay { anchor } => (
-                self.ingest_with(message, Some(Replay::Join { anchor })),
-                None,
-            ),
-            Disposition::Consumed => (None, None),
-        }
+            Disposition::Replay { anchor, rows } => {
+                for row in rows {
+                    self.ingest_classified(
+                        &row.message,
+                        Some(Replay::Join { anchor }),
+                        !row.fallback,
+                    );
+                }
+                LiveOutcome::default()
+            }
+            Disposition::Consumed => LiveOutcome::default(),
+        })
     }
 
     pub fn begin_control(&mut self, request: Request, busy: Option<&str>) -> Result<Begin> {
@@ -1548,21 +1639,45 @@ impl State {
         Some(notice)
     }
 
-    /// Expire JOIN setup barriers and history requests; returns the next
-    /// history request to write, if one may start.
-    pub fn channel_tick(&mut self, now: Instant) -> Option<Message> {
+    pub fn timeout_query(&mut self) -> Option<(bool, String)> {
+        self.channels_mut().timeout_query()
+    }
+
+    pub fn history(&mut self) -> &mut JoinHistory {
+        &mut self.channels_mut().live.history
+    }
+
+    pub fn history_limit(&mut self) -> usize {
+        self.channels_mut()
+            .live
+            .page_limit
+            .unwrap_or(history::JOIN_PAGE)
+    }
+
+    pub fn label_read(&mut self, request: &mut Message) -> Result<Option<String>> {
+        self.channels_mut().live.reads.label(request)
+    }
+
+    pub fn setup_tick(&mut self, now: Instant, sending_to: Option<&str>) -> Vec<Message> {
+        let (requests, notices) = self.channels_mut().setup_tick(now, sending_to);
+        for notice in notices {
+            self.notice(notice);
+        }
+        requests
+    }
+
+    pub fn setup_unsent(&mut self, request: &Message) {
+        self.channels_mut().setup_unsent(request);
+        if let Some(channel) = request.params.first() {
+            self.notice(format!(
+                "{channel}: JOIN setup request was not sent; connection queue unavailable"
+            ));
+        }
+    }
+
+    pub fn channel_tick(&mut self, now: Instant, multiline: Option<Limits>) -> Option<Message> {
         let channels = self.channels.as_mut()?;
-        let mut notices = channels
-            .expire(now)
-            .into_iter()
-            .map(|text| Notice {
-                critical: true,
-                text,
-            })
-            .collect::<Vec<_>>();
-        notices.extend(channels.live.history.expire(now));
-        let (request, dispatched) = channels.live.history.dispatch(now);
-        notices.extend(dispatched);
+        let (request, notices) = channels.dispatch_history(now, multiline);
         self.record_notices(notices);
         request
     }

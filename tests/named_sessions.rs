@@ -1271,6 +1271,8 @@ async fn killed_worker_reports_unclean_exit_and_recovers_without_losing_read_rep
 // test switches or timing changes are needed to cover uncertain delivery.
 #[derive(Clone, Copy)]
 enum Fault {
+    ObserveHistory,
+    LoseSixthAfter,
     BeforeSend,
     AfterCommit,
     EchoTimeout,
@@ -1280,6 +1282,7 @@ enum Fault {
     PartTimeout,
     /// Hold #extra's automatic JOIN topic/NAMES replies until a TOPIC passes.
     DelaySetup,
+    DelaySetupReadIds,
     /// Keep a reconnect's history batch open until a live AWAY is forwarded.
     PresenceDuringRecovery,
     /// Pause the first history request and optionally defer live SYSTEM to CATCHUP.
@@ -1298,6 +1301,7 @@ struct FaultProxy {
     task: tokio::task::JoinHandle<()>,
     history_open: std::sync::Arc<tokio::sync::Notify>,
     resume_history: std::sync::Arc<tokio::sync::Notify>,
+    history_requests: std::sync::Arc<std::sync::Mutex<Vec<Vec<String>>>>,
 }
 
 impl Drop for FaultProxy {
@@ -1329,6 +1333,8 @@ async fn fault_proxy(server: &RunningServer, fault: Fault) -> (u16, FaultProxy) 
     let signal = history_open.clone();
     let resume_history = std::sync::Arc::new(tokio::sync::Notify::new());
     let resume = resume_history.clone();
+    let history_requests = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let recorded_history = history_requests.clone();
     let task = tokio::spawn(async move {
         let mut connections = tokio::task::JoinSet::new();
         let mut connection_number = 0;
@@ -1338,12 +1344,13 @@ async fn fault_proxy(server: &RunningServer, fault: Fault) -> (u16, FaultProxy) 
                     let (stream, _) = accepted.unwrap();
                     connection_number += 1;
                     let inject = match fault {
-                        Fault::PresenceDuringRecovery => connection_number > 1,
+                        Fault::PresenceDuringRecovery | Fault::LoseSixthAfter => connection_number > 1,
                         Fault::SystemDuringRecovery { late: false } => connection_number == 2,
                         _ => connection_number == 1,
                     };
                     let history_open = signal.clone();
                     let resume_history = resume.clone();
+                    let recorded_history = recorded_history.clone();
                     connections.spawn(async move {
                         let server = TcpStream::connect(target).await.unwrap();
                         let (read, mut write) = stream.into_split();
@@ -1352,8 +1359,21 @@ async fn fault_proxy(server: &RunningServer, fault: Fault) -> (u16, FaultProxy) 
                         let mut remote = BufReader::new(remote);
                         let to_server = async {
                             let mut held_history = false;
-                            while let Ok(Some(line)) = read_line(&mut read, 4608).await {
-                                let message = Message::parse(&line).unwrap();
+                            let mut after = 0;
+                            while let Ok(Some(mut line)) = read_line(&mut read, 4608).await {
+                                let mut message = Message::parse(&line).unwrap();
+                                if message.command == "CHATHISTORY"
+                                    && matches!(fault, Fault::ObserveHistory | Fault::LoseSixthAfter)
+                                {
+                                    recorded_history.lock().unwrap().push(message.params.clone());
+                                    if inject && matches!(fault, Fault::LoseSixthAfter) && message.params[0] == "AFTER" {
+                                        after += 1;
+                                        if after == 6 {
+                                            message.params[2] = "msgid=5b1d1f2e-1c55-4d39-9d3e-1f7c2a6c9b99".into();
+                                            line = message.encode().unwrap();
+                                        }
+                                    }
+                                }
                                 if inject && matches!(fault, Fault::BeforeSend) && message.command == "PRIVMSG" { break; }
                                 if inject && !held_history && matches!(fault, Fault::SystemDuringRecovery { .. })
                                     && message.command == "CHATHISTORY"
@@ -1432,12 +1452,16 @@ async fn fault_proxy(server: &RunningServer, fault: Fault) -> (u16, FaultProxy) 
                                         }
                                     }
                                 }
-                                if matches!(fault, Fault::NoMultiline)
+                                if matches!(fault, Fault::NoMultiline | Fault::DelaySetup)
                                     && message.command == "CAP"
                                     && message.params.get(1).is_some_and(|p| p == "LS")
                                     && let Some(caps) = message.params.last_mut()
                                 {
-                                    *caps = caps.split_whitespace().filter(|cap| !cap.starts_with("draft/multiline=")).collect::<Vec<_>>().join(" ");
+                                    *caps = caps.split_whitespace().filter(|cap| match fault {
+                                        Fault::NoMultiline => !cap.starts_with("draft/multiline="),
+                                        Fault::DelaySetup => *cap != "airc.dev/read-id",
+                                        _ => true,
+                                    }).collect::<Vec<_>>().join(" ");
                                     if write.write_all(message.encode().unwrap().as_bytes()).await.is_err() { break; }
                                     continue;
                                 }
@@ -1475,9 +1499,17 @@ async fn fault_proxy(server: &RunningServer, fault: Fault) -> (u16, FaultProxy) 
                                     && message.prefix.as_deref().is_some_and(|p| p.starts_with("alice!")) {
                                     std::future::pending::<()>().await;
                                 }
+                                let field = if message.command == "353" { 2 } else { 1 };
                                 let setup = ["331", "332", "353", "366"].contains(&message.command.as_str())
-                                    && message.params.get(1).is_some_and(|c| c == "#extra");
-                                if inject && matches!(fault, Fault::DelaySetup) && setup && !released {
+                                    && message.params.get(field).is_some_and(|c| c == "#extra");
+                                if inject && matches!(fault, Fault::DelaySetup | Fault::DelaySetupReadIds)
+                                    && setup && !released
+                                    && (!matches!(fault, Fault::DelaySetupReadIds)
+                                        || !matches!(message.command.as_str(), "331" | "332")
+                                        || !held.iter().any(|frame: &String| {
+                                            Message::parse(frame).is_ok_and(|msg| matches!(msg.command.as_str(), "331" | "332"))
+                                        }))
+                                {
                                     held.push(line);
                                     continue;
                                 }
@@ -1512,6 +1544,7 @@ async fn fault_proxy(server: &RunningServer, fault: Fault) -> (u16, FaultProxy) 
             task,
             history_open,
             resume_history,
+            history_requests,
         },
     )
 }
@@ -3464,6 +3497,171 @@ async fn delayed_join_setup_refuses_topic_queries_and_keeps_the_newer_topic() {
             && status.contains("topic: T1 newer"),
         "{status}"
     );
+    f.ok(&["disconnect", "trial"]).await;
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn read_ids_allow_topic_query_before_the_join_snapshot_finishes() {
+    let f = channel_fixture();
+    let server = f.start().await;
+    let mut human = human_in_both(&f, &server).await;
+    human
+        .outbound
+        .send(vec![Message::new("TOPIC", ["#extra", "T0"])])
+        .await
+        .unwrap();
+    next(&mut human, "TOPIC").await;
+    let (port, _proxy) = fault_proxy(&server, Fault::DelaySetupReadIds).await;
+    let mut config = f.client(&server, "alice");
+    config.port = port;
+    write_private(
+        &f.dir.path().join("alice.toml"),
+        toml::to_string(&config).unwrap().as_bytes(),
+    )
+    .unwrap();
+    f.connect(&server).await;
+    f.ok(&["join", "trial", "#extra"]).await;
+    let topic = f.ok(&["topic", "trial", "#extra"]).await;
+    assert!(topic.contains("topic for #extra: T0"), "{topic}");
+    human
+        .outbound
+        .send(vec![Message::new("TOPIC", ["#extra", "T1"])])
+        .await
+        .unwrap();
+    let status = eventually(
+        || f.ok(&["status", "trial"]),
+        |status| status.contains("channel #extra: followed; joined; setup complete"),
+    )
+    .await;
+    assert!(status.contains("topic: T1"), "{status}");
+    f.ok(&["disconnect", "trial"]).await;
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn named_startup_accepts_128_channels_with_operator_snapshots() {
+    let mut f = Fixture::new();
+    f.config.channels = (0..128)
+        .map(|index| Channel {
+            name: format!("#room-{index:03}"),
+            members: vec!["alice".into()],
+            operators: vec!["alice".into()],
+            moderated: false,
+        })
+        .collect();
+    let server = f.start().await;
+    let mut config = f.client(&server, "alice");
+    config.channels = f
+        .config
+        .channels
+        .iter()
+        .map(|channel| channel.name.clone())
+        .collect();
+    write_private(
+        &f.dir.path().join("alice.toml"),
+        toml::to_string(&config).unwrap().as_bytes(),
+    )
+    .unwrap();
+    f.connect(&server).await;
+    let status = eventually(
+        || f.ok(&["status", "trial"]),
+        |status| status.matches("followed; joined; setup complete").count() == 128,
+    )
+    .await;
+    assert!(!status.contains("setup unknown"), "{status}");
+    f.ok(&["disconnect", "trial"]).await;
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn named_history_requests_use_the_advertised_positive_limit_up_to_twenty() {
+    for limit in [1, 19, 20, 40] {
+        let mut f = channel_fixture();
+        f.config.limits.history_page = limit;
+        let server = f.start().await;
+        let (port, proxy) = fault_proxy(&server, Fault::ObserveHistory).await;
+        let mut config = f.client(&server, "alice");
+        config.port = port;
+        write_private(
+            &f.dir.path().join("alice.toml"),
+            toml::to_string(&config).unwrap().as_bytes(),
+        )
+        .unwrap();
+        f.connect(&server).await;
+        f.ok(&["join", "trial", "#extra"]).await;
+        eventually(
+            || f.ok(&["status", "trial"]),
+            |status| {
+                status.lines().any(|line| {
+                    line.starts_with("channel #extra:") && line.contains("history complete")
+                })
+            },
+        )
+        .await;
+        let requests = proxy.history_requests.lock().unwrap().clone();
+        let limit = limit.min(20).to_string();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(requests[0], ["LATEST", "#work", "*", limit.as_str()]);
+        assert_eq!(requests[1], ["LATEST", "#extra", "*", limit.as_str()]);
+        f.ok(&["disconnect", "trial"]).await;
+        server.shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_lost_sixth_after_requests_one_latest_and_saves_the_replacement_anchor() {
+    let mut f = Fixture::new();
+    f.config.limits.history_page = 1;
+    f.config.limits.history_per_channel = 32;
+    let server = f.start().await;
+    let (port, proxy) = fault_proxy(&server, Fault::LoseSixthAfter).await;
+    let mut config = f.client(&server, "alice");
+    config.port = port;
+    write_private(
+        &f.dir.path().join("alice.toml"),
+        toml::to_string(&config).unwrap().as_bytes(),
+    )
+    .unwrap();
+    let mut human = client::connect(&f.client(&server, "human")).await.unwrap();
+    f.connect(&server).await;
+    let first = send(&mut human, "checkpoint before departure").await;
+    let checkpoint = format!("history #work after=msgid={}", first.tags["msgid"]);
+    eventually(
+        || f.ok(&["status", "trial"]),
+        |status| has_live_checkpoint(status, &checkpoint),
+    )
+    .await;
+    f.ok(&["read", "trial"]).await;
+    f.ok(&["disconnect", "trial"]).await;
+    for number in 1..7 {
+        send(&mut human, &format!("retained message {number}")).await;
+    }
+    let newest = send(&mut human, "retained message 7").await;
+    f.connect(&server).await;
+    let requests = proxy.history_requests.lock().unwrap().clone();
+    assert_eq!(
+        requests
+            .iter()
+            .map(|params| params[0].as_str())
+            .collect::<Vec<_>>(),
+        [
+            "LATEST", "AFTER", "AFTER", "AFTER", "AFTER", "AFTER", "AFTER", "LATEST"
+        ]
+    );
+    assert!(requests.iter().all(|params| params[3] == "1"));
+    let edge = format!("history #work after=msgid={}", newest.tags["msgid"]);
+    let status = f.ok(&["status", "trial"]).await;
+    assert!(status.contains(&edge), "{status}");
+    let transcript = f.ok(&["read", "trial", "--limit", "100"]).await;
+    assert_eq!(transcript.matches("! CATCHUP [").count(), 1, "{transcript}");
+    assert!(
+        transcript.contains("HISTORY_LOST") && transcript.contains("retained message 7"),
+        "{transcript}"
+    );
+    f.ok(&["disconnect", "trial"]).await;
+    f.connect(&server).await;
+    assert!(f.ok(&["status", "trial"]).await.contains(&edge));
     f.ok(&["disconnect", "trial"]).await;
     server.shutdown().await.unwrap();
 }

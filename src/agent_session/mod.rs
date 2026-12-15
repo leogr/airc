@@ -474,14 +474,17 @@ impl ShowWalk {
 
 struct WaitingShow {
     until: Instant,
-    msgid: String,
+    key: history::LookupKey,
     walk: ShowWalk,
     reply: oneshot::Sender<Response>,
 }
 
-/// The waiting show that requested exactly this msgid, if any.
-fn claim_lookup(showing: &mut Option<WaitingShow>, msgid: &str) -> Option<WaitingShow> {
-    showing.take_if(|pending| pending.msgid == msgid)
+/// Only the originating lookup can settle this step of a show.
+fn claim_lookup(
+    showing: &mut Option<WaitingShow>,
+    key: &history::LookupKey,
+) -> Option<WaitingShow> {
+    showing.take_if(|pending| pending.key == *key)
 }
 
 struct WaitingDelivery {
@@ -1244,7 +1247,10 @@ pub async fn worker(root: &Path, name: &str, config: &Path) -> Result<()> {
         // uses the saved followed channels.
         ensure!(state.identity == identity(&config)?, "session config changed; use a new session name to preserve old recovery state");
         state.upgrade(&config)?;
-        let startup = client::connect_named(&config, &state.startup_channels()).await?;
+        let registration_until = Instant::now() + Duration::from_secs(20);
+        let startup = tokio::time::timeout_at(registration_until, client::connect_named(&config))
+            .await
+            .context("connection/authentication timed out")??;
         let mut connection = startup.connection;
         ensure!(["message-tags", "account-tag", "echo-message", "batch", "draft/chathistory"].iter()
             .all(|cap| connection.capabilities.contains(*cap)), "named sessions need message-tags, account-tag, echo-message, batch and draft/chathistory");
@@ -1254,8 +1260,16 @@ pub async fn worker(root: &Path, name: &str, config: &Path) -> Result<()> {
         state.epoch = uuid::Uuid::new_v4().to_string();
         state.status = "connected; no automatic reconnect or resend".into();
         state.context(format!("connected as {}({}); epoch={}; history below is replay", config.nick, config.account, state.epoch));
-        state.start_channels(&startup.server_name, &startup.joined, &startup.refusals);
-        history::recover(&mut connection, &mut state, &startup.joined, &startup.server_name, name).await?;
+        let reads = client::ReadIds::new(connection.capabilities.contains(crate::protocol::READ_ID_CAP));
+        state.start_channels(&startup.server_name, reads);
+        let channels = state.startup_channels();
+        let buffered = tokio::time::timeout_at(
+            registration_until,
+            history::join_startup(&mut connection, &mut state, &channels, &startup.server_name, registration_until.into_std()),
+        )
+        .await
+        .context("connection/JOIN confirmation timed out")??;
+        history::recover(&mut connection, &mut state, &channels, &startup.server_name, name, buffered).await?;
         store.save(&state)?;
         match fs::remove_file(store.socket()) {
             Ok(()) => {}, Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}, Err(e) => return Err(e.into()),
@@ -1346,6 +1360,28 @@ impl ListenerPresence {
     }
 }
 
+fn expire_control(
+    state: &mut State,
+    store: &Storage,
+    control: &mut Option<WaitingControl>,
+) -> Result<bool> {
+    if control
+        .as_ref()
+        .is_none_or(|pending| Instant::now() < pending.until)
+    {
+        return Ok(false);
+    }
+    if let Some((_, text)) = state.timeout_query() {
+        let pending = control.take().expect("expired query");
+        store.save(state)?;
+        let _ = pending.reply.send(Response::error(text));
+        return Ok(false);
+    }
+    state.status = "channel control confirmation timed out; reconnect explicitly and inspect airc status; nothing was retried".into();
+    state.notice(state.status.clone());
+    Ok(true)
+}
+
 async fn serve(
     session: &str,
     store: &Storage,
@@ -1395,7 +1431,12 @@ async fn serve(
                     state.notice(state.status.clone());
                     break;
                 }
-                if availability.as_ref().is_some_and(|pending|
+                if expire_control(state, store, &mut control)? {
+                    break;
+                }
+                let previous_sequence = state.sequence();
+                let outcome = state.ingest_live(&message)?;
+                if outcome.ordinary && availability.as_ref().is_some_and(|pending|
                     message.command == pending.expected
                         && message.params.first().is_some_and(|nick| crate::protocol::fold(nick) == crate::protocol::fold(&state.nick))
                 ) {
@@ -1407,16 +1448,15 @@ async fn serve(
                     state.context(text.clone());
                     store.save(state)?;
                     let _ = pending.reply.send(Response::ok(format!("{text}\n")));
-                } else if availability.is_some()
+                } else if outcome.ordinary && availability.is_some()
                     && matches!(message.command.as_str(), "421" | "461")
                     && message.params.get(1).is_some_and(|command| command == "AWAY")
                 {
                     let pending = availability.take().unwrap();
                     let _ = pending.reply.send(Response::error(format!("availability rejected by server {}", message.command)));
                 }
-                let previous_sequence = state.sequence();
-                let (confirmed, settled) = state.ingest_live(&message);
-                if let Some((ok, text)) = settled
+                let confirmed = outcome.confirmed;
+                if let Some((ok, text)) = outcome.control
                     && let Some(pending) = control.take()
                 {
                     // Confirmation or refusal is durable before the IPC reply.
@@ -1427,7 +1467,10 @@ async fn serve(
                     let sent = sender.take().unwrap();
                     store.save(state)?;
                     let _ = sent.reply.send(Response::ok(format!("{}\n", safe(&state.outcome(&sent.token)))));
-                } else if let Some(pending) = &sender && client::rejects(&message, &pending.target) {
+                } else if let Some(pending) = &sender
+                    && outcome.ordinary
+                    && client::rejects(&message, &pending.target)
+                {
                     let sent = sender.take().unwrap();
                     state.set_outcome(&sent.token, format!("rejected by server {} {}", message.command, message.params.join(" ")));
                     store.save(state)?;
@@ -1588,11 +1631,12 @@ async fn serve(
                             let _ = call.reply.send(Response::error("another show is fetching history; retry after it finishes"));
                             continue;
                         }
+                        let until = Instant::now() + SHOW_TIMEOUT;
                         let mut walk = ShowWalk { remaining: depth, records: Vec::new(), bytes: 0, note: None };
                         match walk.advance(state, Some((reference, channel))) {
                             ShowStep::Done(response) => { let _ = call.reply.send(response); }
-                            ShowStep::Fetch { channel, msgid } => match state.begin_lookup(&channel, &msgid) {
-                                Ok(()) => showing = Some(WaitingShow { until: Instant::now() + SHOW_TIMEOUT, msgid, walk, reply: call.reply }),
+                            ShowStep::Fetch { channel, msgid } => match state.begin_lookup(&channel, &msgid, until.into_std()) {
+                                Ok(key) => showing = Some(WaitingShow { until, key, walk, reply: call.reply }),
                                 Err(e) => {
                                     walk.note = Some(format!("{}: {e}", reference::present(&msgid)));
                                     let _ = call.reply.send(walk.finish());
@@ -1664,6 +1708,10 @@ async fn serve(
                         }
                     }
                     Operation::Send { target, text, reply } => {
+                        if state.legacy_refusal_pending(&target) {
+                            let _ = call.reply.send(Response::error(format!("{target}: a previous setup or topic read is still pending; nothing was sent")));
+                            continue;
+                        }
                         if availability.is_some() || control.is_some() {
                             let _ = call.reply.send(Response::error("not sent: an availability update or channel control awaits confirmation"));
                             continue;
@@ -1724,24 +1772,34 @@ async fn serve(
                 presence.refresh(connection, consumer.is_some());
             }
         }
-        if let Some((msgid, found)) = state.take_lookup() {
-            // Only the show that asked for this msgid takes it; a result left by
-            // an interrupted or timed-out show is discarded.
-            if let Some(mut pending) = claim_lookup(&mut showing, &msgid) {
+        if showing
+            .as_ref()
+            .is_some_and(|show| show.reply.is_closed() || Instant::now() >= show.until)
+        {
+            let mut pending = showing.take().expect("expired show");
+            state.cancel_lookup(&pending.key);
+            pending.walk.note = Some(format!(
+                "{}: the history lookup did not finish in time",
+                reference::present(&pending.key.msgid)
+            ));
+            let _ = pending.reply.send(pending.walk.finish());
+        }
+        if let Some((key, found)) = state.take_lookup() {
+            if let Some(mut pending) = claim_lookup(&mut showing, &key) {
                 let next = match found {
                     Ok(message) => match state.render_context(&message) {
                         Some(text) => pending.walk.push(text),
                         None => {
                             pending.walk.note = Some(format!(
                                 "{}: the server returned no message record",
-                                reference::present(&pending.msgid)
+                                reference::present(&pending.key.msgid)
                             ));
                             None
                         }
                     },
                     Err(e) => {
                         pending.walk.note =
-                            Some(format!("{}: {e}", reference::present(&pending.msgid)));
+                            Some(format!("{}: {e}", reference::present(&pending.key.msgid)));
                         None
                     }
                 };
@@ -1750,8 +1808,8 @@ async fn serve(
                         let _ = pending.reply.send(response);
                     }
                     ShowStep::Fetch { channel, msgid } => {
-                        match state.begin_lookup(&channel, &msgid) {
-                            Ok(()) => showing = Some(WaitingShow { msgid, ..pending }),
+                        match state.begin_lookup(&channel, &msgid, pending.until.into_std()) {
+                            Ok(key) => showing = Some(WaitingShow { key, ..pending }),
                             Err(e) => {
                                 pending.walk.note =
                                     Some(format!("{}: {e}", reference::present(&msgid)));
@@ -1762,17 +1820,6 @@ async fn serve(
                 }
             }
             store.save(state)?; // References may have been assigned.
-        }
-        if showing
-            .as_ref()
-            .is_some_and(|s| s.reply.is_closed() || Instant::now() >= s.until)
-        {
-            let mut pending = showing.take().unwrap();
-            pending.walk.note = Some(format!(
-                "{}: the history lookup did not finish in time",
-                reference::present(&pending.msgid)
-            ));
-            let _ = pending.reply.send(pending.walk.finish());
         }
         if delivering.as_ref().is_some_and(|d| d.reply.is_closed()) {
             delivering = None;
@@ -1846,13 +1893,17 @@ async fn serve(
             state.notice(state.status.clone());
             break; // Prevent a late rejection being assigned to a later send.
         }
-        if control.as_ref().is_some_and(|c| Instant::now() >= c.until) {
-            state.status = "channel control confirmation timed out; reconnect explicitly and inspect airc status; nothing was retried".into();
-            state.notice(state.status.clone());
-            break; // A late reply must never settle a later control.
+        if expire_control(state, store, &mut control)? {
+            break;
         }
-        // Setup barriers and the single JOIN history request advance on events and ticks.
-        if let Some(request) = state.channel_tick(std::time::Instant::now())
+        // Setup and the single history request advance on events and ticks.
+        history::send_setup(
+            connection,
+            state,
+            std::time::Instant::now(),
+            sender.as_ref().map(|pending| pending.target.as_str()),
+        );
+        if let Some(request) = state.channel_tick(std::time::Instant::now(), connection.multiline)
             && connection.outbound.try_send(vec![request]).is_err()
         {
             state.history_unsent();
@@ -2203,18 +2254,25 @@ members = ["alice"]
     }
 
     #[test]
-    fn a_stale_lookup_result_never_answers_a_newer_show() {
+    fn a_stale_lookup_result_never_answers_a_newer_show_of_the_same_message() {
+        let key = history::LookupKey {
+            owner: 2,
+            channel: "#work".into(),
+            msgid: "same".into(),
+        };
+        let older = history::LookupKey {
+            owner: 1,
+            ..key.clone()
+        };
         let (reply, _received) = oneshot::channel();
         let mut showing = Some(WaitingShow {
             until: Instant::now() + SHOW_TIMEOUT,
-            msgid: "newer".into(),
+            key: key.clone(),
             walk: walk(1),
             reply,
         });
-        // A result for an interrupted show's msgid is discarded, not attributed.
-        assert!(claim_lookup(&mut showing, "older").is_none());
-        assert!(showing.is_some());
-        assert_eq!(claim_lookup(&mut showing, "newer").unwrap().msgid, "newer");
+        assert!(claim_lookup(&mut showing, &older).is_none());
+        assert_eq!(claim_lookup(&mut showing, &key).unwrap().key, key);
         assert!(showing.is_none());
     }
 

@@ -4,8 +4,9 @@ use crate::{
     config::Config,
     pins as pin_protocol,
     protocol::{
-        CATCH_UP, CATCH_UP_BEFORE, LISTENER_CAP, MAX_TAGS, Message, NICK_REGAIN, STATE_CHANGE_TAG,
-        fold, valid_channel, valid_nick,
+        CATCH_UP, CATCH_UP_BEFORE, LISTENER_CAP, MAX_TAGS, Message, NICK_REGAIN, READ_ID_CAP,
+        READ_ID_DEPENDENCIES, READ_ID_REPLY, READ_ID_REQUEST, STATE_CHANGE_TAG, fold,
+        valid_channel, valid_nick, valid_read_id,
     },
     store::{Ban, Departure, HistoryVisibility, Store, Trim, timestamp},
     system as system_protocol,
@@ -30,6 +31,12 @@ mod uploads;
 #[cfg(test)]
 mod catchup_tests;
 
+fn attach_read_id(message: &mut Message, read_id: Option<&str>) {
+    if let Some(value) = read_id {
+        message.tags.insert(READ_ID_REPLY.into(), value.into());
+    }
+}
+
 const CAPS: &[&str] = &[
     "sasl",
     "message-tags",
@@ -38,6 +45,7 @@ const CAPS: &[&str] = &[
     "batch",
     "echo-message",
     "draft/chathistory",
+    READ_ID_CAP,
     "cap-notify",
     "away-notify",
     LISTENER_CAP,
@@ -753,8 +761,17 @@ impl State {
         {
             client.checkpoint_departure = Some(client.active_departure);
         }
+        let read_id = self
+            .requested_read_id(id, &message)
+            .filter(|value| valid_read_id(value))
+            .map(str::to_owned);
         if self.command(id, message).is_err() {
-            self.numeric(id, "400", &["Request could not be completed"]);
+            self.read_numeric(
+                id,
+                "400",
+                &["Request could not be completed"],
+                read_id.as_deref(),
+            );
         }
     }
 
@@ -774,6 +791,7 @@ impl State {
                 "time" => c.caps.contains("server-time"),
                 "account" => c.caps.contains("account-tag"),
                 "batch" => c.caps.contains("batch"),
+                READ_ID_REPLY => c.caps.contains(READ_ID_CAP),
                 CATCH_UP_BEFORE => c.caps.contains(CATCH_UP) && c.caps.contains("batch"),
                 CONCAT => c.caps.contains(MULTILINE),
                 system_protocol::CHANNELS => system_protocol::channels_enabled(&c.caps),
@@ -804,11 +822,21 @@ impl State {
     }
 
     fn reply(&mut self, id: u64, command: &str, params: &[&str]) {
-        let mut m = Message::new(command, params.iter().copied());
-        m.prefix = Some(self.config.server_name.clone());
-        self.send(id, m);
+        self.read_reply(id, command, params, None);
     }
+
+    fn read_reply(&mut self, id: u64, command: &str, params: &[&str], read_id: Option<&str>) {
+        let mut message = Message::new(command, params.iter().copied());
+        message.prefix = Some(self.config.server_name.clone());
+        attach_read_id(&mut message, read_id);
+        self.send(id, message);
+    }
+
     fn numeric(&mut self, id: u64, code: &str, params: &[&str]) {
+        self.read_numeric(id, code, params, None);
+    }
+
+    fn read_numeric(&mut self, id: u64, code: &str, params: &[&str], read_id: Option<&str>) {
         let nick = self
             .clients
             .get(&id)
@@ -818,7 +846,7 @@ impl State {
             .to_owned();
         let mut p = vec![nick.as_str()];
         p.extend(params);
-        self.reply(id, code, &p);
+        self.read_reply(id, code, &p, read_id);
     }
     fn fail(&mut self, id: u64, command: &str, code: &str, target: &str, reason: &str) {
         self.reply(id, "FAIL", &[command, code, target, reason]);
@@ -865,6 +893,18 @@ impl State {
         }
     }
 
+    fn requested_read_id<'a>(&self, id: u64, message: &'a Message) -> Option<&'a str> {
+        let correlated = match message.command.as_str() {
+            "JOIN" | "NAMES" => true,
+            "TOPIC" => message.params.len() <= 1,
+            "CHATHISTORY" => message.params.first().is_none_or(|sub| sub != "TARGETS"),
+            _ => false,
+        };
+        (correlated && self.clients[&id].caps.contains(READ_ID_CAP))
+            .then(|| message.tags.get(READ_ID_REQUEST).map(String::as_str))
+            .flatten()
+    }
+
     fn command(&mut self, id: u64, m: Message) -> Result<()> {
         if m.command == "BATCH" || (m.command != "SYSTEM" && m.tags.contains_key("batch")) {
             if !self.clients[&id].registered {
@@ -882,6 +922,21 @@ impl State {
             );
         }
         let p = &m.params;
+        let read_id = self.requested_read_id(id, &m);
+        if read_id.is_some_and(|value| {
+            !valid_read_id(value)
+                || (matches!(m.command.as_str(), "JOIN" | "NAMES")
+                    && !matches!(p.as_slice(), [name] if !name.contains(',')))
+        }) {
+            self.fail(
+                id,
+                &m.command,
+                "INVALID_PARAMS",
+                "*",
+                "Invalid read request",
+            );
+            return Ok(());
+        }
         let required = match m.command.as_str() {
             "NICK" | "REGAIN" | "PASS" | "AUTHENTICATE" | "JOIN" | "PART" | "PING" | "NAMES"
             | "WHO" | "WHOIS" | "USERHOST" | "MODE" | "TOPIC" | "TAGMSG" | "KICK" => 1,
@@ -891,7 +946,7 @@ impl State {
         };
         if p.len() < required {
             if m.command != "NOTICE" {
-                self.numeric(id, "461", &[&m.command, "Not enough parameters"]);
+                self.read_numeric(id, "461", &[&m.command, "Not enough parameters"], read_id);
             }
             return Ok(());
         }
@@ -933,12 +988,12 @@ impl State {
             }
             "LISTENER" => self.listener(id, p),
             _ if !self.clients[&id].registered => {
-                self.numeric(id, "451", &["Register first"]);
+                self.read_numeric(id, "451", &["Register first"], read_id);
                 return Ok(());
             }
             "JOIN" => {
                 for name in p[0].split(',').take(128) {
-                    self.join(id, name);
+                    self.join(id, name, read_id);
                 }
             }
             "PART" => {
@@ -947,11 +1002,11 @@ impl State {
                 }
             }
             "PRIVMSG" | "NOTICE" | "TAGMSG" => self.chat(id, m)?,
-            "NAMES" => self.names(id, &p[0]),
+            "NAMES" => self.names(id, &p[0], read_id),
             "MODE" => self.mode(id, p)?,
-            "TOPIC" => self.topic(id, p)?,
+            "TOPIC" => self.topic(id, p, read_id)?,
             "KICK" => self.kick(id, p),
-            "CHATHISTORY" => self.history(id, p)?,
+            "CHATHISTORY" => self.history(id, p, read_id)?,
             "CATCHUP" => self.catchup(id, p),
             "PINS" => self.pins(id, &m),
             "SYSTEM" => self.system_publish(id, &m),
@@ -1152,7 +1207,11 @@ impl State {
                             caps.insert(cap.into());
                         }
                     }
-                    if (caps.contains(pin_protocol::CAP) && !pin_protocol::enabled(&caps))
+                    if (caps.contains(READ_ID_CAP)
+                        && !READ_ID_DEPENDENCIES
+                            .iter()
+                            .all(|dependency| caps.contains(*dependency)))
+                        || (caps.contains(pin_protocol::CAP) && !pin_protocol::enabled(&caps))
                         || (caps.contains(pin_protocol::READ_CAP)
                             && !pin_protocol::read_enabled(&caps))
                         || (caps.contains(system_protocol::CAP) && !system_protocol::enabled(&caps))
@@ -1247,11 +1306,11 @@ impl State {
         Ok(())
     }
 
-    fn join(&mut self, id: u64, name: &str) {
+    fn join(&mut self, id: u64, name: &str, read_id: Option<&str>) {
         let key = fold(name);
         let account = self.clients[&id].account.clone().unwrap();
         if !self.config.may_read(&account, &key) {
-            self.numeric(id, "403", &[name, "No accessible channel"]);
+            self.read_numeric(id, "403", &[name, "No accessible channel"], read_id);
             return;
         }
         let c = &self.channels[&key];
@@ -1259,7 +1318,7 @@ impl State {
             return;
         }
         if self.banned(id, &key) {
-            self.numeric(id, "474", &[name, "Cannot join channel (+b)"]);
+            self.read_numeric(id, "474", &[name, "Cannot join channel (+b)"], read_id);
             return;
         }
         let op = self
@@ -1277,7 +1336,9 @@ impl State {
         let topic = c.topic.clone();
         let mut m = Message::new("JOIN", [&name]);
         m.prefix = Some(self.prefix(id));
-        self.broadcast(peers.clone(), m);
+        self.broadcast(peers.iter().copied().filter(|peer| *peer != id), m.clone());
+        attach_read_id(&mut m, read_id);
+        self.send(id, m);
         if self.clients[&id].away.is_some() {
             self.notify_away(id, peers.iter().copied(), false);
         }
@@ -1288,14 +1349,18 @@ impl State {
             self.broadcast(peers, m);
         }
         if topic.is_empty() {
-            self.numeric(id, "331", &[&name, "No topic"]);
+            self.read_numeric(id, "331", &[&name, "No topic"], read_id);
         } else {
-            self.numeric(id, "332", &[&name, &topic]);
+            self.read_numeric(id, "332", &[&name, &topic], read_id);
         }
-        self.names(id, &name);
+        self.names(id, &name, read_id);
     }
 
     fn member(&mut self, id: u64, name: &str) -> bool {
+        self.read_member(id, name, None)
+    }
+
+    fn read_member(&mut self, id: u64, name: &str, read_id: Option<&str>) -> bool {
         if self
             .channels
             .get(&fold(name))
@@ -1303,7 +1368,7 @@ impl State {
         {
             true
         } else {
-            self.numeric(id, "442", &[name, "You are not on that channel"]);
+            self.read_numeric(id, "442", &[name, "You are not on that channel"], read_id);
             false
         }
     }
@@ -1350,8 +1415,8 @@ impl State {
             .remove(&id);
     }
 
-    fn names(&mut self, id: u64, name: &str) {
-        if !self.member(id, name) {
+    fn names(&mut self, id: u64, name: &str, read_id: Option<&str>) {
+        if !self.read_member(id, name, read_id) {
             return;
         }
         let c = &self.channels[&fold(name)];
@@ -1374,9 +1439,9 @@ impl State {
             })
             .collect::<Vec<_>>();
         for chunk in names.chunks(10) {
-            self.numeric(id, "353", &["=", &name, &chunk.join(" ")]);
+            self.read_numeric(id, "353", &["=", &name, &chunk.join(" ")], read_id);
         }
-        self.numeric(id, "366", &[&name, "End of NAMES"]);
+        self.read_numeric(id, "366", &[&name, "End of NAMES"], read_id);
     }
 
     fn chat(&mut self, id: u64, m: Message) -> Result<()> {
@@ -2113,8 +2178,8 @@ impl State {
         Ok(())
     }
 
-    fn topic(&mut self, id: u64, p: &[String]) -> Result<()> {
-        if !self.member(id, &p[0]) {
+    fn topic(&mut self, id: u64, p: &[String], read_id: Option<&str>) -> Result<()> {
+        if !self.read_member(id, &p[0], read_id) {
             return Ok(());
         }
         let key = fold(&p[0]);
@@ -2122,10 +2187,11 @@ impl State {
         let name = c.name.clone();
         if p.len() == 1 {
             let topic = c.topic.clone();
-            self.numeric(
+            self.read_numeric(
                 id,
                 if topic.is_empty() { "331" } else { "332" },
                 &[&name, &topic],
+                read_id,
             );
             return Ok(());
         }
@@ -2392,11 +2458,13 @@ impl State {
         self.numeric(id, "318", &[nick, "End of WHOIS"]);
     }
 
-    fn history(&mut self, id: u64, p: &[String]) -> Result<()> {
+    fn history(&mut self, id: u64, p: &[String], read_id: Option<&str>) -> Result<()> {
+        let fail = |server: &mut Self, code: &str, target: &str, reason: &str| {
+            server.read_reply(id, "FAIL", &["CHATHISTORY", code, target, reason], read_id);
+        };
         if !self.clients[&id].caps.contains("draft/chathistory") {
-            self.fail(
-                id,
-                "CHATHISTORY",
+            fail(
+                self,
                 "INVALID_PARAMS",
                 "*",
                 "Negotiate draft/chathistory first",
@@ -2410,13 +2478,7 @@ impl State {
         let expected = if sub == "BETWEEN" { 5 } else { 4 };
         if p.len() != expected || !["LATEST", "BEFORE", "AFTER", "AROUND", "BETWEEN"].contains(&sub)
         {
-            self.fail(
-                id,
-                "CHATHISTORY",
-                "INVALID_PARAMS",
-                "*",
-                "Invalid history request",
-            );
+            fail(self, "INVALID_PARAMS", "*", "Invalid history request");
             return Ok(());
         }
         let channel = fold(&p[1]);
@@ -2425,9 +2487,8 @@ impl State {
             .get(&channel)
             .is_some_and(|c| c.members.contains_key(&id))
         {
-            self.fail(
-                id,
-                "CHATHISTORY",
+            fail(
+                self,
                 "INVALID_TARGET",
                 &p[1],
                 "Join an authorized channel first",
@@ -2439,7 +2500,7 @@ impl State {
             .and_then(|s| s.parse::<usize>().ok())
             .filter(|n| *n > 0 && *n <= self.config.limits.history_page)
         else {
-            self.fail(id, "CHATHISTORY", "INVALID_PARAMS", &p[1], "Invalid limit");
+            fail(self, "INVALID_PARAMS", &p[1], "Invalid limit");
             return Ok(());
         };
         let selected = self.store.history_page(
@@ -2454,9 +2515,8 @@ impl State {
             Ok(rows) => rows,
             Err(e) if e.is::<rusqlite::Error>() => return Err(e),
             Err(e) => {
-                self.fail(
-                    id,
-                    "CHATHISTORY",
+                fail(
+                    self,
                     if e.to_string() == "history reference no longer retained" {
                         "HISTORY_LOST"
                     } else {
@@ -2501,7 +2561,7 @@ impl State {
             );
         }
         let name = self.channels[&channel].name.clone();
-        let batch = self.begin_batch(id, "chathistory", &name);
+        let batch = self.begin_read_batch(id, "chathistory", &name, read_id);
         let multiline = self.multiline(id);
         let mut pages = Vec::new();
         for mut message in messages {
@@ -2535,15 +2595,25 @@ impl State {
     }
 
     fn begin_batch(&mut self, id: u64, kind: &str, target: &str) -> Option<String> {
+        self.begin_read_batch(id, kind, target, None)
+    }
+
+    fn begin_read_batch(
+        &mut self,
+        id: u64,
+        kind: &str,
+        target: &str,
+        read_id: Option<&str>,
+    ) -> Option<String> {
         if !self.clients[&id].caps.contains("batch") {
             return None;
         }
         self.batch += 1;
         let batch = format!("h{}", self.batch);
         if target.is_empty() {
-            self.reply(id, "BATCH", &[&format!("+{batch}"), kind]);
+            self.read_reply(id, "BATCH", &[&format!("+{batch}"), kind], read_id);
         } else {
-            self.reply(id, "BATCH", &[&format!("+{batch}"), kind, target]);
+            self.read_reply(id, "BATCH", &[&format!("+{batch}"), kind, target], read_id);
         }
         Some(batch)
     }
@@ -2824,6 +2894,40 @@ mod tests {
             state.handle(Event::Message(1, Message::parse(line).unwrap()));
         }
         (state, output, directory)
+    }
+
+    #[test]
+    fn history_database_error_labels_the_private_400() {
+        let (mut state, mut wire, _dir) =
+            batch_state(&["CAP REQ :message-tags draft/chathistory airc.dev/read-id"]);
+        while wire.try_recv().is_ok() {}
+        state.store.execute_for_test("DROP TABLE messages").unwrap();
+        let request =
+            Message::parse("@+airc.dev/read-id=0000000000000001 CHATHISTORY LATEST #work * 1")
+                .unwrap();
+        state.input(1, request, chrono::Utc::now());
+        let reply = Message::parse(&wire.try_recv().unwrap()).unwrap();
+        assert_eq!(reply.command, "400");
+        assert_eq!(reply.tags[READ_ID_REPLY], "0000000000000001");
+        assert!(wire.try_recv().is_err());
+    }
+
+    #[test]
+    fn stored_history_split_can_exceed_the_original_multiline_component_limit() {
+        let tail = format!("{} {}{}", "a".repeat(299), "b".repeat(150), "c".repeat(450));
+        let body = format!("{}\n{tail}\n{tail}", vec!["x"; 4092].join("\n"));
+        let mut message = Message::new("PRIVMSG", ["#work", &body]);
+        message.prefix = Some("Nick!user@airc".into());
+        let rows = split_lines(&message);
+        assert_eq!(rows.len(), 4098);
+        for tail in rows[4092..].as_chunks::<3>().0 {
+            assert_eq!(tail[0], (format!("{} ", "a".repeat(299)), false));
+            assert_eq!(
+                tail[1],
+                (format!("{}{}", "b".repeat(150), "c".repeat(329)), true)
+            );
+            assert_eq!(tail[2], ("c".repeat(121), true));
+        }
     }
 
     #[test]

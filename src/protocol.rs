@@ -4,6 +4,19 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt};
 
+pub(crate) const READ_ID_CAP: &str = "airc.dev/read-id";
+pub(crate) const READ_ID_REQUEST: &str = "+airc.dev/read-id";
+pub(crate) const READ_ID_REPLY: &str = "airc.dev/read-id";
+pub(crate) const READ_ID_DEPENDENCIES: [&str; 3] = ["message-tags", "batch", "draft/chathistory"];
+
+pub(crate) fn valid_read_id(value: &str) -> bool {
+    value.len() == 16
+        && value != "0000000000000000"
+        && value
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
 pub const MAX_LINE: usize = 4608;
 pub const MAX_TAGS: usize = 4096;
 /// Capability that lets an authenticated, unregistered connection learn that

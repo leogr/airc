@@ -88,9 +88,11 @@ history, without proving that absent messages were never sent. [2](#source-2)
 [FACT] Channel access is the server ACL. A named session separates its
 followed preference, membership proven on the current connection, refusals and
 quarantine. Join, part and topic controls carry caller-generated operation IDs,
-need this connection's authenticated confirmation, refuse a topic query until
-the JOIN's end of NAMES and never retry or rejoin automatically; a KICK
-quarantines the channel until an explicit choice. [4](#source-4)
+need this connection's authenticated confirmation and never replay a control.
+Negotiated read IDs allow a separate topic query after confirmed membership.
+Older peers use the end of NAMES and drain a delayed read before continuing
+conflicting reads on that channel. A KICK quarantines the channel until an
+explicit choice. [4](#source-4)
 
 [DERIVED] Cooperative steering requires reading new participant messages before
 acting on an older view. A typing tag may inform a decision to wait, but cannot

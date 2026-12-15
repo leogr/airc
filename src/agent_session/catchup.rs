@@ -46,6 +46,13 @@ pub(super) struct Response {
 }
 
 impl Response {
+    pub fn unavailable() -> Self {
+        Self {
+            unavailable: true,
+            ..Self::default()
+        }
+    }
+
     /// Consume only this request's response. Other frames remain live traffic.
     pub fn ingest(&mut self, message: &Message, server: &str) -> Result<Option<bool>> {
         if message.prefix.as_deref() != Some(server) {

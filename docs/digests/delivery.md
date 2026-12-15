@@ -1,6 +1,6 @@
 # Named delivery and context lookup
 
-Verification: `3daeb431693375fbbb239b3a38049db967348950` and accompanying changes.
+Verification: `15830f98a3b3b6374eea3ad60102bd4d29b32219` and accompanying changes.
 
 [FACT] Named state supports a delivery record from version 3, with a
 separate cursor, loss summary, one pending batch at most and the last outcome.
@@ -60,7 +60,7 @@ and walks up to eight reply ancestors through retained records, else one
 correlated `CHATHISTORY AROUND <channel> msgid=<id> 1` per missing channel
 ancestor, claimed only by its requesting show; private ancestors are
 reported, never fetched. Lookups never enter the transcript or checkpoints, are
-refused while history is quarantined, report unretained messages and run one at
+bound to their originating show, report unretained messages and run one at
 a time.
 [3](#source-3) [5](#source-5) [8](#source-8)
 
@@ -112,7 +112,7 @@ environment, show gaps and wrapped stdout, with fake adapters and launchers. [6]
 2. <a id="source-2"></a> [src/agent_session/delivery.rs](../../src/agent_session/delivery.rs#L1-L961) — Batch, `Compact`, `Settings`, `Rendering`, header, `wrap` and tests.
 3. <a id="source-3"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L1451-L1602) — `serve` delivery and show operations; `revert_delivery` on delivery reply failure at L1827–1832.
 4. <a id="source-4"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L777-L1092) — `deliver`, `run_sink` and `ProcessGroup` include the group kill on drop at L1089. `ConsumerSettings` is at L196–213 and consumer status and refusals are at L326–371.
-5. <a id="source-5"></a> [src/agent_session/history.rs](../../src/agent_session/history.rs#L130-L154) — lookups; AROUND request at L213; test at L1275.
+5. <a id="source-5"></a> [src/agent_session/history.rs](../../src/agent_session/history.rs#L532-L581) — `lookup`, `take_lookup` and `cancel_lookup`. `dispatch` issues AROUND only with current membership and `observe` settles the exact key at close.
 6. <a id="source-6"></a> [src/agent_session/state.rs](../../src/agent_session/state.rs#L2496-L3002) — Delivery unit tests.
 7. <a id="source-7"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L3510-L4237) — delivery regressions; `subscribe` and consumer-settings tests at L3905–4237.
 8. <a id="source-8"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L3825-L3903) — show regression; `ShowWalk` and `claim_lookup` in `src/agent_session/mod.rs` at L378–492.

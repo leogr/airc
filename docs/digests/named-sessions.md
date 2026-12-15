@@ -1,6 +1,6 @@
 # Named agent sessions
 
-Verification: `3daeb431693375fbbb239b3a38049db967348950` and accompanying changes.
+Verification: `15830f98a3b3b6374eea3ad60102bd4d29b32219` and accompanying changes.
 
 [FACT] The existing Rust binary supports explicit connect/read/wait/send/status/
 disconnect commands alongside unchanged JSONL version 1. A spawned local Unix
@@ -67,15 +67,14 @@ uncertain text. Losing stdout does not authorize a resend. [2](#source-2)
 [4](#source-4)
 
 [FACT] Explicit reconnect queries AFTER saved channel msgids for channels it
-joined, bounded by six pages of at most twenty msgid-bearing messages per
-channel and twenty seconds overall. Only an empty page ends paging, because server pages can be byte-bounded.
-Fallback lines without msgids are ingested but neither counted nor used as
-anchors. The worker negotiates draft/multiline, so batches arrive assembled. Missing references are
-reported before a bounded LATEST window. Initial history, page caps and server
-errors are visible. Incoming live events during recovery are capped at 512;
-recovery deduplication survives eviction from the smaller reply-reference ring.
-History echoes can resolve saved uncertain receipts. Private messages and
-non-message events have no server catch-up. [5](#source-5) [4](#source-4)
+joined. Recovery accepts six pages per channel at the lower of 20 and the
+server's positive 005 limit, with a 20-second overall deadline. A lost
+reference allows one LATEST page within that budget; a stalled read can be
+replaced once per channel. Page records apply at close. Flat and assembled
+fallback pieces retain one header and are charged by bytes. Up to 512 live
+events buffer separately. Recovered exact-text echoes can resolve saved send
+receipts; synthesized fallback text cannot. DMs remain live-only.
+[5](#source-5) [4](#source-4)
 
 [FACT] Tests exercise real CLI processes, lost-output replay, duplicate text,
 read serialization, typing waits, permissions, killed workers/stale sockets, protocol mismatch,
@@ -117,8 +116,10 @@ that boundary and lists fetched mentions at or before it separately.
 
 [FACT] On catch-up-capable servers, fetched chat and SYSTEM records persist
 as readable `Recovered` history and are ineligible in every wake mode.
-Named recovery buffers live traffic through one CATCHUP response and
-records the actionable notice after replaying that traffic. Shared SYSTEM
+Registration and setup evidence are consumed before the live buffer. Named
+recovery buffers live traffic through one CATCHUP response and
+records the actionable notice after replaying that traffic. If that reply
+times out, the summary covers fetched history only. Shared SYSTEM
 IDs consolidate bodies while each channel advances its checkpoint.
 Servers without the capability use legacy replay.
 [4](#source-4) [11](#source-11) [21](#source-21) [24](#source-24)
@@ -141,7 +142,7 @@ waiter is armed before the reader consumes the marker.
 2. <a id="source-2"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L525-L1995) — process lifecycle, bounded IPC, readiness/reads/sends and failure reporting.
 3. <a id="source-3"></a> [src/agent_session/storage.rs](../../src/agent_session/storage.rs#L14-L152) — Ownership, native lock, bounded decode and durable publication.
 4. <a id="source-4"></a> [src/agent_session/state.rs](../../src/agent_session/state.rs#L30-L1360) — events with attention stamps, framing, confirmation matching, references, cursor, receipts and `readiness`.
-5. <a id="source-5"></a> [src/agent_session/history.rs](../../src/agent_session/history.rs#L626-L984) — `recover`, bounded paging and live staging. The overlap regression starts at L992.
+5. <a id="source-5"></a> [src/agent_session/history.rs](../../src/agent_session/history.rs#L1036-L1677) — `join_startup`, `recover`, bounded paging and `replay_live`. The basic overlap regression follows in the test module.
 6. <a id="source-6"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L398-L1626) — Named CLI, non-consuming wait/cancellation and network-fault scenarios.
 7. <a id="source-7"></a> [src/agent_session/state.rs](../../src/agent_session/state.rs#L1362-L2494) — state, identity, framing, control escaping at L2246, version-one upgrade at L2343 and fixed transcript at L2471.
 8. <a id="source-8"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L2102-L2194) — idle renewal (L2102), request strictness (L2136), and error and malformed-readiness handling (L2173).
@@ -155,15 +156,15 @@ waiter is armed before the reader consumes the marker.
 15. <a id="source-15"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L2698-L2905) — Topic wakes and a buffered live transition during reconnect. Server topic and away markers are in `src/server/core.rs:2105–2146` and L2275–2286.
 16. <a id="source-16"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L1311-L1347) — `ListenerPresence` and `serve` calls at L1712 and L1724.
 17. <a id="source-17"></a> [src/server/core.rs](../../src/server/core.rs#L2210-L2273) — Registration check, connection state and peer snapshots.
-18. <a id="source-18"></a> [src/client.rs](../../src/client.rs#L430-L462) — JOIN-time listener filter. The steady reader filters at L530–532 and `frontend_with_system` reports negotiation at L865.
+18. <a id="source-18"></a> [src/client.rs](../../src/client.rs#L457-L544) — Generic JOIN-time listener filtering at L476 and steady filtering at L522. `frontend_with_system` reports negotiation from L888.
 19. <a id="source-19"></a> [src/server/core/catchup.rs](../../src/server/core/catchup.rs#L150-L175) — `catchup_frames` reads the completed departure.
-20. <a id="source-20"></a> [src/server/core.rs](../../src/server/core.rs#L2470-L2481) — The same completed departure lookup in `history`.
-21. <a id="source-21"></a> [src/agent_session/history.rs](../../src/agent_session/history.rs#L480-L984) — logical fallback classification and named catch-up behavior.
+20. <a id="source-20"></a> [src/server/core.rs](../../src/server/core.rs#L2527-L2541) — `history` uses the same completed departure lookup.
+21. <a id="source-21"></a> [src/agent_session/history.rs](../../src/agent_session/history.rs#L197-L381) — Bounded multi-frame grouping and fallback text charging. `fetched_message` and `recover_inner` classify recovered rows.
 22. <a id="source-22"></a> [Storage and server lifecycle](storage.md#source-28) — checkpoint promotion.
 23. <a id="source-23"></a> [src/agent_session/catchup.rs](../../src/agent_session/catchup.rs#L133-L237) — `render`, report counts and older mentions.
-24. <a id="source-24"></a> [src/agent_session/state.rs](../../src/agent_session/state.rs#L429-L462) — `ingest_catchup_history` and `record_catchup` advance the saved-state version. `ingest_with` uses `Recovered` at L504–519 and L566–590. `validate` at L203–230 checks versions. `prepare_delivery` at L1139–1144 and `upgrade` at L1443–1448 preserve higher versions.
+24. <a id="source-24"></a> [src/agent_session/state.rs](../../src/agent_session/state.rs#L429-L462) — `ingest_recovery_row` and `record_catchup` advance the saved-state version. `ingest_classified` uses `Recovered` at L520–618. `validate` at L203–230 checks versions. `prepare_delivery` at L1139–1144 and `upgrade` at L1443–1448 preserve higher versions.
 
-25. <a id="source-25"></a> [src/agent_session/history.rs](../../src/agent_session/history.rs#L541-L984) — `RecoveryPages::system`, `recover_inner` and `replay_live`.
+25. <a id="source-25"></a> [src/agent_session/history.rs](../../src/agent_session/history.rs#L1132-L1677) — `RecoveryPages::system`, `recover_inner`, `recover_report` and `replay_live`.
 
 26. <a id="source-26"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L38-L395) — `Phase::run`, `cli_failure` and IRC receive diagnostics.
 27. <a id="source-27"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L1628-L1701) — `has_live_checkpoint` and the multiline recovery test.

@@ -92,7 +92,11 @@ pub fn join(lines: &[(String, bool)]) -> String {
 
 /// Byte size counted against `max-bytes`: text plus one byte per newline join.
 fn combined(lines: &[(String, bool)]) -> usize {
-    join(lines).len()
+    lines
+        .iter()
+        .enumerate()
+        .map(|(index, (line, concat))| line.len() + usize::from(index > 0 && !concat))
+        .sum()
 }
 
 /// Frames for one outbound batch. Client-only tags belong on the opener.
@@ -183,6 +187,7 @@ struct Open {
     opener: Message,
     command: Option<String>,
     lines: Vec<(String, bool)>,
+    bytes: usize,
     /// Set once the batch is invalid or over limits; its lines pass through.
     broken: bool,
 }
@@ -203,7 +208,26 @@ impl Assembler {
         }
     }
 
+    pub(crate) fn contains(&self, reference: &str) -> bool {
+        self.open.iter().any(|batch| batch.reference == reference)
+    }
+
+    pub(crate) fn has_open(&self) -> bool {
+        !self.open.is_empty()
+    }
+
     pub fn push(&mut self, message: Message) -> Vec<Message> {
+        let mut frames = Vec::new();
+        self.push_each(message, |frame| {
+            frames.push(frame);
+            true
+        });
+        frames
+    }
+
+    /// Hand each fallback frame to its consumer before allocating another.
+    /// A consumer may stop a spill when its retention budget is exhausted.
+    pub(crate) fn push_each(&mut self, message: Message, mut emit: impl FnMut(Message) -> bool) {
         if message.command == "BATCH" {
             let first = message.params.first().map(String::as_str).unwrap_or("");
             if let Some(reference) = first.strip_prefix('+')
@@ -216,35 +240,40 @@ impl Assembler {
                     opener: message,
                     command: None,
                     lines: Vec::new(),
+                    bytes: 0,
                     broken: false,
                 });
-                return Vec::new();
+                return;
             }
             if let Some(reference) = first.strip_prefix('-')
                 && let Some(n) = self.open.iter().position(|o| o.reference == reference)
             {
                 let open = self.open.remove(n);
                 if open.broken {
-                    return Vec::new();
+                    return;
                 }
                 if open.lines.is_empty() {
-                    return Vec::new();
+                    return;
                 }
-                return vec![assembled(&open)];
+                emit(assembled(&open));
+                return;
             }
-            return vec![message];
+            emit(message);
+            return;
         }
         let Some(n) = message
             .tags
             .get("batch")
             .and_then(|r| self.open.iter().position(|o| o.reference == *r))
         else {
-            return vec![message];
+            emit(message);
+            return;
         };
         let limits = self.limits;
         let open = &mut self.open[n];
         if open.broken {
-            return vec![fallback(&open.opener, &message, false)];
+            emit(fallback(&open.opener, &message, false));
+            return;
         }
         let concat = message.tags.contains_key(CONCAT);
         let valid = ["PRIVMSG", "NOTICE"].contains(&message.command.as_str())
@@ -252,18 +281,19 @@ impl Assembler {
             && open.command.as_ref().is_none_or(|c| *c == message.command)
             && fold(&message.params[0]) == fold(&open.opener.params[2])
             && open.lines.len() < limits.max_lines
-            && combined(&open.lines)
+            && open.bytes
                 + message.params[1].len()
                 + usize::from(!open.lines.is_empty() && !concat)
                 <= limits.max_bytes;
         if valid {
+            open.bytes += message.params[1].len() + usize::from(!open.lines.is_empty() && !concat);
             open.command = Some(message.command.clone());
             open.lines.push((message.params[1].clone(), concat));
-            return Vec::new();
+            return;
         }
         // Degrade: release what was buffered as fallback lines, then this line.
         open.broken = true;
-        let mut out = Vec::new();
+        let mut first = true;
         let command = open
             .command
             .clone()
@@ -271,11 +301,12 @@ impl Assembler {
         for (line, _) in std::mem::take(&mut open.lines) {
             let mut m = Message::new(&command, [open.opener.params[2].as_str(), line.as_str()]);
             m.prefix = open.opener.prefix.clone();
-            out.push(fallback(&open.opener, &m, out.is_empty()));
+            if !emit(fallback(&open.opener, &m, first)) {
+                return;
+            }
+            first = false;
         }
-        let first = out.is_empty();
-        out.push(fallback(&open.opener, &message, first));
-        out
+        emit(fallback(&open.opener, &message, first));
     }
 }
 

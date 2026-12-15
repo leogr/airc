@@ -389,8 +389,11 @@ Presence wake checks cover a live AWAY during reconnect history recovery
 beside an already-away JOIN snapshot, with messages and mentions subscribers.
 Channel tests cover idempotent join/part, refused and all-refused startup, KICK
 quarantine, a lost control reply followed by an identical invocation, an
-unconfirmed PART, delayed JOIN setup with a newer topic, sequential reload
-additions with removal refusal, injected staging failure and per-channel ACL
+unconfirmed PART, delayed JOIN setup with a newer topic, and a labelled TOPIC
+query while NAMES is still in flight. History unit cases exercise replacement
+after a partially received page, legacy drain, exact byte limits and flat
+and nested fallback with more than 4,096 frames. Channel tests also cover
+sequential reload additions with removal refusal, injected staging failure and per-channel ACL
 removal without account revocation. These are local fixtures, not VM checks.
 USERHOST tests cover authenticated identities, registration, case folding and
 the five-name bound.

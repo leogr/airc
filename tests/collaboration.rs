@@ -308,6 +308,82 @@ async fn catchup_history_distinguishes_same_millisecond_rows_even_when_a_mention
 }
 
 #[tokio::test]
+async fn read_id_cap_is_atomic_and_tags_only_the_requesting_connection() {
+    let mut fixture = Fixture::new();
+    fixture.config.server_name = format!("{}.example", "a".repeat(55));
+    fixture.config.limits.multiline_bytes = 1024 * 1024;
+    fixture.config.limits.multiline_lines = 4096;
+    fixture.config.limits.outbound_bytes = 64 * 1024 * 1024;
+    let server = fixture.start().await;
+    let mut human = Peer::login(&server, "human", true).await;
+    human.send("JOIN #work").await;
+    human.until("366").await;
+
+    let features = "message-tags batch draft/chathistory airc.dev/read-id";
+    let mut capable_peer = Peer::login_caps(&server, "bob", Some(features)).await;
+    capable_peer.send("JOIN #work").await;
+    capable_peer.until("366").await;
+    human.until("JOIN").await;
+    let nick = "a".repeat(24);
+    let mut alice = Peer::login_as(&server, "alice", &nick, Some(features)).await;
+    alice.send("CAP LS 302").await;
+    let offered = alice.until("CAP").await;
+    assert!(offered.params[2].contains("draft/multiline=max-bytes=1048576,max-lines=4096"));
+    assert!(offered.encode().unwrap().len() <= 512);
+    for dependency in ["message-tags", "batch", "draft/chathistory"] {
+        alice.send(&format!("CAP REQ :-{dependency}")).await;
+        assert_eq!(alice.until("CAP").await.params[1], "NAK");
+    }
+    let label = "0000000000000001";
+    for invalid_id in ["0000000000000000", "000000000000000A", "1"] {
+        alice
+            .send(&format!("@+airc.dev/read-id={invalid_id} JOIN #work"))
+            .await;
+        let failure = alice.until("FAIL").await;
+        assert_eq!(failure.params[..3], ["JOIN", "INVALID_PARAMS", "*"]);
+        assert!(!failure.tags.contains_key("airc.dev/read-id"));
+    }
+    alice
+        .send(&format!("@+airc.dev/read-id={label} JOIN #work,#other"))
+        .await;
+    let invalid = alice.until("FAIL").await;
+    assert_eq!(invalid.params[..3], ["JOIN", "INVALID_PARAMS", "*"]);
+    assert!(!invalid.tags.contains_key("airc.dev/read-id"));
+    alice
+        .send(&format!("@+airc.dev/read-id={label} JOIN #work"))
+        .await;
+    for command in ["JOIN", "331", "353", "366"] {
+        let frame = alice.until(command).await;
+        assert_eq!(frame.tags["airc.dev/read-id"], label, "{command}");
+    }
+    for peer in [&mut human, &mut capable_peer] {
+        let join = peer.until("JOIN").await;
+        assert_eq!(join.params[0], "#work");
+        assert!(!join.tags.contains_key("airc.dev/read-id"));
+    }
+
+    for (request, command) in [
+        ("TOPIC #work", "331"),
+        ("NAMES #work", "366"),
+        ("NAMES #other", "442"),
+        ("CHATHISTORY LATEST #other * 1", "FAIL"),
+        ("CHATHISTORY LATEST #work * 1", "BATCH"),
+    ] {
+        alice
+            .send(&format!("@+airc.dev/read-id={label} {request}"))
+            .await;
+        assert_eq!(
+            alice.until(command).await.tags["airc.dev/read-id"],
+            label,
+            "{request}"
+        );
+    }
+    let close = alice.until("BATCH").await;
+    assert!(!close.tags.contains_key("airc.dev/read-id"));
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn system_cap_requires_tags_time_and_batch_on_the_resulting_set() {
     let fixture = Fixture::new();
     let server = fixture.start().await;

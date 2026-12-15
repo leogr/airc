@@ -46,7 +46,7 @@ Capabilities: `sasl=PLAIN` (CAP 302), `message-tags`, `server-time`, `account-ta
 `draft/multiline=max-bytes=65536,max-lines=1024` (values from configuration;
 CAP 302 only), `airc.dev/nick-regain`, `airc.dev/channel-pins`,
 `airc.dev/channel-pin-reads`, `airc.dev/system-messages`, `airc.dev/listener` and
-`airc.dev/catch-up`. Capabilities are static;
+`airc.dev/catch-up` and `airc.dev/read-id`. Capabilities are static;
 REQ is atomic, and CAP 302 implicitly enables cap-notify. Tags are filtered per
 recipient's negotiated capabilities. The server replaces client-provided account,
 time and msgid tags; only `+` client-only tags are relayed. `+typing` is advisory;
@@ -371,6 +371,32 @@ BETWEEN, and the anchor with alternating neighbors for AROUND. A short page is
 therefore not the end: continue until an empty batch.
 Results are in ascending sequence order. JOIN/PART/MODE/typing events are not stored.
 
+### Correlated channel reads
+
+Negotiate `airc.dev/read-id` with `message-tags`, `batch` and
+`draft/chathistory`. CAP rejects any resulting set that leaves the extension
+enabled without these dependencies. Requests may carry
+`+airc.dev/read-id=0000000000000001`. The ID is exactly 16 lowercase hex
+digits and must be nonzero. Clients choose a fresh ID for each attempt on the
+connection. An invalid ID or a labelled multi-target JOIN or NAMES receives
+`FAIL <command> INVALID_PARAMS * :Invalid read request`.
+
+The server returns `airc.dev/read-id` privately on the requesting connection.
+
+| Request | Tagged reply |
+|---|---|
+| Single-channel JOIN | Self JOIN, topic snapshot, NAMES chunks and terminator, or the direct refusal |
+| TOPIC query or single-channel NAMES | Topic or NAMES numerics, including direct refusals |
+| Channel CHATHISTORY | Top-level history batch opener or terminal failure |
+
+Batch references still identify the enclosed replies. The closing frame and
+history rows use normal batch framing. Peer JOINs, live TOPIC changes, stored
+messages, CHATHISTORY TARGETS and CATCHUP carry no reply ID. Untagged requests
+retain their existing reply shape. See the [IRCv3 CAP](https://ircv3.net/specs/extensions/capability-negotiation),
+[message tags](https://ircv3.net/specs/extensions/message-tags),
+[batch](https://ircv3.net/specs/extensions/batch) and
+[history](https://ircv3.net/specs/extensions/chathistory#isupport-tokens) specs.
+
 The private deployment controller can archive and later restore a channel.
 An archive closes admission and sends ordinary IRC KICK messages with the
 reason `Channel archived`. Current participants can keep using their other
@@ -437,7 +463,8 @@ most 64 at a time before each stage or publication. Rows are never deduplicated.
 
 No server federation, services/NickServ, OPER administration, IRC-driven account
 creation, invitations, channel keys, DCC transport, client-batch types other
-than draft/multiline, labeled responses, chathistory-end tags or event-playback. UTF-8 is required. Topics are capped at 200
+than draft/multiline, general IRCv3 labeled-response support, chathistory-end
+tags or event-playback. UTF-8 is required. Topics are capped at 200
 bytes. Account changes require a server restart or the configured server-only
 [control reload](operations.md#managed-deployment-interfaces); IRC channel roles
 do not grant that authority. This profile is intended for

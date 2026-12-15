@@ -3,8 +3,8 @@ use crate::{
     multiline::{self, Assembler, Limits},
     pins,
     protocol::{
-        CATCH_UP, LISTENER_CAP, MAX_LINE, Message, NICK_REGAIN, fold, read_line, valid_channel,
-        valid_nick,
+        CATCH_UP, LISTENER_CAP, MAX_LINE, Message, NICK_REGAIN, READ_ID_CAP, READ_ID_DEPENDENCIES,
+        READ_ID_REPLY, READ_ID_REQUEST, fold, read_line, valid_channel, valid_nick,
     },
     system, transport,
 };
@@ -161,6 +161,23 @@ pub struct Connection {
     pub multiline: Option<Limits>,
     task: tokio::task::JoinHandle<()>,
 }
+#[cfg(test)]
+impl Connection {
+    pub(crate) fn test_transport() -> (Self, mpsc::Sender<Message>, mpsc::Receiver<Vec<Message>>) {
+        let (outbound, outgoing) = mpsc::channel(8);
+        let (incoming, inbound) = mpsc::channel(8);
+        let connection = Self {
+            outbound,
+            inbound,
+            capabilities: BTreeSet::new(),
+            server_name: "test.airc".into(),
+            multiline: None,
+            task: tokio::spawn(std::future::pending()),
+        };
+        (connection, incoming, outgoing)
+    }
+}
+
 impl Drop for Connection {
     fn drop(&mut self) {
         self.task.abort();
@@ -204,40 +221,40 @@ async fn connect_options(
     .map(|startup| startup.connection)
 }
 
-pub(crate) struct JoinRefusal {
-    pub channel: String,
-    pub code: String,
-    pub reason: String,
+/// One connection owns the sequence, including startup JOINs and later reads.
+#[derive(Default)]
+pub(crate) struct ReadIds(Option<u64>);
+
+impl ReadIds {
+    pub fn new(enabled: bool) -> Self {
+        Self(enabled.then_some(0))
+    }
+
+    pub fn enabled(&self) -> bool {
+        self.0.is_some()
+    }
+
+    pub fn label(&mut self, message: &mut Message) -> Result<Option<String>> {
+        let Some(last) = &mut self.0 else {
+            return Ok(None);
+        };
+        *last = last.checked_add(1).context("read request IDs exhausted")?;
+        let label = format!("{:016x}", *last);
+        message.tags.insert(READ_ID_REQUEST.into(), label.clone());
+        Ok(Some(label))
+    }
 }
 
 pub(crate) struct NamedStartup {
     pub connection: Connection,
     pub server_name: String,
-    pub joined: Vec<String>,
-    pub refusals: Vec<JoinRefusal>,
 }
 
-/// Named sessions may retain an authenticated connection when individual
-/// followed channels refuse JOIN. Generic JSONL startup remains strict.
 #[cfg(unix)]
-pub(crate) async fn connect_named(
-    config: &ClientConfig,
-    channels: &[String],
-) -> Result<NamedStartup> {
+pub(crate) async fn connect_named(config: &ClientConfig) -> Result<NamedStartup> {
     config.validate()?;
-    ensure!(
-        channels.len() <= 128 && channels.iter().all(|c| valid_channel(c)),
-        "invalid followed channels"
-    );
-    let unique = channels.iter().map(|c| fold(c)).collect::<BTreeSet<_>>();
-    ensure!(unique.len() == channels.len(), "duplicate followed channel");
     let token = config.token()?;
-    tokio::time::timeout(
-        Duration::from_secs(20),
-        open_connection(config, &token, true, false, true, channels, true),
-    )
-    .await
-    .context("connection/authentication timed out")?
+    open_connection(config, &token, true, false, true, &[], true).await
 }
 
 /// AIRC's authoritative connection prefix, not a display nick or client tag.
@@ -331,6 +348,7 @@ async fn open_connection(
                     system::CAP,
                     system::CHANNELS,
                     CATCH_UP,
+                    READ_ID_CAP,
                 ]
                 .into_iter()
                 .filter(|c| {
@@ -350,6 +368,8 @@ async fn open_connection(
                                 && has("server-time")
                                 && has("batch")))
                         && (*c != CATCH_UP || (partial && has("batch")))
+                        && (*c != READ_ID_CAP
+                            || (partial && READ_ID_DEPENDENCIES.iter().all(|cap| has(*cap))))
                         && has(c)
                 })
                 .collect::<Vec<_>>()
@@ -417,6 +437,14 @@ async fn open_connection(
             _ => {}
         }
     };
+    ensure!(
+        !capabilities.contains(READ_ID_CAP)
+            || (partial
+                && READ_ID_DEPENDENCIES
+                    .iter()
+                    .all(|cap| capabilities.contains(*cap))),
+        "invalid read-id capability acknowledgment"
+    );
     let negotiated = offered_multiline
         .filter(|_| capabilities.contains(multiline::CAP) && capabilities.contains("batch"));
     let mut assembler = negotiated.map(Assembler::new);
@@ -426,30 +454,20 @@ async fn open_connection(
         nick: config.nick.clone(),
         joined: BTreeMap::new(),
         history: None,
+        named: partial,
     };
     let account = config.account.clone();
     // Named sessions report their own flag but keep peer flags out of history,
     // notifications and counters. JSONL v1 never negotiates this extension.
     let listener_events = !partial && capabilities.contains(LISTENER_CAP);
     let mut startup = Vec::new();
-    let mut joined_channels = Vec::new();
-    let mut refusals = Vec::new();
-    for channel in channels {
-        // Named startup bounds each automatic JOIN setup; generic startup keeps
-        // only the aggregate connection timeout.
-        let until = tokio::time::Instant::now() + Duration::from_secs(10);
-        let mut self_joined = false;
+    // Generic JSONL startup retains the legacy JOIN/NAMES handshake.
+    for channel in channels.iter().filter(|_| !partial) {
         write_message(&mut writer, Message::new("JOIN", [channel])).await?;
         loop {
-            let read = read_line(&mut reader, MAX_LINE);
-            let line = if partial {
-                tokio::time::timeout_at(until, read)
-                    .await
-                    .context("channel JOIN setup timed out")??
-            } else {
-                read.await?
-            }
-            .context("connection closed while joining")?;
+            let line = read_line(&mut reader, MAX_LINE)
+                .await?
+                .context("connection closed while joining")?;
             let mut message = Message::parse(&line)?;
             if message.command == "PING" {
                 write_message(&mut writer, Message::new("PONG", message.params)).await?;
@@ -460,50 +478,23 @@ async fn open_connection(
             {
                 continue;
             }
-            let target = message
-                .params
-                .get(1)
-                .is_some_and(|name| fold(name) == fold(channel));
-            // Named setup also proves the numeric's server origin and recipient.
-            let numeric =
-                target && (!partial || server_numeric(&message, &server_name, &config.nick));
-            let refused = partial && numeric && matches!(message.command.as_str(), "403" | "474");
             ensure!(
-                (refused || message.command == "422" || !message.command.starts_with(['4', '5']))
+                (message.command == "422" || !message.command.starts_with(['4', '5']))
                     && message.command != "ERROR",
                 "channel join failed ({})",
                 message.command
             );
-            if refused {
-                // The session records the refusal; the raw numeric is not replayed.
-                refusals.push(JoinRefusal {
-                    channel: channel.clone(),
-                    code: message.command.clone(),
-                    reason: message.params.get(2).cloned().unwrap_or_default(),
-                });
-                break;
-            }
-            self_joined |= partial
-                && message.command == "JOIN"
-                && own_prefix(&message, &config.nick, &config.account)
+            let joined = message.command == "366"
                 && message
                     .params
-                    .first()
+                    .get(1)
                     .is_some_and(|name| fold(name) == fold(channel));
-            let joined = message.command == "366" && numeric;
-            ensure!(
-                !partial || !joined || self_joined,
-                "JOIN setup ended without an authentic self JOIN"
-            );
             match &mut assembler {
                 Some(assembler) => startup.extend(assembler.push(message)),
                 None => startup.push(message),
             }
             ensure!(startup.len() <= 512, "startup event buffer exceeded");
             if joined {
-                if partial {
-                    joined_channels.push(channel.clone());
-                }
                 break;
             }
         }
@@ -515,6 +506,7 @@ async fn open_connection(
     }
     let (pong, mut pongs) = mpsc::channel::<Message>(8);
     let origin = server_name.clone();
+    let expected_join = std::sync::Mutex::new(None::<ExpectedJoin>);
     let task = tokio::spawn(async move {
         let input = async {
             while let Ok(Some(line)) = read_line(&mut reader, MAX_LINE).await {
@@ -530,6 +522,17 @@ async fn open_connection(
                 if m.command == "LISTENER" && !listener_events {
                     continue;
                 }
+                if partial
+                    && m.command == "JOIN"
+                    && own_prefix(&m, &system_input.nick, &account)
+                    && expected_join
+                        .lock()
+                        .unwrap()
+                        .take_if(|expected| expected.matches(&m))
+                        .is_none()
+                {
+                    continue;
+                }
                 match system_input.observe(&mut m, &origin, &account) {
                     Ok(true) => {}
                     Ok(false) => continue,
@@ -540,9 +543,12 @@ async fn open_connection(
                         break;
                     }
                 }
+                // A named history collector owns the nested multiline state
+                // for its page. Retiring the page also drops its partial batches.
+                let nested = partial && m.command == "BATCH" && m.tags.contains_key("batch");
                 let events = match &mut assembler {
-                    Some(assembler) => assembler.push(m),
-                    None => vec![m],
+                    Some(assembler) if !nested => assembler.push(m),
+                    _ => vec![m],
                 };
                 for event in events {
                     if incoming.send(event).await.is_err() {
@@ -562,6 +568,11 @@ async fn open_connection(
                 };
                 let written = tokio::time::timeout(Duration::from_secs(30), async {
                     for message in frames {
+                        if partial && message.command == "JOIN" {
+                            let expected = ExpectedJoin::from_request(&message)
+                                .context("invalid named JOIN request")?;
+                            *expected_join.lock().unwrap() = Some(expected);
+                        }
                         write_message(&mut writer, message).await?;
                     }
                     Ok::<_, anyhow::Error>(())
@@ -578,15 +589,40 @@ async fn open_connection(
         connection: Connection {
             outbound,
             inbound,
-            capabilities,
             server_name: server_name.clone(),
             multiline: negotiated,
             task,
+            capabilities,
         },
         server_name,
-        joined: joined_channels,
-        refusals,
     })
+}
+
+struct ExpectedJoin {
+    channel: String,
+    label: Option<String>,
+}
+
+impl ExpectedJoin {
+    fn from_request(request: &Message) -> Option<Self> {
+        let [channel] = request.params.as_slice() else {
+            return None;
+        };
+        (request.command == "JOIN" && valid_channel(channel)).then(|| Self {
+            channel: fold(channel),
+            label: request.tags.get(READ_ID_REQUEST).cloned(),
+        })
+    }
+
+    fn matches(&self, reply: &Message) -> bool {
+        reply.command == "JOIN"
+            && reply.tags.get(READ_ID_REPLY) == self.label.as_ref()
+            && !reply.tags.contains_key("batch")
+            && reply
+                .params
+                .first()
+                .is_some_and(|channel| fold(channel) == self.channel)
+    }
 }
 
 /// Track confirmed membership before buffering so a compact mask is always
@@ -597,6 +633,7 @@ struct SystemInput {
     nick: String,
     joined: BTreeMap<String, String>,
     history: Option<(String, String)>,
+    named: bool,
 }
 
 impl SystemInput {
@@ -607,7 +644,9 @@ impl SystemInput {
                 ("BATCH", [start, kind, channel])
                     if from_server && kind == "chathistory" && valid_channel(channel) =>
                 {
-                    if let Some(id) = start.strip_prefix('+').filter(|id| !id.is_empty()) {
+                    if !self.named
+                        && let Some(id) = start.strip_prefix('+').filter(|id| !id.is_empty())
+                    {
                         self.history = Some((id.into(), fold(channel)));
                     }
                 }
@@ -667,16 +706,17 @@ impl SystemInput {
         }
         let record = system::record(message).context("GAP: invalid SYSTEM record")?;
         ensure!(
-            self.joined.contains_key(&fold(record.target)),
+            (self.named && batch.is_some()) || self.joined.contains_key(&fold(record.target)),
             "GAP: SYSTEM target is outside the confirmed JOIN set"
         );
         if let Some(batch) = batch {
             ensure!(
                 route.is_none()
-                    && self
-                        .history
-                        .as_ref()
-                        .is_some_and(|(id, name)| id == batch && name == &fold(record.target)),
+                    && (self.named
+                        || self
+                            .history
+                            .as_ref()
+                            .is_some_and(|(id, name)| id == batch && name == &fold(record.target))),
                 "GAP: SYSTEM history has invalid batch or routing"
             );
         } else {
@@ -2059,6 +2099,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn named_system_membership_requires_the_outbound_join_target_and_label() {
+        let join = Message::parse("@+airc.dev/read-id=0000000000000001 JOIN #a").unwrap();
+        let pending = ExpectedJoin::from_request(&join).unwrap();
+        for wrong in [
+            "@airc.dev/read-id=0000000000000001 :Alice!alice@airc JOIN #b",
+            ":Alice!alice@airc JOIN #a",
+            "@airc.dev/read-id=0000000000000002 :Alice!alice@airc JOIN #a",
+            "@airc.dev/read-id=0000000000000001;batch=h :Alice!alice@airc JOIN #a",
+            "@airc.dev/read-id=0000000000000001 :Alice!alice@airc TOPIC #a :wrong kind",
+        ] {
+            assert!(!pending.matches(&Message::parse(wrong).unwrap()));
+        }
+        let own =
+            Message::parse("@airc.dev/read-id=0000000000000001 :Alice!alice@airc JOIN #a").unwrap();
+        assert!(pending.matches(&own));
+    }
+
+    #[test]
     fn system_routing_uses_authenticated_wire_membership_in_order() {
         let mut input = SystemInput {
             enabled: true,
@@ -2066,6 +2124,7 @@ mod tests {
             nick: "Reader".into(),
             joined: BTreeMap::new(),
             history: None,
+            named: false,
         };
         let server = "test.airc";
         let consume = |input: &mut SystemInput, wire: &str| {

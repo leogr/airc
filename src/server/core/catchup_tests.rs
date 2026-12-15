@@ -99,7 +99,7 @@ fn queries(state: &mut State, id: u64, output: &mut mpsc::Receiver<String>) -> V
     drain(output);
     state.catchup(id, &[]);
     state
-        .history(id, &["LATEST", "#work", "*", "2"].map(String::from))
+        .history(id, &["LATEST", "#work", "*", "2"].map(String::from), None)
         .unwrap();
     drain(output)
 }

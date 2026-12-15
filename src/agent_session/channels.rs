@@ -6,8 +6,8 @@
 //! for explicit reconnect; membership is evidence from this connection alone.
 use super::history::{JoinHistory, Notice};
 use crate::{
-    client::{JoinRefusal, optional_text, own_prefix, server_numeric, topic_message},
-    protocol::{Message, fold, valid_channel},
+    client::{ReadIds, optional_text, own_prefix, server_numeric, topic_message},
+    protocol::{Message, READ_ID_REPLY, fold, valid_channel},
 };
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -127,17 +127,54 @@ pub(super) struct Pending {
     pub followed: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Setup {
-    /// Self JOIN observed; initial topic/NAMES end with a matching 366.
-    /// `newer` records an authenticated TOPIC since that JOIN.
-    Pending {
-        until: Instant,
-        newer: bool,
-    },
-    Complete,
-    /// The bounded setup ended without proof; topic queries stay refused.
-    Unknown,
+#[derive(Clone)]
+struct SetupRead {
+    label: Option<String>,
+    until: Instant,
+}
+
+impl SetupRead {
+    fn accepts(&self, message: &Message, now: Instant) -> bool {
+        message.tags.get(READ_ID_REPLY) == self.label.as_ref()
+            && (self.label.is_none() || now < self.until)
+    }
+}
+
+/// A JOIN snapshot has two terminal replies; either can be repaired separately.
+struct Setup {
+    topic: Option<SetupRead>,
+    names: Option<SetupRead>,
+    needs_topic: bool,
+    needs_names: bool,
+    probed_topic: bool,
+    probed_names: bool,
+    newer: bool,
+    warned: bool,
+}
+
+impl Setup {
+    fn complete(&self) -> bool {
+        !self.needs_topic && !self.needs_names
+    }
+
+    fn blocks_legacy_query(&self) -> bool {
+        self.topic.is_some()
+            || self.names.is_some()
+            || (self.needs_topic && !self.probed_topic)
+            || (self.needs_names && !self.probed_names)
+    }
+}
+
+fn topic_snapshot(message: &Message) -> Option<&str> {
+    match message.command.as_str() {
+        "331" if message.params.len() >= 2 => Some(""),
+        "332" => message
+            .params
+            .get(2)
+            .map(String::as_str)
+            .filter(|text| valid_topic(text)),
+        _ => None,
+    }
 }
 
 /// Evidence and identity of the live connection; never persisted.
@@ -148,7 +185,16 @@ pub(super) struct Live {
     pub account: String,
     /// Server name proven at registration; numerics must carry it.
     pub server: String,
-    pub setup: BTreeMap<String, Setup>,
+    setup: BTreeMap<String, Setup>,
+    // Earlier unlabelled JOIN/NAMES exchanges may outlive membership.
+    legacy_names: BTreeMap<String, usize>,
+    legacy_names_denial: BTreeSet<String>,
+    legacy_topics: BTreeSet<String>,
+    control_read: Option<String>,
+    control_topic_revision: Option<u64>,
+    topic_revisions: BTreeMap<String, u64>,
+    pub reads: ReadIds,
+    pub page_limit: Option<usize>,
     pub history: JoinHistory,
     /// Quiet membership/topic changes that still need saving.
     pub dirty: bool,
@@ -349,7 +395,10 @@ impl Channels {
     }
 
     fn room_for(&self, key: &str) -> bool {
-        let keys = self.keys();
+        let mut keys = self.keys();
+        keys.extend(self.live.legacy_names.keys().cloned());
+        keys.extend(self.live.legacy_topics.iter().cloned());
+        keys.extend(self.live.history.draining().cloned());
         keys.contains(key) || keys.len() < MAX_CHANNELS
     }
 
@@ -392,6 +441,8 @@ impl Channels {
     /// Its outcome is unknown; membership targets stay quarantined.
     pub fn interrupt(&mut self, why: &str) -> Option<String> {
         let pending = self.pending.take()?;
+        self.live.control_read = None;
+        self.live.control_topic_revision = None;
         let receipt = self
             .receipts
             .iter_mut()
@@ -449,33 +500,50 @@ impl Channels {
         };
     }
 
-    /// Record startup JOIN outcomes. Joined targets complete setup when the
-    /// buffered initial numerics are tracked; refusals keep the preference.
-    pub fn started(&mut self, joined: &[String], refusals: &[JoinRefusal]) -> Vec<String> {
-        for channel in joined {
-            let key = fold(channel);
-            self.set_presence(channel, Presence::Joined);
-            self.refusals.remove(&key);
-            self.live.setup.insert(
-                key,
-                Setup::Pending {
-                    until: Instant::now() + SETUP_TIMEOUT,
-                    newer: false,
-                },
-            );
+    pub fn startup_joined(&mut self, channel: &str, label: Option<String>, now: Instant) {
+        self.start_setup(channel, label, now + SETUP_TIMEOUT);
+    }
+
+    pub fn startup_refused(&mut self, channel: &str, code: &str, reason: &str) -> String {
+        self.refuse(channel, code, reason);
+        format!(
+            "{channel}: JOIN refused by server {code}: {}; follow preference kept, not joined",
+            bounded(reason, MAX_REASON)
+        )
+    }
+
+    fn start_setup(&mut self, channel: &str, label: Option<String>, until: Instant) {
+        let key = fold(channel);
+        self.set_presence(channel, Presence::Joined);
+        self.refusals.remove(&key);
+        let mut topic = Some(SetupRead {
+            label: label.clone(),
+            until,
+        });
+        let mut names = Some(SetupRead { label, until });
+        if !self.live.reads.enabled()
+            && (self.live.legacy_names.contains_key(&key) || self.live.legacy_topics.contains(&key))
+        {
+            // The new JOIN's unlabelled snapshot now overlaps an older exchange.
+            // Wait for all NAMES terminators before asking for fresh evidence.
+            let ends = self.live.legacy_names.entry(key.clone()).or_default();
+            *ends = ends.saturating_add(1);
+            topic = None;
+            names = None;
         }
-        refusals
-            .iter()
-            .map(|refusal| {
-                self.refuse(&refusal.channel, &refusal.code, &refusal.reason);
-                format!(
-                    "{}: JOIN refused by server {}: {}; follow preference kept, not joined",
-                    refusal.channel,
-                    refusal.code,
-                    bounded(&refusal.reason, MAX_REASON)
-                )
-            })
-            .collect()
+        self.live.setup.insert(
+            key,
+            Setup {
+                topic,
+                names,
+                needs_topic: true,
+                needs_names: true,
+                probed_topic: false,
+                probed_names: false,
+                newer: false,
+                warned: false,
+            },
+        );
     }
 
     fn set_presence(&mut self, channel: &str, state: Presence) {
@@ -514,7 +582,21 @@ impl Channels {
         let key = fold(channel);
         self.set_presence(channel, Presence::Absent);
         self.topics.remove(&key);
-        self.live.setup.remove(&key);
+        self.live.topic_revisions.remove(&key);
+        if let Some(setup) = self.live.setup.remove(&key)
+            && !self.live.reads.enabled()
+        {
+            if setup.names.is_some() {
+                if setup.probed_names {
+                    self.live.legacy_names_denial.insert(key.clone());
+                }
+                let ends = self.live.legacy_names.entry(key.clone()).or_default();
+                *ends = ends.saturating_add(1);
+            }
+            if setup.probed_topic && setup.topic.is_some() {
+                self.live.legacy_topics.insert(key.clone());
+            }
+        }
         self.live.history.cancel(&key)
     }
 
@@ -536,19 +618,18 @@ impl Channels {
     /// the authenticated prefix (nick and account) or the registered server.
     pub fn track(&mut self, m: &Message) -> (Change, Vec<Notice>) {
         let own = own_prefix(m, &self.live.nick, &self.live.account);
-        let numeric = server_numeric(m, &self.live.server, &self.live.nick);
+        if self.consume_read(m) {
+            return (Change::None, Vec::new());
+        }
         let at = |index: usize| m.params.get(index).filter(|c| valid_channel(c)).cloned();
         let mut notices = Vec::new();
         let change = match m.command.as_str() {
-            "JOIN" if own => match at(0) {
+            "JOIN" if own && self.control_read_matches(m) => match at(0) {
                 Some(channel) if !self.joined(&channel) && self.room_for(&fold(&channel)) => {
-                    self.set_presence(&channel, Presence::Joined);
-                    self.live.setup.insert(
-                        fold(&channel),
-                        Setup::Pending {
-                            until: Instant::now() + SETUP_TIMEOUT,
-                            newer: false,
-                        },
+                    self.start_setup(
+                        &channel,
+                        self.live.control_read.clone(),
+                        Instant::now() + SETUP_TIMEOUT,
                     );
                     Change::Joined(channel)
                 }
@@ -604,36 +685,7 @@ impl Channels {
             {
                 if let Some(channel) = at(0).filter(|c| self.joined(c)) {
                     self.set_topic(&channel, &m.params[1]);
-                    if let Some(Setup::Pending { newer, .. }) =
-                        self.live.setup.get_mut(&fold(&channel))
-                    {
-                        *newer = true;
-                    }
-                }
-                Change::None
-            }
-            // Initial JOIN topic: only before 366, and never over a newer TOPIC.
-            "331" | "332" if numeric => {
-                if let Some(channel) = at(1).filter(|c| {
-                    matches!(
-                        self.live.setup.get(&fold(c)),
-                        Some(Setup::Pending { newer: false, .. })
-                    )
-                }) {
-                    let text = match m.command.as_str() {
-                        "332" => m.params.get(2).map_or("", String::as_str),
-                        _ => "",
-                    };
-                    self.set_topic(&channel, text);
-                }
-                Change::None
-            }
-            "366" if numeric => {
-                if let Some(channel) = at(1)
-                    && let Some(setup) = self.live.setup.get_mut(&fold(&channel))
-                    && matches!(setup, Setup::Pending { .. })
-                {
-                    *setup = Setup::Complete;
+                    self.newer_topic(&channel);
                 }
                 Change::None
             }
@@ -642,38 +694,272 @@ impl Channels {
         (change, notices)
     }
 
-    /// Mark setups that missed their bound unknown; a late 366 cannot clear it.
-    pub fn expire(&mut self, now: Instant) -> Vec<String> {
-        let expired = self
-            .live
-            .setup
-            .iter_mut()
-            .filter(|(_, s)| matches!(s, Setup::Pending { until, .. } if now >= *until))
-            .map(|(key, setup)| {
-                *setup = Setup::Unknown;
-                key.clone()
-            })
-            .collect::<Vec<_>>();
-        expired
-            .into_iter()
-            .filter_map(|key| {
-                let channel = self.membership.get(&key)?.channel.clone();
-                self.topics.insert(
-                    key,
-                    Topic {
-                        channel: channel.clone(),
-                        epoch: self.live.epoch.clone(),
-                        known: false,
-                        text: String::new(),
-                    },
-                );
-                self.live.dirty = true;
-                Some(format!(
-                    "{channel}: JOIN setup did not end within {} s; topic and roster evidence are unknown and topic queries are refused until an explicit reconnect",
-                    SETUP_TIMEOUT.as_secs()
-                ))
-            })
-            .collect()
+    fn newer_topic(&mut self, channel: &str) {
+        let key = fold(channel);
+        let revision = self.live.topic_revisions.entry(key.clone()).or_default();
+        *revision = revision.saturating_add(1);
+        if let Some(setup) = self.live.setup.get_mut(&key) {
+            setup.newer = true;
+            setup.needs_topic = false;
+        }
+    }
+
+    fn pending_receipt(&self) -> Option<&Control> {
+        let pending = self.pending.as_ref()?;
+        self.receipts
+            .iter()
+            .find(|receipt| receipt.operation_id == pending.operation_id)
+    }
+
+    fn control_read_matches(&self, message: &Message) -> bool {
+        let Some(receipt) = self.pending_receipt() else {
+            return false;
+        };
+        if message.tags.get(READ_ID_REPLY) != self.live.control_read.as_ref() {
+            return false;
+        }
+        let channel = fold(&receipt.channel);
+        if message.command == "JOIN" {
+            return receipt.kind == Kind::Join
+                && own_prefix(message, &self.live.nick, &self.live.account)
+                && message
+                    .params
+                    .first()
+                    .is_some_and(|target| fold(target) == channel);
+        }
+        if !server_numeric(message, &self.live.server, &self.live.nick) {
+            return false;
+        }
+        let kind_matches = match receipt.kind {
+            Kind::Join => JOIN_REFUSALS.contains(&message.command.as_str()),
+            Kind::Topic if receipt.topic.is_none() => {
+                matches!(
+                    message.command.as_str(),
+                    "331" | "332" | "403" | "442" | "482"
+                )
+            }
+            _ => return false,
+        };
+        (message.command == "400" && self.live.control_read.is_some())
+            || (kind_matches
+                && message
+                    .params
+                    .get(1)
+                    .is_some_and(|target| fold(target) == channel))
+    }
+
+    /// Keep a private reply with its owner. A stale label or setup terminal
+    /// must never reach normal wake handling or the pending send's matcher.
+    pub fn consume_read(&mut self, message: &Message) -> bool {
+        let tagged = message.tags.contains_key(READ_ID_REPLY);
+        if tagged && self.control_read_matches(message) {
+            return false;
+        }
+        if message.command == "JOIN" && own_prefix(message, &self.live.nick, &self.live.account) {
+            return !self.control_read_matches(message);
+        }
+        let numeric = server_numeric(message, &self.live.server, &self.live.nick);
+        let command = message.command.as_str();
+        let field = if command == "353" { 2 } else { 1 };
+        if numeric
+            && matches!(command, "331" | "332" | "353" | "366" | "403" | "442")
+            && let Some(channel) = message
+                .params
+                .get(field)
+                .filter(|channel| valid_channel(channel))
+            && self.setup_reply(channel, message, Instant::now())
+        {
+            return true;
+        }
+        tagged
+    }
+
+    fn setup_reply(&mut self, channel: &str, message: &Message, now: Instant) -> bool {
+        let key = fold(channel);
+        let command = message.command.as_str();
+        let denied = matches!(command, "403" | "442");
+        let tagged = message.tags.contains_key(READ_ID_REPLY);
+        if !tagged && !self.live.reads.enabled() {
+            if matches!(command, "331" | "332" | "403" | "442")
+                && self.live.legacy_topics.remove(&key)
+            {
+                return true;
+            }
+            if let Some(ends) = self.live.legacy_names.get_mut(&key) {
+                if command == "366" || (denied && self.live.legacy_names_denial.remove(&key)) {
+                    *ends -= 1;
+                    if *ends == 0 {
+                        self.live.legacy_names.remove(&key);
+                        self.live.legacy_names_denial.remove(&key);
+                    }
+                    return true;
+                }
+                if matches!(command, "331" | "332" | "353") {
+                    return true;
+                }
+            }
+        }
+        let Some(setup) = self.live.setup.get_mut(&key) else {
+            return false;
+        };
+        let matches_topic = setup
+            .topic
+            .as_ref()
+            .is_some_and(|read| read.accepts(message, now));
+        let matches_names = setup
+            .names
+            .as_ref()
+            .is_some_and(|read| read.accepts(message, now));
+        let mut value = None;
+        let mut consumed = false;
+        if matches_topic
+            && (matches!(command, "331" | "332") || (denied && (tagged || setup.probed_topic)))
+        {
+            if let Some(text) = topic_snapshot(message) {
+                setup.needs_topic = false;
+                if !setup.newer {
+                    value = Some(text);
+                }
+            }
+            setup.topic = None;
+            setup.probed_topic |= denied;
+            consumed = true;
+        }
+        if matches_names && (command == "366" || (denied && (tagged || setup.probed_names))) {
+            setup.names = None;
+            setup.needs_names = denied;
+            setup.probed_names |= denied;
+            // An unlabelled topic snapshot would precede the terminal 366.
+            if !self.live.reads.enabled() && !setup.probed_topic {
+                setup.topic = None;
+            }
+            consumed = true;
+        }
+        if let Some(text) = value {
+            self.set_topic(channel, text);
+        }
+        consumed || (command == "353" && matches_names)
+    }
+
+    pub fn legacy_refusal_pending(&self, channel: &str) -> bool {
+        let key = fold(channel);
+        !self.live.reads.enabled()
+            && (self.live.legacy_topics.contains(&key)
+                || self.live.legacy_names_denial.contains(&key)
+                || self.live.setup.get(&key).is_some_and(|setup| {
+                    (setup.probed_topic && setup.topic.is_some())
+                        || (setup.probed_names && setup.names.is_some())
+                }))
+    }
+
+    /// Issue only missing setup reads. Active legacy exchanges retain their
+    /// terminal matcher even after their diagnostic deadline.
+    pub fn setup_tick(
+        &mut self,
+        now: Instant,
+        sending_to: Option<&str>,
+    ) -> (Vec<Message>, Vec<String>) {
+        let pending = self.pending_receipt().map(|receipt| fold(&receipt.channel));
+        let sending_to = sending_to.map(fold);
+        let mut requests = Vec::new();
+        let mut notices = Vec::new();
+        for (key, setup) in &mut self.live.setup {
+            if setup.complete() && setup.topic.is_none() && setup.names.is_none() {
+                continue;
+            }
+            let Some(membership) = self.membership.get(key) else {
+                continue;
+            };
+            let channel = &membership.channel;
+            let delayed = [&setup.topic, &setup.names]
+                .iter()
+                .any(|read| read.as_ref().is_some_and(|read| now >= read.until));
+            if delayed && !setup.warned && !setup.complete() {
+                setup.warned = true;
+                notices.push(format!("{channel}: JOIN setup incomplete"));
+            }
+            if self.live.reads.enabled() {
+                // Both replies from the initial JOIN share one read ID.
+                // Any missing snapshot remains eligible for exactly one probe.
+                for read in [&mut setup.topic, &mut setup.names] {
+                    if read.as_ref().is_some_and(|read| now >= read.until) {
+                        *read = None;
+                    }
+                }
+            } else if self.live.legacy_names.contains_key(key)
+                || self.live.legacy_topics.contains(key)
+                || setup.names.is_some()
+                || setup.topic.is_some()
+                || pending.as_ref() == Some(key)
+                || sending_to.as_ref() == Some(key)
+            {
+                continue;
+            }
+            for (command, missing, probed, waiting) in [
+                (
+                    "TOPIC",
+                    setup.needs_topic,
+                    &mut setup.probed_topic,
+                    &mut setup.topic,
+                ),
+                (
+                    "NAMES",
+                    setup.needs_names,
+                    &mut setup.probed_names,
+                    &mut setup.names,
+                ),
+            ] {
+                if missing && !*probed && waiting.is_none() {
+                    *probed = true;
+                    let mut request = Message::new(command, [channel]);
+                    if let Ok(label) = self.live.reads.label(&mut request) {
+                        *waiting = Some(SetupRead {
+                            label,
+                            until: now + SETUP_TIMEOUT,
+                        });
+                        requests.push(request);
+                    }
+                    if !self.live.reads.enabled() {
+                        break;
+                    }
+                }
+            }
+        }
+        (requests, notices)
+    }
+
+    pub fn dispatch_history(
+        &mut self,
+        now: Instant,
+        multiline: Option<crate::multiline::Limits>,
+    ) -> (Option<Message>, Vec<Notice>) {
+        let live = &mut self.live;
+        let membership = &self.membership;
+        let epoch = &live.epoch;
+        live.history.dispatch(
+            now,
+            &mut live.reads,
+            live.page_limit.unwrap_or(super::history::JOIN_PAGE),
+            multiline,
+            |channel| {
+                membership.get(channel).is_some_and(|record| {
+                    record.epoch == *epoch && record.state == Presence::Joined
+                })
+            },
+        )
+    }
+
+    pub fn setup_unsent(&mut self, request: &Message) {
+        if let Some(channel) = request.params.first()
+            && let Some(setup) = self.live.setup.get_mut(&fold(channel))
+        {
+            if request.command == "TOPIC" {
+                setup.topic = None;
+            } else {
+                setup.names = None;
+            }
+            setup.warned = true;
+        }
     }
 
     /// Bind a control to its operation ID, deciding it locally when possible.
@@ -736,27 +1022,46 @@ impl Channels {
                     Outcome::Refused,
                     format!("not sent: not joined to {channel} on this connection"),
                 )),
-                (Kind::Topic, _) if request.topic.is_none() => match self.live.setup.get(&key) {
-                    Some(Setup::Pending { .. }) => Some((
+                (_, _) if self.legacy_refusal_pending(&channel) => Some((
+                    Outcome::Refused,
+                    format!(
+                        "not sent: a previous setup or topic read for {channel} is still pending"
+                    ),
+                )),
+                (Kind::Topic, _)
+                    if request.topic.is_none()
+                        && !self.live.reads.enabled()
+                        && (self.live.legacy_topics.contains(&key)
+                            || self.live.legacy_names.contains_key(&key)
+                            || self
+                                .live
+                                .setup
+                                .get(&key)
+                                .is_some_and(Setup::blocks_legacy_query)) =>
+                {
+                    Some((
                         Outcome::Refused,
                         format!(
-                            "not sent: JOIN setup for {channel} is still pending; a topic query waits for its end of NAMES"
+                            "not sent: a previous setup or topic read for {channel} is still pending"
                         ),
-                    )),
-                    Some(Setup::Unknown) => Some((
-                        Outcome::Refused,
-                        format!(
-                            "not sent: JOIN setup for {channel} did not complete; topic queries are refused until an explicit reconnect"
-                        ),
-                    )),
-                    _ => None,
-                },
+                    ))
+                }
                 _ => None,
             }
         };
-        let message = match decided {
-            None => Some(request.message()?),
-            Some(_) => None,
+        let (message, label) = match decided {
+            None => {
+                let mut message = request.message()?;
+                let label = if request.kind == Kind::Join
+                    || (request.kind == Kind::Topic && request.topic.is_none())
+                {
+                    self.live.reads.label(&mut message)?
+                } else {
+                    None
+                };
+                (Some(message), label)
+            }
+            Some(_) => (None, None),
         };
         let (outcome, detail) = decided.unwrap_or((
             Outcome::Pending,
@@ -797,6 +1102,10 @@ impl Channels {
             ));
         };
         // The intent is saved before any network write; a refusal restores it.
+        self.live.control_read = label;
+        self.live.control_topic_revision = (request.kind == Kind::Topic
+            && message.params.len() == 1)
+            .then(|| self.live.topic_revisions.get(&key).copied().unwrap_or(0));
         self.pending = Some(Pending {
             operation_id: id,
             followed: self.is_followed(&key),
@@ -819,6 +1128,8 @@ impl Channels {
 
     fn settle(&mut self, outcome: Outcome, detail: String) -> Option<(bool, String)> {
         let pending = self.pending.take()?;
+        self.live.control_read = None;
+        self.live.control_topic_revision = None;
         let receipt = self
             .receipts
             .iter_mut()
@@ -842,10 +1153,40 @@ impl Channels {
         ))
     }
 
+    /// An unanswered read releases the user-control slot without closing IRC.
+    pub fn timeout_query(&mut self) -> Option<(bool, String)> {
+        self.end_query("topic query timed out", false)
+    }
+
+    pub fn cancel_absent_query(&mut self) -> Option<(bool, String)> {
+        self.end_query("topic query canceled; channel is no longer joined", true)
+    }
+
+    fn end_query(&mut self, reason: &str, only_absent: bool) -> Option<(bool, String)> {
+        let pending = self.pending.as_ref()?;
+        let receipt = self
+            .receipts
+            .iter()
+            .find(|r| r.operation_id == pending.operation_id)?;
+        if receipt.kind != Kind::Topic
+            || receipt.topic.is_some()
+            || (only_absent && self.joined(&receipt.channel))
+        {
+            return None;
+        }
+        if !self.live.reads.enabled() {
+            self.live.legacy_topics.insert(fold(&receipt.channel));
+        }
+        self.settle(Outcome::Uncertain, reason.into())
+    }
+
     /// Settle the pending control if this event is its correlated outcome.
     /// Call after `track`, which records the membership change itself.
     pub fn resolve(&mut self, m: &Message) -> Option<(bool, String)> {
         let pending = self.pending.as_ref()?;
+        if m.tags.get(READ_ID_REPLY) != self.live.control_read.as_ref() {
+            return None;
+        }
         let receipt = self
             .receipts
             .iter()
@@ -893,19 +1234,24 @@ impl Channels {
                 self.settle(Outcome::Refused, format!("{detail}; now absent"))
             }
             Kind::Topic if topic.is_none() && numeric && matches!(command, "331" | "332") => {
-                let text = match command {
-                    "332" => m.params.get(2).cloned().unwrap_or_default(),
-                    _ => String::new(),
+                let returned = topic_snapshot(m)?;
+                let current = self.live.topic_revisions.get(&key).copied().unwrap_or(0);
+                let text = if self.live.control_topic_revision == Some(current) {
+                    self.set_topic(&channel, returned);
+                    self.newer_topic(&channel);
+                    returned
+                } else {
+                    self.topics
+                        .get(&key)
+                        .filter(|topic| topic.known)
+                        .map_or(returned, |topic| topic.text.as_str())
                 };
-                self.set_topic(&channel, &text);
-                self.settle(
-                    Outcome::Confirmed,
-                    if text.is_empty() {
-                        format!("no topic is set for {channel}")
-                    } else {
-                        format!("topic for {channel}: {}", bounded(&text, MAX_TOPIC))
-                    },
-                )
+                let detail = if text.is_empty() {
+                    format!("no topic is set for {channel}")
+                } else {
+                    format!("topic for {channel}: {}", bounded(text, MAX_TOPIC))
+                };
+                self.settle(Outcome::Confirmed, detail)
             }
             Kind::Topic
                 if own
@@ -921,6 +1267,14 @@ impl Channels {
                         "topic {} for {channel}",
                         if cleared { "cleared" } else { "set" }
                     ),
+                )
+            }
+            Kind::Topic | Kind::Join
+                if server && command == "400" && self.live.control_read.is_some() =>
+            {
+                self.settle(
+                    Outcome::Refused,
+                    "server could not complete the request".into(),
                 )
             }
             Kind::Topic if numeric && matches!(command, "403" | "442" | "482") => {
@@ -966,9 +1320,9 @@ impl Channels {
                 });
                 if presence == Presence::Joined {
                     line.push_str(match self.live.setup.get(&key) {
-                        Some(Setup::Pending { .. }) => "; setup pending",
-                        Some(Setup::Unknown) => "; setup unknown",
-                        Some(Setup::Complete) => "; setup complete",
+                        Some(setup) if setup.complete() => "; setup complete",
+                        Some(setup) if setup.warned => "; setup unknown",
+                        Some(_) => "; setup pending",
                         None => "",
                     });
                     if let Some(history) = self.live.history.status(&key) {
@@ -1286,7 +1640,7 @@ mod tests {
             c.topics["#work"].text, "T1 newer",
             "366 does not reset newer evidence"
         );
-        assert_eq!(c.live.setup["#work"], Setup::Complete);
+        assert!(c.live.setup["#work"].complete());
         // After the barrier, a query is sent and only a matching numeric settles it.
         let id = "3".repeat(32);
         assert_eq!(
@@ -1301,8 +1655,8 @@ mod tests {
             assert!(observe(&mut c, &wrong).is_none());
         }
         let (ok, text) = observe(&mut c, &server("332 Alice #work :T2 current")).unwrap();
-        assert!(ok && text.contains("T2 current"), "{text}");
-        assert_eq!(c.topics["#work"].text, "T2 current");
+        assert!(ok && text.contains("unsolicited update"), "{text}");
+        assert_eq!(c.topics["#work"].text, "unsolicited update");
     }
 
     #[test]
@@ -1316,26 +1670,211 @@ mod tests {
         assert!(observe(&mut c, &from("Alice2!alice@airc", "TOPIC #work :")).is_none());
         let (ok, text) = observe(&mut c, &me("TOPIC #work :")).unwrap();
         assert!(ok && text.contains("cleared"), "{text}");
-        assert!(matches!(c.live.setup["#work"], Setup::Pending { .. }));
+        assert!(!c.live.setup["#work"].complete());
     }
 
     #[test]
-    fn setup_timeout_marks_evidence_unknown_and_a_late_terminator_cannot_clear_it() {
+    fn legacy_setup_timeout_releases_its_topic_barrier_on_the_late_terminator() {
         let mut c = live();
         join(&mut c, A, "#work");
-        let notices = c.expire(Instant::now() + SETUP_TIMEOUT);
-        assert_eq!(notices.len(), 1, "{notices:?}");
-        assert!(!c.topics["#work"].known);
+        let (reads, notices) = c.setup_tick(Instant::now() + SETUP_TIMEOUT, None);
+        assert!(reads.is_empty());
+        assert_eq!(notices.len(), 1);
+        assert!(c.live.setup["#work"].warned && !c.live.setup["#work"].complete());
         c.track(&server("332 Alice #work :late"));
         c.track(&server("366 Alice #work :End of NAMES"));
-        assert_eq!(c.live.setup["#work"], Setup::Unknown);
-        assert!(!c.topics["#work"].known);
-        let (ok, text) = done(&mut c, request(B, Kind::Topic, "#work", None));
-        assert!(!ok && text.contains("did not complete"), "{text}");
-        assert!(
-            c.joined("#work"),
-            "missing setup data does not imply absence"
+        assert!(c.live.setup["#work"].complete());
+        assert_eq!(c.topics["#work"].text, "late");
+        assert_eq!(
+            send(&mut c, request(B, Kind::Topic, "#work", None)).params,
+            ["#work"]
         );
+    }
+
+    #[test]
+    fn labelled_join_and_topic_reads_use_separate_labels_and_preserve_newer_evidence() {
+        let mut c = live();
+        c.live.reads = ReadIds::new(true);
+        let join = send(&mut c, request(A, Kind::Join, "#work", None));
+        let id = &join.tags[crate::protocol::READ_ID_REQUEST];
+        let labelled = |raw: &str, id: &str| {
+            let mut message = server(raw);
+            message.tags.insert(READ_ID_REPLY.into(), id.into());
+            message
+        };
+        let mut self_join = me("JOIN #work");
+        self_join.tags.insert(READ_ID_REPLY.into(), id.clone());
+        assert!(observe(&mut c, &self_join).unwrap().0);
+        let query = send(&mut c, request(B, Kind::Topic, "#work", None));
+        let query_id = &query.tags[crate::protocol::READ_ID_REQUEST];
+        assert_ne!(id, query_id);
+        assert!(observe(&mut c, &labelled("332 Alice #work :initial topic", id)).is_none());
+        assert!(
+            observe(
+                &mut c,
+                &labelled("332 Alice #other :wrong target", query_id)
+            )
+            .is_none()
+        );
+        assert!(
+            observe(&mut c, &labelled("332 Alice #work :newer query", query_id))
+                .unwrap()
+                .0
+        );
+        let (probes, _) = c.setup_tick(Instant::now() + SETUP_TIMEOUT, None);
+        assert_eq!(probes.len(), 1, "only the missing NAMES reply needs repair");
+        assert_eq!(probes[0].command, "NAMES");
+        c.track(&labelled("366 Alice #work :obsolete", id));
+        assert!(!c.live.setup["#work"].complete());
+        let probe_id = &probes[0].tags[crate::protocol::READ_ID_REQUEST];
+        c.track(&labelled("366 Alice #work :names", probe_id));
+        assert!(c.live.setup["#work"].complete());
+        assert_eq!(c.topics["#work"].text, "newer query");
+    }
+
+    #[test]
+    fn labelled_topic_timeout_does_not_consume_the_next_reply() {
+        let mut c = live();
+        c.live.reads = ReadIds::new(true);
+        c.start_setup("#work", None, Instant::now() + SETUP_TIMEOUT);
+        let first = send(&mut c, request(A, Kind::Topic, "#work", None));
+        assert!(c.timeout_query().unwrap().1.contains("timed out"));
+        let next = send(&mut c, request(B, Kind::Topic, "#work", None));
+        let mut reply = server("332 Alice #work :query result");
+        reply.tags.insert(
+            READ_ID_REPLY.into(),
+            first.tags[crate::protocol::READ_ID_REQUEST].clone(),
+        );
+        assert!(observe(&mut c, &reply).is_none());
+        reply.tags.insert(
+            READ_ID_REPLY.into(),
+            next.tags[crate::protocol::READ_ID_REQUEST].clone(),
+        );
+        assert!(observe(&mut c, &reply).unwrap().0);
+    }
+
+    #[test]
+    fn legacy_query_denial_drains_before_mutations_or_new_queries() {
+        let mut channels = live();
+        join(&mut channels, A, "#work");
+        channels.track(&server("331 Alice #work :No topic"));
+        channels.track(&server("366 Alice #work :End of NAMES"));
+        send(&mut channels, request(B, Kind::Topic, "#work", None));
+        assert!(channels.timeout_query().is_some());
+        assert!(channels.legacy_refusal_pending("#work"));
+        assert!(!channels.legacy_refusal_pending("#other"));
+        for (index, kind, topic) in [
+            (3, Kind::Part, None),
+            (4, Kind::Topic, Some("mutated")),
+            (5, Kind::Topic, None),
+        ] {
+            let (ok, text) = done(
+                &mut channels,
+                request(&format!("{index:032x}"), kind, "#work", topic),
+            );
+            assert!(!ok && text.contains("still pending"), "{text}");
+        }
+        join(&mut channels, &"6".repeat(32), "#other");
+        assert!(channels.joined("#other"));
+        let late = server("442 Alice #work :old refusal");
+        assert!(channels.consume_read(&late));
+        assert!(channels.joined("#work"));
+        assert!(!channels.legacy_refusal_pending("#work"));
+        send(
+            &mut channels,
+            request(&"7".repeat(32), Kind::Topic, "#work", Some("new")),
+        );
+        assert!(observe(&mut channels, &me("TOPIC #work :new")).unwrap().0);
+    }
+
+    #[test]
+    fn a_live_topic_cannot_release_an_unlabelled_probe_until_its_own_reply() {
+        let mut channels = live();
+        join(&mut channels, A, "#work");
+        channels.track(&server("366 Alice #work :End of NAMES"));
+        let (reads, _) = channels.setup_tick(Instant::now(), None);
+        assert_eq!(
+            reads
+                .iter()
+                .map(|message| message.command.as_str())
+                .collect::<Vec<_>>(),
+            ["TOPIC"]
+        );
+        channels.track(&from("Op!op@airc", "TOPIC #work :newer live topic"));
+        assert!(channels.live.setup["#work"].complete());
+        assert!(channels.legacy_refusal_pending("#work"));
+        assert!(!done(&mut channels, request(B, Kind::Topic, "#work", None)).0);
+        channels.track(&server("332 Alice #work :older probe"));
+        assert_eq!(channels.topics["#work"].text, "newer live topic");
+        assert!(!channels.legacy_refusal_pending("#work"));
+        send(
+            &mut channels,
+            request(&"3".repeat(32), Kind::Topic, "#work", None),
+        );
+        assert!(
+            observe(&mut channels, &server("332 Alice #work :current"))
+                .unwrap()
+                .0
+        );
+    }
+
+    #[test]
+    fn old_and_new_legacy_join_snapshots_drain_before_refresh() {
+        let mut channels = live();
+        join(&mut channels, A, "#work");
+        channels.track(&server("332 Alice #work :old topic"));
+        channels.track(&server("KICK #work Alice :removed"));
+        join(&mut channels, B, "#work");
+        channels.track(&server("332 Alice #work :old delayed snapshot"));
+        channels.track(&server("366 Alice #work :old NAMES"));
+        assert!(channels.setup_tick(Instant::now(), None).0.is_empty());
+        channels.track(&server("332 Alice #work :new snapshot in overlap"));
+        channels.track(&server("366 Alice #work :new NAMES"));
+        let (reads, _) = channels.setup_tick(Instant::now(), None);
+        assert_eq!(
+            reads
+                .iter()
+                .map(|read| read.command.as_str())
+                .collect::<Vec<_>>(),
+            ["TOPIC"]
+        );
+        channels.track(&server("332 Alice #work :fresh topic"));
+        let (reads, _) = channels.setup_tick(Instant::now(), None);
+        assert_eq!(
+            reads
+                .iter()
+                .map(|read| read.command.as_str())
+                .collect::<Vec<_>>(),
+            ["NAMES"]
+        );
+        channels.track(&server("366 Alice #work :fresh NAMES"));
+        assert_eq!(channels.topics["#work"].text, "fresh topic");
+        assert!(channels.live.setup["#work"].complete());
+    }
+
+    #[test]
+    fn labelled_join_cannot_use_another_target_or_topic_queries_id() {
+        let mut channels = live();
+        channels.live.reads = ReadIds::new(true);
+        let join_request = send(&mut channels, request(A, Kind::Join, "#work", None));
+        let id = &join_request.tags[crate::protocol::READ_ID_REQUEST];
+        let labelled = |raw: &str, id: &str| {
+            let mut message = me(raw);
+            message.tags.insert(READ_ID_REPLY.into(), id.into());
+            message
+        };
+        assert!(observe(&mut channels, &labelled("JOIN #other", id)).is_none());
+        assert!(observe(&mut channels, &me("JOIN #work")).is_none());
+        assert!(!channels.joined("#other") && !channels.joined("#work"));
+        assert!(
+            observe(&mut channels, &labelled("JOIN #work", id))
+                .unwrap()
+                .0
+        );
+        let query = send(&mut channels, request(B, Kind::Topic, "#work", None));
+        let id = &query.tags[crate::protocol::READ_ID_REQUEST];
+        assert!(observe(&mut channels, &labelled("JOIN #other", id)).is_none());
+        assert!(!channels.joined("#other"));
     }
 
     #[test]
