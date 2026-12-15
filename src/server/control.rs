@@ -226,7 +226,7 @@ fn local_publish(
         }
         _ => {
             return Err(format!(
-                "to must contain exactly one selector: all=true, a nonempty accounts list, or 1–{MAX_TARGETS} channels"
+                "to must contain exactly one selector: all=true, a nonempty accounts list, or 1-{MAX_TARGETS} channels"
             ));
         }
     };

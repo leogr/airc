@@ -1,6 +1,6 @@
 # SYSTEM messages
 
-Verification: `3daeb431693375fbbb239b3a38049db967348950` and accompanying changes.
+Verification: `bde7f0bcd22787a92d8b80f89eec780aacfdb7b4` and accompanying changes.
 
 [FACT] The SYSTEM CAP requires message tags, server time and batch.
 The routing CAP also requires SYSTEM. Account posts check their grant at
@@ -59,9 +59,12 @@ secondary history, checkpoint eviction, startup overlap and pending restart.
 [12](#source-12) [13](#source-13) [14](#source-14) [15](#source-15)
 [16](#source-16) [17](#source-17) [18](#source-18)
 
-[FACT] Explicit channel tests cover malformed requests, lifecycle refusals,
-bucket debits, second-insert rollback and lost replies. [23](#source-23)
-[24](#source-24)
+[FACT] Explicit channel tests cover malformed requests, the empty selector's
+ASCII range diagnostic, lifecycle refusals, bucket debits, second-insert
+rollback and lost replies. Socket cases check the literal route and history
+for a singleton 48-byte name and verify a rate-limited post adds no live
+frame or stored row at any destination. [23](#source-23) [24](#source-24)
+[25](#source-25)
 
 ## Sources
 
@@ -87,5 +90,6 @@ bucket debits, second-insert rollback and lost replies. [23](#source-23)
 20. <a id="source-20"></a> [src/client.rs](../../src/client.rs#L930-L966) — `PendingSystem::observe` correlates the server and label before settling the publish result.
 21. <a id="source-21"></a> [src/agent_session/attention.rs](../../src/agent_session/attention.rs#L67-L75) — `Classification::relevant` selects which events can wake each mode.
 22. <a id="source-22"></a> [src/lib.rs](../../src/lib.rs#L18-L61) — `FEATURES` and `feature_probe`. Live `status` at `src/server/core.rs:276–290`.
-23. <a id="source-23"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L4202-L4376) — `refused_local_posts_store_and_relay_nothing`, lost reply and rollback tests.
+23. <a id="source-23"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L4202-L4384) — `refused_local_posts_store_and_relay_nothing`, lost reply and rollback tests.
 24. <a id="source-24"></a> [tests/managed.rs](../../tests/managed.rs#L1815-L1988) — `local_system_channel_targets_follow_the_applied_catalog_and_acl`. `explicit_channels_resolve_before_charging_and_charge_both_buckets_per_row` at `src/server/core/system.rs:466–523`.
+25. <a id="source-25"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L4502-L4629) — `local_channel_accepts_a_48_byte_name` and `rate_limited_local_channel_post_adds_no_rows_or_live_frame`.

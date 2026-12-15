@@ -4275,6 +4275,14 @@ mod system_local {
         ] {
             let reply = control(&socket, &post(to.clone())).await;
             assert_eq!(reply["code"], "INVALID_REQUEST", "{to} -> {reply}");
+            if to["channels"].as_array().is_some_and(Vec::is_empty) {
+                assert_eq!(reply["ok"], false, "{reply}");
+                let error = reply["error"].as_str().unwrap();
+                assert!(
+                    error.is_ascii() && error.contains("1-128 channels"),
+                    "{error}"
+                );
+            }
         }
         // A repeated name, as raw text: a `json!` value keeps only one copy.
         let mut head = post(json!({"all":true}));
@@ -4477,6 +4485,147 @@ mod system_local {
         read_json(&mut output).await;
         task.await.unwrap().unwrap();
         server.shutdown().await.unwrap();
+    }
+
+    fn assert_local_system(frame: &Message, channel: &str, id: &str, text: &str) {
+        assert_eq!(frame.command, "SYSTEM");
+        assert_eq!(frame.prefix.as_deref(), Some("test.airc"));
+        assert_eq!(
+            frame.params,
+            [channel, "1", "yoloctl.activity", "info", text]
+        );
+        assert_eq!(frame.tags[PUBLISHER], "yoloctl");
+        assert_eq!(frame.tags[ORIGIN], "local");
+        assert_eq!(frame.tags["msgid"], id);
+    }
+
+    #[tokio::test]
+    async fn local_channel_accepts_a_48_byte_name() {
+        const ROUTE: &str = "airc.dev/system-channels";
+        const TEXT: &str = "local post to the longest channel name";
+        let mut fixture = Fixture::new();
+        let socket = with_control(&mut fixture);
+        let name = format!("#{}", "x".repeat(47));
+        assert_eq!(name.len(), 48);
+        fixture.config.channels = vec![channel(&name, &["human"])];
+        let server = fixture.start().await;
+        let caps = format!("{CAPS} {ROUTE}");
+        let mut human = Peer::login_caps(&server, "human", Some(&caps)).await;
+        human.send(&format!("JOIN {name}")).await;
+        assert_eq!(human.until("366").await.params[1], name);
+
+        let mut request = post(json!({"channels":[name]}));
+        request["text"] = json!(TEXT);
+        let published = records(&control(&socket, &request).await);
+        assert_eq!(published.len(), 1, "{published:?}");
+        let (target, id) = &published[0];
+        assert_eq!(target, &name);
+        assert!(!id.is_empty());
+
+        let frames = human.through_pong("long-channel-live").await;
+        let live = system_rows(&frames);
+        assert_eq!(live.len(), 1, "{frames:?}");
+        assert_local_system(live[0], &name, id, TEXT);
+        assert_eq!(live[0].tags[ROUTE], name);
+
+        let page = human
+            .history(&format!("CHATHISTORY LATEST {name} * 10"))
+            .await;
+        let stored = system_rows(&page);
+        assert_eq!(stored.len(), 1, "{page:?}");
+        assert_local_system(stored[0], &name, id, TEXT);
+        assert!(!stored[0].tags.contains_key(ROUTE), "{stored:?}");
+        server.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn rate_limited_local_channel_post_adds_no_rows_or_live_frame() {
+        const ACCEPTED: &str = "accepted local channel post";
+        const REFUSED: &str = "rate-limited local channel post";
+        let mut fixture = Fixture::new();
+        let socket = with_control(&mut fixture);
+        let mut names = (0..127).map(|i| format!("#c{i:03}")).collect::<Vec<_>>();
+        names.push("#work".into());
+        fixture.config.channels = names.iter().map(|name| channel(name, &["human"])).collect();
+        let server = fixture.start().await;
+        let mut human = Peer::login_caps(&server, "human", Some(CAPS)).await;
+        human.join().await;
+
+        let mut first = post(json!({"channels":names}));
+        first["text"] = json!(ACCEPTED);
+        let mut second = first.clone();
+        second["text"] = json!(REFUSED);
+        let (accepted, refused) = tokio::time::timeout(Duration::from_secs(30), async {
+            let accepted = control(&socket, &first).await;
+            let refused = control(&socket, &second).await;
+            (accepted, refused)
+        })
+        .await
+        .expect("local control post pair exceeded 30 seconds");
+
+        let published = records(&accepted);
+        assert!(
+            published.iter().map(|(name, _)| name).eq(&names),
+            "{accepted}"
+        );
+        let id = &published[0].1;
+        assert!(!id.is_empty());
+        assert!(
+            published.iter().all(|(_, other_id)| other_id == id),
+            "{accepted}"
+        );
+        assert_eq!(refused["ok"], false, "{refused}");
+        assert_eq!(refused["code"], "RATE_LIMITED", "{refused}");
+        assert!(refused.get("result").is_none(), "{refused}");
+        let delay = refused["error"]
+            .as_str()
+            .and_then(|error| error.strip_prefix("Retry in ")?.strip_suffix(" ms"))
+            .unwrap_or_else(|| panic!("missing retry delay: {refused}"));
+        assert!(delay.bytes().all(|byte| byte.is_ascii_digit()), "{refused}");
+        assert!(
+            (1..=64_000).contains(&delay.parse::<u64>().unwrap()),
+            "{refused}"
+        );
+
+        let frames = human.through_pong("rate-limited-local-live").await;
+        let live = system_rows(&frames);
+        assert_eq!(live.len(), 1, "{frames:?}");
+        assert_local_system(live[0], "#work", id, ACCEPTED);
+        let page = human.history("CHATHISTORY LATEST #work * 10").await;
+        let stored = system_rows(&page);
+        assert_eq!(stored.len(), 1, "{page:?}");
+        assert_local_system(stored[0], "#work", id, ACCEPTED);
+
+        drop(human);
+        server.shutdown().await.unwrap();
+        let db = rusqlite::Connection::open_with_flags(
+            &fixture.config.database,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .unwrap();
+        let mut query = db
+            .prepare("SELECT channel, is_system, system_id, message FROM messages ORDER BY channel")
+            .unwrap();
+        let rows = query
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                    row.get::<_, String>(3)?,
+                ))
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        assert_eq!(rows.len(), names.len());
+        for ((target, is_system, system_id, message), name) in rows.iter().zip(&names) {
+            assert_eq!(target, name);
+            assert_eq!(*is_system, 1, "{name}");
+            assert_eq!(system_id.as_deref(), Some(id.as_str()), "{name}");
+            let frame: Message = serde_json::from_str(message).unwrap();
+            assert_local_system(&frame, name, id, ACCEPTED);
+        }
     }
 }
 
