@@ -291,6 +291,19 @@ fn require_cli_success(output: Output, phase: Phase, elapsed: Duration) -> Strin
 }
 
 fn cli_failure(output: &Output, phase: Phase, elapsed: Duration) -> String {
+    // Print only fixed diagnostic prefixes. The rest can include paths, arguments
+    // or participant text, even when the line starts with a recognizable error.
+    const SAFE_STDOUT_PREFIXES: &[&str] = &[
+        "! deadline has elapsed;",
+        "! disconnect requested but worker has not exited;",
+        "! session closed before replying",
+        "! another read is waiting;",
+        "! another waiter is active;",
+        "! not sent:",
+        "! wait timed out;",
+        "! IRC disconnected;",
+        "! connect failed:",
+    ];
     const OWNER_LOCK_DEADLINE: &[u8] =
         b"! disconnect requested but worker has not exited; inspect status: deadline has elapsed";
     let category =
@@ -301,8 +314,13 @@ fn cli_failure(output: &Output, phase: Phase, elapsed: Duration) -> String {
         } else {
             "unexpected nonzero response"
         };
+    let prefix = SAFE_STDOUT_PREFIXES
+        .iter()
+        .copied()
+        .find(|prefix| output.stdout.starts_with(prefix.as_bytes()))
+        .unwrap_or("<redacted>");
     format!(
-        "{}: {category} ({})",
+        "{}: {category} ({}); stdout prefix: {prefix}",
         phase.describe(elapsed),
         output.status
     )
@@ -1143,7 +1161,7 @@ async fn killed_worker_reports_unclean_exit_and_recovers_without_losing_read_rep
     );
     drop(stream);
     for _ in 0..100 {
-        let status = f.ok(&["status", "trial"]).await;
+        let status = text(&f.cli(&["status", "trial"]).await);
         if status.starts_with("stopped") {
             break;
         }
@@ -1553,7 +1571,11 @@ async fn named_recovery_pages_multiline_fallback_without_losing_or_miscounting_l
     .await;
     let read = f.ok_in("read anchor", &["read", "trial"]).await;
     let expected = format!("{} #work human(human): anchor", shared(msgid));
-    assert!(read.lines().any(|line| line == expected), "anchor read");
+    assert!(
+        read.lines().any(|line| line == expected),
+        "anchor read: {:?}",
+        read.chars().take(512).collect::<String>()
+    );
     f.ok_in(
         "disconnect before offline traffic",
         &["disconnect", "trial"],
@@ -3338,7 +3360,7 @@ fn text(output: &Output) -> String {
     String::from_utf8_lossy(&output.stdout).into_owned()
 }
 
-/// Poll successful fresh views until `ready`.
+/// Poll fresh views until `ready`.
 #[track_caller]
 fn eventually<F, Fut>(mut probe: F, ready: impl Fn(&str) -> bool) -> impl Future<Output = String>
 where
@@ -4908,7 +4930,11 @@ async fn a_report_that_cannot_be_saved_is_never_confirmed() {
         .await
         .unwrap();
     // The worker stopped instead of replying; the saved hold is unreported.
-    eventually(|| f.ok(&["status", "trial"]), |s| s.contains("stopped;")).await;
+    eventually(
+        || async { text(&f.cli(&["status", "trial"]).await) },
+        |s| s.contains("stopped;"),
+    )
+    .await;
     f.connect(&server).await;
     assert!(
         f.ok(&["deliveries", "trial"])
@@ -5404,7 +5430,11 @@ async fn an_acceptance_that_cannot_be_saved_starts_no_hold() {
     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
     assert!(!ended.success());
     let id = delivery_id(&contents(out.clone()).await);
-    eventually(|| f.ok(&["status", "trial"]), |s| s.contains("stopped;")).await;
+    eventually(
+        || async { text(&f.cli(&["status", "trial"]).await) },
+        |s| s.contains("stopped;"),
+    )
+    .await;
     f.connect(&server).await;
     let status = f.ok(&["deliveries", "trial"]).await;
     assert!(
@@ -6157,31 +6187,61 @@ mod harness_regressions {
     #[tokio::test]
     async fn cli_failure_redacts_content_and_stops_a_probe_on_nonzero_exit() {
         const PRIVATE: &str = "sentinel-private";
-        const IPC: &str = "! deadline has elapsed; request was not retried; use read --again to recover a previous read\n";
-        const OWNER_LOCK: &str = "! disconnect requested but worker has not exited; inspect status: deadline has elapsed\n";
+        const NOT_RETRIED: &str =
+            "request was not retried; use read --again to recover a previous read";
+        const OWNER_LOCK_CONTEXT: &str =
+            "disconnect requested but worker has not exited; inspect status";
+        // Check the production renderers before constructing representative output.
+        let session_source = include_str!("../src/agent_session/mod.rs");
+        assert!(session_source.contains(r#"text: format!("! {}\n", safe(&text.into()))"#));
+        let (_, call_source) = session_source.split_once("pub async fn call(").unwrap();
+        let (call_source, _) = call_source.split_once("pub async fn wait(").unwrap();
+        assert!(call_source.contains("Err(e) => e.to_string(),"));
+        assert!(call_source.contains(
+            r#"Ok(Response::error(format!(
+                "{detail}; {}","#
+        ));
+        assert!(call_source.contains(&format!("\"{NOT_RETRIED}\".into()")));
+        assert!(call_source.contains(&format!(".context(\"{OWNER_LOCK_CONTEXT}\")?")));
+        let cli_source = include_str!("../src/bin/airc.rs");
+        assert!(cli_source.contains(r#"print!("{}", response.text);"#));
+        assert!(cli_source.contains(r#"println!("! {e:#}");"#));
+        let elapsed = timeout(Duration::ZERO, std::future::pending::<()>())
+            .await
+            .unwrap_err();
+        let ipc_stdout = format!("! {elapsed}; {NOT_RETRIED}\n");
+        let owner_lock_error = anyhow::Error::new(elapsed).context(OWNER_LOCK_CONTEXT);
+        let owner_lock_stdout = format!("! {owner_lock_error:#}\n");
         let args = ["disconnect", PRIVATE, "/path/to/sentinel-private"];
         let phase = Phase::new("ok", cli_verb(&args), "owner lock check", CLI_BUDGET);
         let mut output = Output {
             status: std::process::ExitStatus::from_raw(1 << 8),
-            stdout: format!("! {PRIVATE}\n{IPC}{OWNER_LOCK}").into_bytes(),
+            stdout: format!("! {PRIVATE}\n{ipc_stdout}{owner_lock_stdout}").into_bytes(),
             stderr: PRIVATE.as_bytes().to_vec(),
         };
         let ordinary = cli_failure(&output, phase, Duration::ZERO);
         assert!(ordinary.contains("unexpected nonzero response"));
+        assert!(ordinary.ends_with("stdout prefix: <redacted>"));
         assert!(!ordinary.contains(PRIVATE));
         assert_eq!(cli_verb(&[PRIVATE]), "unknown");
 
+        output.stdout = format!("! not sent: /path/to/{PRIVATE}\n{ipc_stdout}").into_bytes();
+        let refused = cli_failure(&output, phase, Duration::ZERO);
+        assert!(refused.ends_with("stdout prefix: ! not sent:"));
+        assert!(!refused.contains(PRIVATE));
+        assert!(!refused.contains("/path/to/"));
+
         output.stderr.clear();
-        output.stdout = IPC.as_bytes().to_vec();
+        output.stdout = ipc_stdout.as_bytes().to_vec();
         let ipc = cli_failure(&output, phase, Duration::from_secs(5));
         assert!(ipc.contains("IPC exchange timed out"));
-        assert!(!ipc.contains(IPC.trim_end()));
+        assert!(!ipc.contains(ipc_stdout.trim_end()));
         assert!(!ipc.contains(PRIVATE));
 
-        output.stdout = OWNER_LOCK.as_bytes().to_vec();
+        output.stdout = owner_lock_stdout.as_bytes().to_vec();
         let lock = cli_failure(&output, phase, Duration::from_secs(3));
         assert!(lock.contains("post-reply owner lock timed out (3s)"));
-        assert!(!lock.contains(OWNER_LOCK.trim_end()));
+        assert!(!lock.contains(owner_lock_stdout.trim_end()));
         assert!(!lock.contains(PRIVATE));
         let read = Phase::new("ok", "read", "checkpoint read", CLI_BUDGET);
         assert!(cli_failure(&output, read, Duration::ZERO).contains("unexpected nonzero response"));

@@ -1,6 +1,6 @@
 # Named delivery receipts
 
-Verification: `47afbb80c6691a9d2e5e7bdf0f18c84febf907d2` and accompanying changes.
+Verification: `4b3e0ae059215cb9fc5717b0767ccc30f8262183` and accompanying changes.
 
 [FACT] `subscribe --receipt-timeout S --receipt-scope UUID` is opt-in: 0, the
 default, disables it; enabled values are 1–3600 seconds and at least
@@ -100,8 +100,8 @@ simulated FIFO receiver. These are mock checks, not live Codex or model runs.
 7. <a id="source-7"></a> [src/agent_session/attention.rs](../../src/agent_session/attention.rs#L370-L381) — shared `high_water`, used by `readiness` at L386–480.
 8. <a id="source-8"></a> [src/lib.rs](../../src/lib.rs#L18-L52) — `FEATURES`.
 9. <a id="source-9"></a> [src/agent_session/state.rs](../../src/agent_session/state.rs#L3004-L3385) — Receipt unit tests, including upgrade at L3336 and pressure at L3369. `delivery.rs` tests start at L780 and L858.
-10. <a id="source-10"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L4196-L4978) — helpers that run the printed command, hold, expiry, bypass, early-report, failed-save and IPC regressions; later ones at L5366–5872.
-11. <a id="source-11"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L4980-L5364) — `replay` counting harness with drain mode, `receipt_credit_reduces_records_queued_for_a_busy_receiver` and the ignored `receipt_measurement_matrix`.
-12. <a id="source-12"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L4530-L4689) — `app_server_subscription_survives_receipt_expiry` covers a fresh mention and uncertain response controls.
+10. <a id="source-10"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L4218-L5004) — helpers that run the printed command, hold, expiry, bypass, early-report, failed-save and IPC regressions; later ones at L5392–5902.
+11. <a id="source-11"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L5006-L5390) — `replay` counting harness with drain mode, `receipt_credit_reduces_records_queued_for_a_busy_receiver` and the ignored `receipt_measurement_matrix`.
+12. <a id="source-12"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L4552-L4711) — `app_server_subscription_survives_receipt_expiry` covers a fresh mention and uncertain response controls.
 13. <a id="source-13"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L1294-L1309) — `finish_worker` skips the final write after a state save error. See `Operation::Accept` at L1544–1561 and `failed_accept_save_is_not_replayed_at_writable_shutdown` at L2002–2100. `src/agent_session/storage.rs:102–129` marks save errors and publishes by rename.
 14. <a id="source-14"></a> [src/agent_session/state.rs](../../src/agent_session/state.rs#L203-L230) — `validate` checks supported versions and feature minimums. `ingest_catchup_history` at L433–436 and `record_catchup` at L458–462 raise the version to 5. `prepare_delivery` at L1139–1144 raises it to at least 4. `upgrade` at L1443–1448 preserves higher versions.
