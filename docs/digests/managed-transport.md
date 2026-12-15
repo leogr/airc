@@ -1,6 +1,6 @@
 # Managed transport and membership control
 
-Verification: `67aa6056fa637914d1749d14d27c69cac5def5fc` and accompanying changes.
+Verification: `091c2fc516935d0c8d3036afdfb74b667b92b0d1` and accompanying changes.
 
 [FACT] Server configuration takes exactly one of `listen` and `listen_unix`, and
 for artifacts exactly one of `listen` and `listen_unix`. Unix IRC refuses TLS,
@@ -49,16 +49,19 @@ Members no longer listed for a channel are KICKed by the server; configured
 operator additions/removals change `+o`, leaving dynamic grants. Sessions in a
 deleted or archived channel get a server KICK naming its closure. The
 reply lists active deletions in `deleted`. Another command, including a
-rejoin, aborts an open batch for a closed channel. Uploads carry the
-generation of the snapshot that authenticated and admitted them; the actor
-refuses one whose destination became live or was restored later (`since`). The reply lists
+rejoin, aborts an open batch for a closed channel. An upload intent binds
+the database and persistent channel ID. The actor rechecks access and the
+original ID before storing bytes. Archive closes open intents. Restore keeps
+the channel ID and a held PUT for a closed intent receives 409.
+[13](#source-13) The reply lists
 disconnected accounts and up to 1024 kick details, with exact `kicked_count` and
 `kicked_truncated`; applied state proof is never truncated. [5](#source-5) [2](#source-2)
 
 [FACT] Client configuration may set `unix` (excluding host, port, proxy,
 `ca_certificate` and `allow_insecure`) and `artifact_unix` (requiring `unix`,
 excluding `artifact_url`). Unix connections have a ten-second timeout and no TCP
-fallback; artifact HTTP uses reqwest's Unix socket support with origin
+fallback. Artifact HTTP uses the Unix socket directly for PUT and through
+reqwest for metadata exchanges and downloads. Its request origin is
 `http://airc.local`. `FEATURES` lists implemented features; both binaries print
 it through `features`. `client-presence` covers JSONL WHO/away/back and
 away-notify negotiation; `server-presence` covers explicit AWAY, WHO and
@@ -70,7 +73,7 @@ the explicit channel selector for local posts. `system-local-joined-account`
 advertises selection by an account's current readable joins. The control
 socket authorizes the post, and the actor resolves destinations against the
 applied catalog, access rules and live membership.
-[6](#source-6) [7](#source-7) [8](#source-8) [12](#source-12)
+[6](#source-6) [7](#source-7) [8](#source-8) [12](#source-12) [14](#source-14)
 
 [FACT] Tests run a Unix-only server with no TCP address, check 0600 sockets,
 artifact upload/download/announcement over Unix and socket removal on shutdown;
@@ -101,14 +104,16 @@ artifact access, durable purge, and a new identity on recreation.
 ## Sources
 
 1. <a id="source-1"></a> [src/config.rs](../../src/config.rs#L14-L48) — `MAX_REMOVED_CHANNELS`, `Config` fields; `load_with_digest` at L157–186, `validate` (Unix/control and `removed_channels` rules) at L188–413, `unix_path` at L440–451.
-2. <a id="source-2"></a> [src/server/mod.rs](../../src/server/mod.rs#L67-L244) — `ControlOp`, `Listener`, `OwnedSocket` and locked no-replace `bind_unix`. `start_file` and `start_inner` are at L258–415, and `session` is at L435–509. The graceful-close test starts at L517 and the stable socket-lock test at L601.
-3. <a id="source-3"></a> [src/server/http.rs](../../src/server/http.rs#L23-L55) — generic `serve` over an Axum listener and per-request shared configuration; `accept` admission snapshot at L122-L218.
+2. <a id="source-2"></a> [src/server/mod.rs](../../src/server/mod.rs#L67-L244) — `ControlOp`, `Listener`, `OwnedSocket` and locked no-replace `bind_unix`. `start_file` and `start_inner` are at L259–433. `session` is at L452–526, with graceful-close and socket-lock tests at L534–634.
+3. <a id="source-3"></a> [src/server/http.rs](../../src/server/http.rs#L34-L78) — generic `serve` uses the same router for either listener. `request_scope` starts at L290.
 4. <a id="source-4"></a> [src/server/control.rs](../../src/server/control.rs#L1-L178) — bounded control listener, request handling, reply cap and the reload re-read in `operation`.
-5. <a id="source-5"></a> [src/server/core.rs](../../src/server/core.rs#L118-L572) — `Channel::since`, `reloadable_baseline`, `status`, `reload`, `reloaded` and `close`. `admit_upload` is at L2681–2702. Reload tests start at L3218.
-6. <a id="source-6"></a> [src/client.rs](../../src/client.rs#L26-L138) — Unix endpoint fields, absolute-base loading and `validate`. `artifact_origin` and `http_client` are at L1769–1795.
+5. <a id="source-5"></a> [src/server/core.rs](../../src/server/core.rs#L118-L565) — `reloadable_baseline`, `status`, `reload`, `reloaded` and `close`.
+6. <a id="source-6"></a> [src/client.rs](../../src/client.rs#L26-L138) — Unix endpoint fields, absolute-base loading and `validate`. `artifact_origin` and `http_client` are at L1919–1947.
 7. <a id="source-7"></a> [src/transport.rs](../../src/transport.rs#L42-L59) — `connect_unix`.
-8. <a id="source-8"></a> [src/lib.rs](../../src/lib.rs#L18-L62) — `FEATURES` and `feature_probe`. Both binary entry points implement the `features` command.
-9. <a id="source-9"></a> [tests/managed.rs](../../tests/managed.rs#L126-L1256) — Transport, sockets, configuration, probe, control, channel addition, ACL removal and deletion tests. Stale-socket replacement and refusal are at L251–289.
-10. <a id="source-10"></a> [src/store.rs](../../src/store.rs#L91-L204) — `open`, `channel_status` and `change_channels`. `src/store/channel_lifecycle.rs` implements the schema migration and transitions.
-11. <a id="source-11"></a> [tests/managed.rs](../../tests/managed.rs#L1259-L1511) — `channel_archive_restores_the_original_history_and_purges_by_identity`. `PROCESS_SPAWN`, `spawn` and `restart_file` are at L25–L50.
-12. <a id="source-12"></a> [src/server/core/system.rs](../../src/server/core/system.rs#L198-L312) — `local_system_publish` resolves channel targets and commits the publication. `tests/managed.rs:1642–1691` and L1829–2024 exercise live status, the applied catalog and ACL around reloads.
+8. <a id="source-8"></a> [src/lib.rs](../../src/lib.rs#L19-L63) — `FEATURES` and `feature_probe`. Both binary entry points implement the `features` command.
+9. <a id="source-9"></a> [tests/managed.rs](../../tests/managed.rs#L126-L1261) — Transport, sockets, configuration, probe, control, channel addition, ACL removal and deletion tests. Stale-socket replacement and refusal are at L265–302.
+10. <a id="source-10"></a> [src/store.rs](../../src/store.rs#L126-L253) — `open`, `channel_status` and `change_channels`. `src/store/channel_lifecycle.rs` implements the persisted lifecycle.
+11. <a id="source-11"></a> [tests/managed.rs](../../tests/managed.rs#L1274-L1524) — `channel_archive_restores_the_original_history_and_purges_by_identity`. `an_upload_admitted_before_deletion_never_lands_in_a_recreated_channel` is at L1644–1715.
+12. <a id="source-12"></a> [src/server/core/system.rs](../../src/server/core/system.rs#L201-L312) — `local_system_publish` resolves channel targets and commits the publication. `tests/managed.rs:1907–2102` exercises the applied catalog and ACL around reloads.
+13. <a id="source-13"></a> [src/server/core/uploads.rs](../../src/server/core/uploads.rs#L59-L219) — PUT admission, incarnation and closed-intent checks. Archive clears intents in `src/store/channel_lifecycle.rs:62–85`.
+14. <a id="source-14"></a> [src/client/uploads/http.rs](../../src/client/uploads/http.rs#L115-L135) — `post_client` establishes the Unix metadata path. `put_stream` opens the Unix socket directly at L270–307.

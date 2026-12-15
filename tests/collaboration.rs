@@ -24,10 +24,12 @@ impl Drop for Proxy {
     }
 }
 async fn proxy(server: &RunningServer) -> (String, Proxy) {
+    proxy_ports(server.address.unwrap(), server.artifact_address.unwrap()).await
+}
+
+async fn proxy_ports(irc: std::net::SocketAddr, http: std::net::SocketAddr) -> (String, Proxy) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
-    let irc = server.address.unwrap();
-    let http = server.artifact_address.unwrap();
     let task = tokio::spawn(async move {
         let mut tunnels = tokio::task::JoinSet::new();
         loop {
@@ -49,7 +51,7 @@ async fn proxy(server: &RunningServer) -> (String, Proxy) {
                         } else {
                             request[1].to_owned()
                         }).unwrap();
-                        let destination = if is_connect { irc } else { http };
+                        let destination = if is_connect && url.port() == Some(irc.port()) { irc } else { http };
                         assert_eq!(url.port(), Some(destination.port()));
                         let mut outgoing = TcpStream::connect(destination).await.unwrap();
                         if is_connect {
@@ -716,6 +718,473 @@ async fn history_survives_restart_and_reports_lost_references() {
     server.shutdown().await.unwrap();
 }
 
+#[derive(Debug)]
+struct UploadReservation(serde_json::Value);
+
+impl UploadReservation {
+    async fn begin(
+        http: &reqwest::Client,
+        endpoint: &str,
+        account: &str,
+        filename: &str,
+        data: &[u8],
+    ) -> Result<Self, Box<reqwest::Response>> {
+        let response = http
+            .post(format!("{endpoint}/begin"))
+            .basic_auth(account, Some(TOKEN))
+            .json(&serde_json::json!({
+                "upload": uuid::Uuid::new_v4().to_string(),
+                "filename": filename,
+                "bytes": data.len(),
+                "sha256": airc::config::token_hash_bytes(data)
+            }))
+            .send()
+            .await
+            .unwrap();
+        if response.status() == 201 {
+            let value: serde_json::Value = response.json().await.unwrap();
+            Ok(Self(value["reservation"].clone()))
+        } else {
+            Err(Box::new(response))
+        }
+    }
+
+    fn request(
+        &self,
+        http: &reqwest::Client,
+        endpoint: &str,
+        account: &str,
+        resolve: bool,
+    ) -> reqwest::RequestBuilder {
+        let upload = self.0["upload"].as_str().unwrap();
+        let artifact = self.0["artifact"].as_str().unwrap();
+        let target = format!("{endpoint}/{upload}/{artifact}");
+        let request = if resolve {
+            http.post(format!("{target}/resolve"))
+        } else {
+            http.put(target)
+        };
+        request
+            .basic_auth(account, Some(TOKEN))
+            .header("x-airc-upload-store", self.0["store"].as_str().unwrap())
+            .header(
+                "x-airc-upload-channel",
+                self.0["incarnation"].as_str().unwrap(),
+            )
+    }
+}
+
+async fn raw_upload(
+    http: &reqwest::Client,
+    endpoint: &str,
+    account: &str,
+    filename: &str,
+    data: &[u8],
+) -> reqwest::Response {
+    match UploadReservation::begin(http, endpoint, account, filename, data).await {
+        Ok(reservation) => reservation
+            .request(http, endpoint, account, false)
+            .body(data.to_vec())
+            .send()
+            .await
+            .unwrap(),
+        Err(refusal) => *refusal,
+    }
+}
+
+#[tokio::test]
+async fn upload_receipts_survive_restart_and_resolve_closes_a_pending_put() {
+    let fixture = Fixture::new();
+    let server = fixture.start().await;
+    let mut alice = Peer::login(&server, "alice", true).await;
+    alice.join().await;
+    let http = reqwest::Client::new();
+    let base = format!("http://{}", server.artifact_address.unwrap());
+    let direct = format!("{base}/v2/channels/%23work/artifacts");
+    let staged = format!("{base}/v2/channels/%23work/staged");
+    for route in ["artifacts", "staged"] {
+        let v1 = http
+            .post(format!("{base}/v1/channels/%23work/{route}"))
+            .basic_auth("alice", Some(TOKEN))
+            .body("old upload")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(v1.status(), 409);
+        assert_eq!(v1.headers()["x-airc-refusal"], "upgrade-required");
+        assert_eq!(v1.text().await.unwrap(), "Upgrade airc to use upload IDs.");
+    }
+
+    let stored = UploadReservation::begin(&http, &direct, "alice", "one.txt", b"stored")
+        .await
+        .unwrap();
+    let put = stored
+        .request(&http, &direct, "alice", false)
+        .body("stored")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(put.status(), 201);
+    let result: serde_json::Value = put.json().await.unwrap();
+    let echo = alice.until("PRIVMSG").await;
+    assert_eq!(echo.tags["msgid"], result["msgid"]);
+    let duplicate = stored
+        .request(&http, &direct, "alice", false)
+        .body("stored")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(duplicate.status(), 500);
+    assert!(!duplicate.headers().contains_key("x-airc-refusal"));
+
+    let consumed = UploadReservation::begin(&http, &staged, "alice", "paste.png", b"image")
+        .await
+        .unwrap();
+    let paste = consumed
+        .request(&http, &staged, "alice", false)
+        .body("image")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(paste.status(), 201);
+    let paste: serde_json::Value = paste.json().await.unwrap();
+    assert_eq!(paste["staged"], true);
+    let id = paste["id"].as_str().unwrap();
+    alice
+        .send(&format!("@+airc-attach={id}@0 PRIVMSG #work :[Image #1]"))
+        .await;
+    let published = alice.until("PRIVMSG").await;
+    assert_eq!(attachment_ids(&published), [id]);
+    let open = UploadReservation::begin(&http, &direct, "alice", "open.txt", b"late")
+        .await
+        .unwrap();
+    let private = UploadReservation::begin(&http, &staged, "alice", "live.png", b"live")
+        .await
+        .unwrap();
+    let put = private
+        .request(&http, &staged, "alice", false)
+        .body("live")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(put.status(), 201);
+    server.shutdown().await.unwrap();
+
+    let server = fixture.start().await;
+    let base = format!("http://{}", server.artifact_address.unwrap());
+    let direct = format!("{base}/v2/channels/%23work/artifacts");
+    let staged = format!("{base}/v2/channels/%23work/staged");
+    let resolve = |reservation: &UploadReservation, endpoint: &str, account: &str| {
+        reservation.request(&http, endpoint, account, true).send()
+    };
+    let reply = resolve(&stored, &direct, "alice").await.unwrap();
+    assert_eq!(reply.status(), 200);
+    assert_eq!(reply.json::<serde_json::Value>().await.unwrap(), result);
+    let reply = resolve(&consumed, &staged, "alice").await.unwrap();
+    assert_eq!(reply.status(), 200);
+    let receipt: serde_json::Value = reply.json().await.unwrap();
+    assert_eq!(receipt["msgid"], published.tags["msgid"]);
+    assert!(!receipt.as_object().unwrap().contains_key("staged"));
+    assert_eq!(
+        resolve(&private, &staged, "alice")
+            .await
+            .unwrap()
+            .json::<serde_json::Value>()
+            .await
+            .unwrap()["staged"],
+        true
+    );
+
+    // Querying Alice's key as another authorized speaker and querying a
+    // random key have the same negative shape and neither changes her rows.
+    let foreign = resolve(&stored, &direct, "bob").await.unwrap();
+    let mut unknown = UploadReservation(stored.0.clone());
+    unknown.0["artifact"] = serde_json::json!(uuid::Uuid::new_v4().to_string());
+    let absent = resolve(&unknown, &direct, "bob").await.unwrap();
+    assert_eq!(foreign.status(), absent.status());
+    assert_eq!(
+        foreign.headers()["content-type"],
+        absent.headers()["content-type"]
+    );
+    let mut foreign: serde_json::Value = foreign.json().await.unwrap();
+    let absent: serde_json::Value = absent.json().await.unwrap();
+    assert_eq!(foreign["result"], "not-stored");
+    foreign["reservation"]["artifact"] = absent["reservation"]["artifact"].clone();
+    assert_eq!(foreign, absent);
+    assert_eq!(
+        resolve(&stored, &direct, "alice")
+            .await
+            .unwrap()
+            .json::<serde_json::Value>()
+            .await
+            .unwrap(),
+        result
+    );
+
+    let wrong_route = resolve(&stored, &staged, "alice").await.unwrap();
+    assert_eq!(wrong_route.status(), 500);
+    assert!(!wrong_route.headers().contains_key("x-airc-refusal"));
+    let mut wrong_store = UploadReservation(stored.0.clone());
+    wrong_store.0["store"] = serde_json::json!(uuid::Uuid::new_v4().to_string());
+    assert_eq!(
+        resolve(&wrong_store, &direct, "alice")
+            .await
+            .unwrap()
+            .status(),
+        500
+    );
+
+    let negative = resolve(&open, &direct, "alice").await.unwrap();
+    assert_eq!(negative.status(), 200);
+    assert_eq!(
+        negative.json::<serde_json::Value>().await.unwrap()["result"],
+        "not-stored"
+    );
+    let mut alice = Peer::login(&server, "alice", true).await;
+    alice.join().await;
+    let late = open
+        .request(&http, &direct, "alice", false)
+        .body("late")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(late.status(), 409);
+    assert_eq!(late.headers()["x-airc-refusal"], "closed-upload");
+    let history = alice.history("CHATHISTORY LATEST #work * 100").await;
+    assert_eq!(history.len(), 2);
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn upload_rollback_after_deferred_commit_failure_and_body_error_at_the_cap() {
+    let fixture = Fixture::new();
+    fixture.start().await.shutdown().await.unwrap();
+    {
+        let db = rusqlite::Connection::open(&fixture.config.database).unwrap();
+        db.execute_batch(
+            "CREATE TABLE upload_test_parents(id INTEGER PRIMARY KEY);
+             CREATE TABLE upload_test_guard(
+                 parent INTEGER REFERENCES upload_test_parents(id) DEFERRABLE INITIALLY DEFERRED
+             );
+             CREATE TRIGGER reject_direct_commit AFTER INSERT ON artifacts
+             WHEN NEW.filename='failed.txt' BEGIN INSERT INTO upload_test_guard VALUES (1); END;
+             CREATE TRIGGER reject_stage_commit AFTER INSERT ON staged
+             WHEN NEW.filename='failed.txt' BEGIN INSERT INTO upload_test_guard VALUES (1); END;",
+        )
+        .unwrap();
+    }
+    let server = fixture.start().await;
+    let mut alice = Peer::login(&server, "alice", true).await;
+    alice.join().await;
+    let http = reqwest::Client::new();
+    let address = server.artifact_address.unwrap();
+    for route in ["artifacts", "staged"] {
+        let endpoint = format!("http://{address}/v2/channels/%23work/{route}");
+        let bytes = [b'x'; 32];
+        let key = UploadReservation::begin(&http, &endpoint, "alice", "broken.txt", &bytes)
+            .await
+            .unwrap();
+        let value = |field: &str| key.0[field].as_str().unwrap();
+        let mut connection = BufReader::new(TcpStream::connect(address).await.unwrap());
+        let target = format!(
+            "/v2/channels/%23work/{route}/{}/{}",
+            value("upload"),
+            value("artifact")
+        );
+        connection.get_mut().write_all(format!(
+            "PUT {target} HTTP/1.1\r\nHost: {address}\r\nAuthorization: Bearer alice:{TOKEN}\r\nX-AIRC-Upload-Store: {}\r\nX-AIRC-Upload-Channel: {}\r\nTransfer-Encoding: chunked\r\nExpect: 100-continue\r\nConnection: close\r\n\r\n",
+            value("store"), value("incarnation")
+        ).as_bytes()).await.unwrap();
+        let interim = tokio::time::timeout(Duration::from_secs(5), async {
+            let mut status = String::new();
+            tokio::io::AsyncBufReadExt::read_line(&mut connection, &mut status)
+                .await
+                .unwrap();
+            let mut blank = String::new();
+            tokio::io::AsyncBufReadExt::read_line(&mut connection, &mut blank)
+                .await
+                .unwrap();
+            assert_eq!(blank, "\r\n");
+            status
+        })
+        .await
+        .unwrap();
+        assert!(interim.starts_with("HTTP/1.1 100 "), "{interim}");
+        connection.get_mut().write_all(b"20\r\n").await.unwrap();
+        connection.get_mut().write_all(&bytes).await.unwrap();
+        connection
+            .get_mut()
+            .write_all(b"\r\ninvalid-chunk\r\n")
+            .await
+            .unwrap();
+        let mut refused = String::new();
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            connection.read_to_string(&mut refused),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(refused.starts_with("HTTP/1.1 400 "), "{refused}");
+        assert!(
+            refused.contains("\r\nx-airc-refusal: body-read\r\n"),
+            "{refused}"
+        );
+        let absent = key
+            .request(&http, &endpoint, "alice", true)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            absent.json::<serde_json::Value>().await.unwrap()["result"],
+            "not-stored"
+        );
+
+        let key = UploadReservation::begin(&http, &endpoint, "alice", "failed.txt", b"fail")
+            .await
+            .unwrap();
+        let put = key
+            .request(&http, &endpoint, "alice", false)
+            .body("fail")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(put.status(), 500, "{route}");
+        assert!(!put.headers().contains_key("x-airc-refusal"), "{route}");
+        let absent = key
+            .request(&http, &endpoint, "alice", true)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(absent.status(), 200);
+        assert_eq!(
+            absent.json::<serde_json::Value>().await.unwrap()["result"],
+            "not-stored"
+        );
+    }
+    assert!(
+        alice
+            .history("CHATHISTORY LATEST #work * 100")
+            .await
+            .is_empty()
+    );
+    server.shutdown().await.unwrap();
+    let db = rusqlite::Connection::open(&fixture.config.database).unwrap();
+    for table in [
+        "artifacts",
+        "staged",
+        "messages",
+        "upload_intents",
+        "upload_test_guard",
+    ] {
+        let count = db
+            .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .unwrap();
+        assert_eq!(count, 0, "{table}");
+    }
+}
+
+#[tokio::test]
+async fn upload_resolution_tracks_file_retention_and_restored_read_access() {
+    let mut fixture = Fixture::new();
+    fixture.config.artifacts.as_mut().unwrap().per_channel = 1;
+    let server = fixture.start().await;
+    let mut alice = Peer::login(&server, "alice", true).await;
+    alice.join().await;
+    let http = reqwest::Client::new();
+    let url = |server: &RunningServer| {
+        format!(
+            "http://{}/v2/channels/%23work/artifacts",
+            server.artifact_address.unwrap()
+        )
+    };
+    let endpoint = url(&server);
+    let mut receipts = Vec::new();
+    for i in 0..3 {
+        let key = UploadReservation::begin(&http, &endpoint, "alice", "file.txt", b"bytes")
+            .await
+            .unwrap();
+        let response = key
+            .request(&http, &endpoint, "alice", false)
+            .body("bytes")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 201);
+        let receipt = response.json::<serde_json::Value>().await.unwrap();
+        let echo = alice.until("PRIVMSG").await;
+        assert_eq!(receipt["msgid"], echo.tags["msgid"]);
+        if i == 0 {
+            for _ in 0..4 {
+                alice.send("PRIVMSG #work :retain chat independently").await;
+                alice.until("PRIVMSG").await;
+            }
+            assert!(
+                !alice
+                    .history("CHATHISTORY LATEST #work * 100")
+                    .await
+                    .iter()
+                    .any(|message| message.tags["msgid"] == receipt["msgid"])
+            );
+            let resolve = key
+                .request(&http, &endpoint, "alice", true)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(resolve.json::<serde_json::Value>().await.unwrap(), receipt);
+        }
+        receipts.push((key, receipt));
+    }
+    assert!(
+        alice
+            .history("CHATHISTORY LATEST #work * 100")
+            .await
+            .iter()
+            .any(|message| message.tags["msgid"] == receipts[1].1["msgid"])
+    );
+    let gone = receipts[1]
+        .0
+        .request(&http, &endpoint, "alice", true)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        gone.json::<serde_json::Value>().await.unwrap()["result"],
+        "not-stored"
+    );
+    server.shutdown().await.unwrap();
+
+    fixture.config.channels[0]
+        .members
+        .retain(|account| account != "alice");
+    let server = fixture.start().await;
+    let (key, receipt) = &receipts[2];
+    let lost = key
+        .request(&http, &url(&server), "alice", true)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(lost.status(), 404);
+    assert_eq!(lost.headers()["x-airc-refusal"], "not-found");
+    server.shutdown().await.unwrap();
+
+    fixture.config.channels[0].members.push("alice".into());
+    let server = fixture.start().await;
+    let restored = key
+        .request(&http, &url(&server), "alice", true)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(restored.status(), 200);
+    assert_eq!(
+        &restored.json::<serde_json::Value>().await.unwrap(),
+        receipt
+    );
+    server.shutdown().await.unwrap();
+}
+
 #[tokio::test]
 async fn artifact_access_limits_and_moderation() {
     let fixture = Fixture::new();
@@ -724,15 +1193,8 @@ async fn artifact_access_limits_and_moderation() {
     alice.join().await;
     let http = reqwest::Client::new();
     let base = format!("http://{}", server.artifact_address.unwrap());
-    let endpoint = format!("{base}/v1/channels/%23work/artifacts");
-    let upload = http
-        .post(&endpoint)
-        .basic_auth("alice", Some(TOKEN))
-        .header("x-airc-filename", "result.txt")
-        .body("test result")
-        .send()
-        .await
-        .unwrap();
+    let endpoint = format!("{base}/v2/channels/%23work/artifacts");
+    let upload = raw_upload(&http, &endpoint, "alice", "result.txt", b"test result").await;
     assert_eq!(upload.status(), 201);
     let value: serde_json::Value = upload.json().await.unwrap();
     let url = value["url"].as_str().unwrap();
@@ -761,13 +1223,8 @@ async fn artifact_access_limits_and_moderation() {
     assert_eq!(download.status(), 200);
     assert_eq!(download.bytes().await.unwrap(), "test result");
     assert_eq!(
-        http.post(&endpoint)
-            .basic_auth("alice", Some(TOKEN))
-            .header("x-airc-filename", "big.txt")
-            .body(vec![0; 33])
-            .send()
+        raw_upload(&http, &endpoint, "alice", "big.txt", &[0; 33])
             .await
-            .unwrap()
             .status(),
         413
     );
@@ -776,13 +1233,8 @@ async fn artifact_access_limits_and_moderation() {
     human.send("MODE #work +m").await;
     human.until("MODE").await;
     assert_eq!(
-        http.post(&endpoint)
-            .basic_auth("alice", Some(TOKEN))
-            .header("x-airc-filename", "x.txt")
-            .body("blocked")
-            .send()
+        raw_upload(&http, &endpoint, "alice", "x.txt", b"blocked")
             .await
-            .unwrap()
             .status(),
         403
     );
@@ -809,6 +1261,35 @@ async fn sasl_client_and_jsonl_frontend() {
 #[tokio::test]
 async fn proxy_sasl_and_artifact_round_trip() {
     frontend_scenario(true).await;
+}
+
+fn frontend_process(
+    fixture: &Fixture,
+    config: &ClientConfig,
+    version: u8,
+) -> (
+    tokio::process::Child,
+    tokio::process::ChildStdin,
+    BufReader<tokio::process::ChildStdout>,
+) {
+    use std::process::Stdio;
+    let config_file = fixture.dir.path().join("frontend.toml");
+    write_private(&config_file, toml::to_string(config).unwrap().as_bytes()).unwrap();
+    let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_airc"))
+        .arg("--config")
+        .arg(config_file)
+        .arg("--jsonl")
+        .arg(version.to_string())
+        .env("XDG_STATE_HOME", fixture.dir.path().join("frontend-state"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let requests = child.stdin.take().unwrap();
+    let responses = BufReader::new(child.stdout.take().unwrap());
+    (child, requests, responses)
 }
 
 async fn frontend_scenario(proxied: bool) {
@@ -848,10 +1329,7 @@ async fn frontend_scenario(proxied: bool) {
             server.artifact_address.unwrap().port()
         ));
     }
-    let (mut requests, input) = tokio::io::duplex(65536);
-    let (output, responses) = tokio::io::duplex(65536);
-    let task = tokio::spawn(client::frontend(config, BufReader::new(input), output));
-    let mut responses = BufReader::new(responses);
+    let (mut task, mut requests, mut responses) = frontend_process(&fixture, &config, 1);
     let ready = read_line(&mut responses, 65536).await.unwrap().unwrap();
     assert!(ready.contains("ready"));
     requests
@@ -908,7 +1386,7 @@ async fn frontend_scenario(proxied: bool) {
         .write_all(b"{\"id\":3,\"op\":\"quit\"}\n")
         .await
         .unwrap();
-    task.await.unwrap().unwrap();
+    assert!(task.wait().await.unwrap().success());
     server.shutdown().await.unwrap();
 }
 
@@ -1356,16 +1834,10 @@ async fn bans_enforce_join_speech_and_upload_without_revoking_account_reads() {
     alice.join().await;
     let http = reqwest::Client::new();
     let endpoint = format!(
-        "http://{}/v1/channels/%23work/artifacts",
+        "http://{}/v2/channels/%23work/artifacts",
         server.artifact_address.unwrap()
     );
-    let upload = || {
-        http.post(&endpoint)
-            .basic_auth("alice", Some(TOKEN))
-            .header("x-airc-filename", "result.txt")
-            .body("test result")
-            .send()
-    };
+    let upload = || raw_upload(&http, &endpoint, "alice", "result.txt", b"test result");
     human.send("MODE #work +b *!alice@airc").await;
     human.until("MODE").await;
     alice.until("MODE").await;
@@ -1378,7 +1850,7 @@ async fn bans_enforce_join_speech_and_upload_without_revoking_account_reads() {
     alice.send("NOTICE #work :silent denial").await;
     alice.send("PING :notice barrier").await;
     assert_eq!(alice.next().await.command, "PONG");
-    assert_eq!(upload().await.unwrap().status(), 403);
+    assert_eq!(upload().await.status(), 403);
     assert!(
         human
             .history("CHATHISTORY LATEST #work * 100")
@@ -1393,7 +1865,7 @@ async fn bans_enforce_join_speech_and_upload_without_revoking_account_reads() {
     alice.until("MODE").await;
     alice.send("PRIVMSG #work :voiced").await;
     assert_eq!(alice.until("PRIVMSG").await.params[1], "voiced");
-    let response = upload().await.unwrap();
+    let response = upload().await;
     assert_eq!(response.status(), 201);
     let value: serde_json::Value = response.json().await.unwrap();
     let url = value["url"].as_str().unwrap();
@@ -1413,7 +1885,7 @@ async fn bans_enforce_join_speech_and_upload_without_revoking_account_reads() {
     alice.until("KICK").await;
     alice.send("JOIN #work").await;
     alice.until("474").await;
-    assert_eq!(upload().await.unwrap().status(), 403);
+    assert_eq!(upload().await.status(), 403);
     assert_eq!(
         http.get(url)
             .basic_auth("alice", Some(TOKEN))
@@ -1513,9 +1985,9 @@ async fn schema_one_migrates_without_losing_state_and_newer_versions_are_refused
         assert_eq!(
             db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
                 .unwrap(),
-            10
+            11
         );
-        db.execute_batch("PRAGMA user_version=11;").unwrap();
+        db.execute_batch("PRAGMA user_version=12;").unwrap();
     }
     let error = server::start(fixture.config.clone())
         .await
@@ -1526,7 +1998,7 @@ async fn schema_one_migrates_without_losing_state_and_newer_versions_are_refused
     assert_eq!(
         db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
             .unwrap(),
-        11
+        12
     );
     assert_eq!(
         db.query_row("SELECT COUNT(*) FROM messages", [], |r| r.get::<_, i64>(0))
@@ -2188,16 +2660,34 @@ async fn artifact_tags_cannot_be_forged_in_messages_or_multiline() {
 }
 
 async fn artifact_cli(args: &[&str], input: &[u8]) -> std::process::Output {
+    let state = tempfile::tempdir().unwrap();
+    artifact_cli_with_state(&state.path().join("airc-state"), args, input).await
+}
+
+async fn artifact_cli_with_state(
+    state: &std::path::Path,
+    args: &[&str],
+    input: &[u8],
+) -> std::process::Output {
+    run_artifact(artifact_process(state, args), input).await
+}
+
+fn artifact_process(state: &std::path::Path, args: &[&str]) -> tokio::process::Command {
     use std::process::Stdio;
-    let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_airc"))
+    let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_airc"));
+    command
+        .env("XDG_STATE_HOME", state)
         .args(["artifact"])
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .unwrap();
+        .kill_on_drop(true);
+    command
+}
+
+async fn run_artifact(mut command: tokio::process::Command, input: &[u8]) -> std::process::Output {
+    let mut child = command.spawn().unwrap();
     let mut stdin = child.stdin.take().unwrap();
     stdin.write_all(input).await.unwrap();
     drop(stdin);
@@ -2205,6 +2695,165 @@ async fn artifact_cli(args: &[&str], input: &[u8]) -> std::process::Output {
         .await
         .unwrap()
         .unwrap()
+}
+
+#[tokio::test]
+async fn artifact_expectations_reject_size_and_digest_before_begin() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    let fixture = Fixture::new();
+    let token = fixture.dir.path().join("token");
+    write_private(&token, TOKEN.as_bytes()).unwrap();
+    let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = socket.local_addr().unwrap();
+    let requests = Arc::new(AtomicUsize::new(0));
+    let observed = requests.clone();
+    let service = tokio::spawn(async move {
+        let app = axum::Router::new().route(
+            "/v2/channels/{channel}/artifacts/begin",
+            axum::routing::post(move || {
+                observed.fetch_add(1, Ordering::SeqCst);
+                async { axum::http::StatusCode::INTERNAL_SERVER_ERROR }
+            }),
+        );
+        axum::serve(socket, app).await.unwrap();
+    });
+    let config_file = fixture.dir.path().join("client.toml");
+    std::fs::write(&config_file, format!(
+        "host='127.0.0.1'\nport=1\ntls=false\naccount='alice'\nnick='alice'\ntoken_file='{}'\nartifact_url='http://{address}'\n",
+        token.display()
+    )).unwrap();
+    let args = [
+        "upload",
+        "--config",
+        config_file.to_str().unwrap(),
+        "--channel",
+        "#work",
+        "--name",
+        "input.txt",
+        "--stdin",
+        "--report-failure",
+    ];
+    let wrong = "0".repeat(64);
+    for (flag, expected) in [("--expect-bytes", "5"), ("--expect-sha256", wrong.as_str())] {
+        let mut command = args.to_vec();
+        command.extend([flag, expected]);
+        let result = artifact_cli(&command, b"test").await;
+        assert!(!result.status.success());
+        assert_eq!(
+            result.stderr,
+            b"Upload input does not match the expected size or SHA-256. No file was sent. Correct the input or the expected value.\n"
+        );
+        let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert_eq!(report["phase"], "input");
+        assert_eq!(requests.load(Ordering::SeqCst), 0);
+    }
+    let digest = airc::config::token_hash_bytes(b"test");
+    let mut command = args.to_vec();
+    command.extend(["--expect-bytes", "4", "--expect-sha256", &digest]);
+    let result = artifact_cli(&command, b"test").await;
+    assert!(!result.status.success());
+    let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(report["phase"], "begin");
+    assert_eq!(requests.load(Ordering::SeqCst), 1);
+    service.abort();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn unattended_upload_diagnostics_use_the_opened_config_and_launcher_backend() {
+    let fixture = Fixture::new();
+    let token = fixture.dir.path().join("token");
+    write_private(&token, TOKEN.as_bytes()).unwrap();
+    let managed_config = fixture.dir.path().join("managed.toml");
+    let standalone_config = fixture.dir.path().join("standalone.toml");
+    let contents = format!(
+        "unix='{}'\nartifact_unix='{}'\naccount='alice'\nnick='alice'\ntoken_file='{}'\n",
+        fixture.dir.path().join("irc.sock").display(),
+        fixture.dir.path().join("missing-http.sock").display(),
+        token.display(),
+    );
+    for config in [&managed_config, &standalone_config] {
+        write_private(config, contents.as_bytes()).unwrap();
+    }
+    let cases = [
+        (
+            &managed_config,
+            "box",
+            "stopped",
+            "dev",
+            "Ask the space operator to run yoloctl chat ensure --space dev.",
+        ),
+        (
+            &managed_config,
+            "box",
+            "active",
+            "dev",
+            "Ask the space operator to run yoloctl box restart chat --space dev --no-attach && yoloctl chat ensure --space dev.",
+        ),
+        (
+            &managed_config,
+            "vm-service",
+            "failed",
+            "dev",
+            "Ask the space operator to run yoloctl chat ensure --space dev.",
+        ),
+        (
+            &managed_config,
+            "vm-service",
+            "unknown",
+            "dev",
+            "Ask the person on the host to run yoloctl chat ensure --restart --space dev.",
+        ),
+        (
+            &managed_config,
+            "vm-service",
+            "active",
+            "",
+            "Ask the person on the host to run yoloctl chat ensure --restart --space SPACE for the affected space.",
+        ),
+        (
+            &standalone_config,
+            "vm-service",
+            "active",
+            "dev",
+            "Ask the server operator to restart aircd with its existing server configuration.",
+        ),
+    ];
+    for (config, backend, health, space, advice) in cases {
+        let mut command = artifact_process(
+            &fixture.dir.path().join("state"),
+            &[
+                "upload",
+                "--config",
+                config.to_str().unwrap(),
+                "--channel",
+                "#work",
+                "--name",
+                "input.txt",
+                "--stdin",
+                "--report-failure",
+            ],
+        );
+        command
+            .env("YOLOCTL_CHAT_CONFIG", &managed_config)
+            .env("AIRC_UPLOAD_BACKEND", backend)
+            .env("AIRC_UPLOAD_SERVER_STATE", health)
+            .env("AIRC_UPLOAD_SPACE", space)
+            .env("AIRC_UPLOAD_SERVER_BOX", "chat");
+        let output = run_artifact(command, b"test").await;
+        assert!(!output.status.success());
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr),
+            format!("The chat server isn't responding. No file was sent.\n{advice}\n")
+        );
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["kind"], "no_answer");
+        assert_eq!(report["phase"], "begin");
+    }
 }
 
 #[tokio::test]
@@ -2313,6 +2962,104 @@ async fn artifact_cli_uses_http_only_and_exclusive_private_destination() {
     );
     alice.send("PING :still-connected").await;
     alice.until("PONG").await;
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn upload_https_connect_verifies_tls_and_transfers_the_file_once() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    let fixture = Fixture::new();
+    let server = fixture.start().await;
+    let mut alice = Peer::login(&server, "alice", true).await;
+    alice.join().await;
+    let certificate = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+    let certificate_path = fixture.dir.path().join("certificate.pem");
+    let key_path = fixture.dir.path().join("private-key.pem");
+    write_private(&certificate_path, certificate.cert.pem().as_bytes()).unwrap();
+    write_private(
+        &key_path,
+        certificate.signing_key.serialize_pem().as_bytes(),
+    )
+    .unwrap();
+    let tls = airc::transport::acceptor(&airc::config::Tls {
+        certificate: certificate_path.clone(),
+        private_key: key_path,
+    })
+    .unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = listener.local_addr().unwrap();
+    let upstream = server.artifact_address.unwrap();
+    let puts = Arc::new(AtomicUsize::new(0));
+    let counted = puts.clone();
+    let tls_task = Proxy(tokio::spawn(async move {
+        let mut clients = tokio::task::JoinSet::new();
+        loop {
+            tokio::select! {
+                accepted = listener.accept() => {
+                    let stream = accepted.unwrap().0;
+                    let acceptor = tls.clone();
+                    let counted = counted.clone();
+                    clients.spawn(async move {
+                        let Ok(mut stream) = acceptor.accept(stream).await else { return };
+                        let mut header = Vec::new();
+                        while !header.ends_with(b"\r\n\r\n") {
+                            header.push(stream.read_u8().await.unwrap());
+                            assert!(header.len() < 8192);
+                        }
+                        if header.starts_with(b"PUT ") {
+                            counted.fetch_add(1, Ordering::SeqCst);
+                        }
+                        let mut backend = TcpStream::connect(upstream).await.unwrap();
+                        backend.write_all(&header).await.unwrap();
+                        let _ = tokio::io::copy_bidirectional(&mut stream, &mut backend).await;
+                    });
+                }
+                Some(client) = clients.join_next(), if !clients.is_empty() => client.unwrap(),
+            }
+        }
+    }));
+    let (proxy_url, _proxy) = proxy_ports(server.address.unwrap(), endpoint).await;
+    let config_file = fixture.dir.path().join("tls-artifact-client.toml");
+    let mut config = fixture.client_config(&server, "alice");
+    config.proxy = Some(proxy_url);
+    config.artifact_url = Some(format!("https://localhost:{}", endpoint.port()));
+    let args = [
+        "upload",
+        "--config",
+        config_file.to_str().unwrap(),
+        "--channel",
+        "#work",
+        "--name",
+        "tls.txt",
+        "--stdin",
+    ];
+    std::fs::write(&config_file, toml::to_string(&config).unwrap()).unwrap();
+    let untrusted = artifact_cli(&args, b"tls").await;
+    assert!(!untrusted.status.success());
+    assert_eq!(puts.load(Ordering::SeqCst), 0);
+    config.ca_certificate = Some(certificate_path);
+    config.artifact_url = Some(format!("https://127.0.0.1:{}", endpoint.port()));
+    std::fs::write(&config_file, toml::to_string(&config).unwrap()).unwrap();
+    let wrong_name = artifact_cli(&args, b"tls").await;
+    assert!(!wrong_name.status.success());
+    assert_eq!(puts.load(Ordering::SeqCst), 0);
+    config.artifact_url = Some(format!("https://localhost:{}", endpoint.port()));
+    std::fs::write(&config_file, toml::to_string(&config).unwrap()).unwrap();
+    let success = artifact_cli(&args, b"tls").await;
+    assert!(
+        success.status.success(),
+        "{}",
+        String::from_utf8_lossy(&success.stderr)
+    );
+    assert_eq!(puts.load(Ordering::SeqCst), 1);
+    let echo = alice.until("PRIVMSG").await;
+    let result: serde_json::Value = serde_json::from_slice(&success.stdout).unwrap();
+    assert_eq!(echo.tags["msgid"], result["msgid"]);
+    drop(tls_task);
     server.shutdown().await.unwrap();
 }
 
@@ -2434,7 +3181,10 @@ async fn artifact_http_rejects_redirects_oversized_and_malformed_replies() {
             }
         };
         let app = Router::new()
-            .route("/v1/channels/{channel}/artifacts", post(handler.clone()))
+            .route(
+                "/v2/channels/{channel}/artifacts/begin",
+                post(handler.clone()),
+            )
             .route("/v1/artifacts/{id}", get(handler));
         let task = tokio::spawn(async move {
             axum::serve(listener, app).await.unwrap();
@@ -2443,10 +3193,32 @@ async fn artifact_http_rejects_redirects_oversized_and_malformed_replies() {
         let token = fixture.dir.path().join("token");
         write_private(&token, TOKEN.as_bytes()).unwrap();
         let config: ClientConfig = toml::from_str(&format!("host = '127.0.0.1'\nport = 1\ntls = false\naccount = 'alice'\nnick = 'alice'\ntoken_file = '{}'\nartifact_url = 'http://{endpoint}'\n", token.display())).unwrap();
-        let upload_error = client::upload_bytes(&config, "#work", "safe.png", b"test".to_vec())
-            .await
-            .unwrap_err();
-        assert!(upload_error.to_string().contains("outcome unconfirmed"));
+        let config_path = fixture.dir.path().join("client.toml");
+        write_private(&config_path, toml::to_string(&config).unwrap().as_bytes()).unwrap();
+        let output = artifact_cli(
+            &[
+                "upload",
+                "--config",
+                config_path.to_str().unwrap(),
+                "--channel",
+                "#work",
+                "--name",
+                "safe.png",
+                "--stdin",
+                "--report-failure",
+            ],
+            b"test",
+        )
+        .await;
+        assert!(!output.status.success());
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["kind"], "not_sent");
+        assert_eq!(report["phase"], "begin");
+        assert_eq!(report["status"], status);
+        assert_eq!(
+            output.stderr,
+            b"No file was sent. The server did not provide a valid upload reservation. Uploading again is safe.\n"
+        );
 
         let destination = fixture.dir.path().join("destination");
         let result = client::download(
@@ -2478,17 +3250,18 @@ async fn stage(
     name: &str,
     body: &'static str,
 ) -> (u16, serde_json::Value) {
-    let response = reqwest::Client::new()
-        .post(format!(
-            "http://{}/v1/channels/%23work/staged",
-            server.artifact_address.unwrap()
-        ))
-        .basic_auth(account, Some(TOKEN))
-        .header("x-airc-filename", name)
-        .body(body)
-        .send()
-        .await
-        .unwrap();
+    let endpoint = format!(
+        "http://{}/v2/channels/%23work/staged",
+        server.artifact_address.unwrap()
+    );
+    let response = raw_upload(
+        &reqwest::Client::new(),
+        &endpoint,
+        account,
+        name,
+        body.as_bytes(),
+    )
+    .await;
     let status = response.status().as_u16();
     (status, response.json().await.unwrap_or_default())
 }
@@ -2663,17 +3436,11 @@ async fn attachment_refusals_are_definite_store_nothing_and_name_the_index() {
             201
         );
     }
-    let quota = reqwest::Client::new()
-        .post(format!(
-            "http://{}/v1/channels/%23work/staged",
-            server.artifact_address.unwrap()
-        ))
-        .basic_auth("alice", Some(TOKEN))
-        .header("x-airc-filename", "q8.png")
-        .body("q")
-        .send()
-        .await
-        .unwrap();
+    let endpoint = format!(
+        "http://{}/v2/channels/%23work/staged",
+        server.artifact_address.unwrap()
+    );
+    let quota = raw_upload(&reqwest::Client::new(), &endpoint, "alice", "q8.png", b"q").await;
     assert_eq!(quota.status(), 409);
     // A typed marker: this refusal was decided before anything was stored.
     assert_eq!(quota.headers()["x-airc-refusal"], "staging-quota");
@@ -2836,13 +3603,546 @@ async fn worst_case_attachment_metadata_fits_every_parser_and_the_cli_stages() {
     let refused = artifact_cli(&args, b"png").await;
     assert!(!refused.status.success());
     let stderr = String::from_utf8_lossy(&refused.stderr);
-    assert!(stderr.contains("not staged: HTTP 409"), "{stderr}");
+    assert_eq!(
+        stderr,
+        "The file is not stored. Upload refused (HTTP 409, staging-quota). staging quota exceeded for this account. Correct the cause before uploading again.\n"
+    );
     server.shutdown().await.unwrap();
 }
 
+async fn fake_begin(
+    axum::extract::Path((channel, route)): axum::extract::Path<(String, String)>,
+    body: axum::body::Bytes,
+) -> impl axum::response::IntoResponse {
+    let request: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    (
+        axum::http::StatusCode::CREATED,
+        axum::Json(serde_json::json!({
+            "reservation": {
+                "upload": request["upload"],
+                "artifact": "12345678-1234-4234-8234-123456789012",
+                "store": "12345678-1234-4234-8234-123456789013",
+                "incarnation": "12345678-1234-4234-8234-123456789014"
+            },
+            "scope": {"account":"alice","channel":channel,"staged":route == "staged"}
+        })),
+    )
+}
+
 #[tokio::test]
-async fn staging_is_definite_only_with_a_typed_refusal_and_never_announces_on_old_servers() {
-    use axum::{Router, body::Body, http::Response, routing::post};
+async fn broken_uploads_use_one_lookup_and_do_not_repeat_the_file() {
+    use axum::{
+        Router,
+        body::Bytes,
+        extract::Path,
+        http::HeaderMap,
+        routing::{post, put},
+    };
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    let fixture = Fixture::new();
+    let token = fixture.dir.path().join("token");
+    write_private(&token, TOKEN.as_bytes()).unwrap();
+    let config_file = fixture.dir.path().join("client.toml");
+    let put_count = Arc::new(AtomicUsize::new(0));
+    let resolve_count = Arc::new(AtomicUsize::new(0));
+    let puts = put_count.clone();
+    let resolutions = resolve_count.clone();
+    let app = Router::new()
+        .route("/v2/channels/{channel}/{route}/begin", post(fake_begin))
+        .route(
+            "/v2/channels/{channel}/{route}/{upload}/{artifact}",
+            put(move |body: Bytes| {
+                let count = puts.clone();
+                async move {
+                    count.fetch_add(1, Ordering::SeqCst);
+                    if body.as_ref() == b"once" {
+                        // Model the actor reply disappearing after accepting the body.
+                        std::panic::resume_unwind(Box::new("fixture cut the PUT connection"));
+                    }
+                    axum::http::StatusCode::BAD_REQUEST
+                }
+            }),
+        )
+        .route(
+            "/v2/channels/{channel}/{route}/{upload}/{artifact}/resolve",
+            post(
+                move |Path((channel, route, upload, artifact)): Path<(
+                    String,
+                    String,
+                    String,
+                    String,
+                )>,
+                      headers: HeaderMap| {
+                    let count = resolutions.clone();
+                    async move {
+                        count.fetch_add(1, Ordering::SeqCst);
+                        if route == "staged" {
+                            std::panic::resume_unwind(Box::new(
+                                "fixture cut the resolve connection",
+                            ));
+                        }
+                        axum::Json(serde_json::json!({
+                            "result":"not-stored",
+                            "reservation":{"upload":upload,"artifact":artifact,
+                                "store":headers["x-airc-upload-store"].to_str().unwrap(),
+                                "incarnation":headers["x-airc-upload-channel"].to_str().unwrap()},
+                            "scope":{"account":"alice","channel":channel,"staged":false}
+                        }))
+                    }
+                },
+            ),
+        );
+    let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = socket.local_addr().unwrap();
+    let task = tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
+    std::fs::write(&config_file, format!(
+        "host = '127.0.0.1'\nport = 1\ntls = false\naccount = 'alice'\nnick = 'alice'\ntoken_file = '{}'\nartifact_url = 'http://{endpoint}'\n",
+        token.display()
+    )).unwrap();
+    let mut args = vec![
+        "upload",
+        "--config",
+        config_file.to_str().unwrap(),
+        "--channel",
+        "#work",
+        "--name",
+        "test.txt",
+        "--stdin",
+        "--report-failure",
+    ];
+    let put = artifact_cli(&args, b"once").await;
+    assert!(!put.status.success());
+    assert_eq!(
+        put.stderr,
+        b"The file is not stored. Uploading it again is safe.\n"
+    );
+    let report: serde_json::Value = serde_json::from_slice(&put.stdout).unwrap();
+    assert_eq!(report["kind"], "not_stored");
+    assert_eq!(report["phase"], "resolve");
+    assert_eq!(put_count.load(Ordering::SeqCst), 1);
+    assert_eq!(resolve_count.load(Ordering::SeqCst), 1);
+
+    args.push("--stage");
+    let staged = artifact_cli(&args, b"once").await;
+    assert!(!staged.status.success());
+    let report: serde_json::Value = serde_json::from_slice(&staged.stdout).unwrap();
+    let id = report["upload_id"].as_str().unwrap();
+    assert_eq!(report["kind"], "no_answer");
+    assert_eq!(report["phase"], "resolve");
+    assert_eq!(
+        String::from_utf8_lossy(&staged.stderr),
+        format!(
+            "The chat server isn't responding. Upload ID {id} was not confirmed.\nAsk the server operator to restart aircd with its existing server configuration.\nStage the file again after the fix.\n"
+        )
+    );
+    assert_eq!(put_count.load(Ordering::SeqCst), 2);
+    assert_eq!(resolve_count.load(Ordering::SeqCst), 2);
+    task.abort();
+}
+
+#[tokio::test]
+async fn jsonl_orders_quit_after_upload_and_reports_committed_upload_after_irc_closes() {
+    use axum::{
+        Router,
+        body::{Body, Bytes},
+        extract::Path,
+        http::{HeaderMap, Response},
+        routing::{post, put},
+    };
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    for (version, disconnect) in [(1, false), (1, true), (2, false), (2, true)] {
+        let fixture = Fixture::new();
+        let server = fixture.start().await;
+        let mut observer = Peer::login(&server, "bob", true).await;
+        observer.join().await;
+        let upstream = server.artifact_address.unwrap();
+        let requests = Arc::new(AtomicUsize::new(0));
+        let counted = requests.clone();
+        let release = Arc::new(tokio::sync::Notify::new());
+        let release_put = release.clone();
+        let app = Router::new()
+            .route("/v2/channels/{channel}/artifacts/begin", post(move |Path(channel): Path<String>, headers: HeaderMap, body: Bytes| async move {
+                assert_eq!(channel, "#work");
+                let response = reqwest::Client::new().post(format!("http://{upstream}/v2/channels/%23work/artifacts/begin"))
+                    .headers(headers).body(body).send().await.unwrap();
+                Response::builder().status(response.status())
+                    .body(Body::from(response.bytes().await.unwrap())).unwrap()
+            }))
+            .route("/v2/channels/{channel}/artifacts/{upload}/{artifact}", put(
+                move |Path((channel, upload, artifact)): Path<(String, String, String)>, headers: HeaderMap, body: Bytes| {
+                    assert_eq!(channel, "#work");
+                    let counted = counted.clone();
+                    let release = release_put.clone();
+                    async move {
+                        counted.fetch_add(1, Ordering::SeqCst);
+                        let response = reqwest::Client::new()
+                            .put(format!("http://{upstream}/v2/channels/%23work/artifacts/{upload}/{artifact}"))
+                            .headers(headers).body(body).send().await.unwrap();
+                        assert_eq!(response.status(), 201);
+                        let receipt = response.bytes().await.unwrap();
+                        release.notified().await;
+                        Response::builder().status(201).body(Body::from(receipt)).unwrap()
+                    }
+                },
+            ));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = listener.local_addr().unwrap();
+        let http = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let mut config = fixture.client_config(&server, "alice");
+        config.artifact_url = Some(format!("http://{endpoint}"));
+        let (mut child, mut input, mut output) = frontend_process(&fixture, &config, version);
+        let ready = read_line(&mut output, 65536).await.unwrap().unwrap();
+        assert!(ready.contains("\"ready\""));
+        let path = fixture.dir.path().join("held.txt");
+        std::fs::write(&path, "committed").unwrap();
+        let upload = serde_json::json!({"id":"upload","op":"upload","channel":"#work","path":path});
+        input
+            .write_all(format!("{upload}\n").as_bytes())
+            .await
+            .unwrap();
+        if !disconnect {
+            input
+                .write_all(b"{\"id\":\"quit\",\"op\":\"quit\"}\n")
+                .await
+                .unwrap();
+        }
+        let announcement = observer.until("PRIVMSG").await;
+        let server = if disconnect {
+            server.shutdown().await.unwrap();
+            None
+        } else {
+            Some(server)
+        };
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), child.wait())
+                .await
+                .is_err()
+        );
+        release.notify_one();
+        let receipt = tokio::time::timeout(Duration::from_secs(5), read_line(&mut output, 65536))
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let receipt: serde_json::Value = serde_json::from_str(&receipt).unwrap();
+        assert_eq!(receipt["id"], "upload");
+        assert_eq!(receipt["ok"], true, "{receipt}");
+        assert_eq!(receipt["result"]["msgid"], announcement.tags["msgid"]);
+        if let Some(server) = server {
+            let quit = read_line(&mut output, 65536).await.unwrap().unwrap();
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(&quit).unwrap()["id"],
+                "quit"
+            );
+            assert!(child.wait().await.unwrap().success());
+            server.shutdown().await.unwrap();
+        } else {
+            assert!(!child.wait().await.unwrap().success());
+        }
+        assert_eq!(requests.load(Ordering::SeqCst), 1);
+        http.abort();
+    }
+}
+
+#[tokio::test]
+async fn artifact_resolve_uses_the_original_private_record_after_an_inconclusive_put() {
+    use axum::{
+        Router,
+        body::Bytes,
+        extract::Path,
+        http::{HeaderMap, HeaderValue, StatusCode},
+        response::IntoResponse,
+        routing::{post, put},
+    };
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    let fixture = Fixture::new();
+    let token = fixture.dir.path().join("token");
+    write_private(&token, TOKEN.as_bytes()).unwrap();
+    let state_root = fixture.dir.path().join("state");
+    let seen_put = Arc::new(AtomicUsize::new(0));
+    let seen_resolve = Arc::new(AtomicUsize::new(0));
+    let put_count = seen_put.clone();
+    let record_root = state_root.clone();
+    let resolve_count = seen_resolve.clone();
+    let begin_root = state_root.clone();
+    let app = Router::new()
+        .route(
+            "/v2/channels/{channel}/{route}/begin",
+            post(move |path: Path<(String, String)>, body: Bytes| {
+                let root = begin_root.clone();
+                async move {
+                    let metadata: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                    if metadata["filename"] == "fail-completion.txt" {
+                        let upload = metadata["upload"].as_str().unwrap();
+                        let partial = root.join("airc/.uploads").join(upload).join("details.tmp");
+                        std::fs::write(partial, b"fail the second exclusive state write").unwrap();
+                    }
+                    let mut reply = fake_begin(path, body).await.into_response();
+                    if metadata["filename"] == "marked-begin.txt" {
+                        reply
+                            .headers_mut()
+                            .insert("x-airc-refusal", HeaderValue::from_static("unavailable"));
+                    }
+                    reply
+                }
+            }),
+        )
+        .route(
+            "/v2/channels/{channel}/artifacts/{upload}/{artifact}",
+            put(
+                move |Path((_channel, upload, artifact)): Path<(String, String, String)>,
+                      body: Bytes| {
+                    let root = record_root.clone();
+                    let count = put_count.clone();
+                    async move {
+                        count.fetch_add(1, Ordering::SeqCst);
+                        assert_eq!(body.as_ref(), b"test");
+                        let path = root.join("airc/.uploads").join(upload).join("details.json");
+                        let bytes = std::fs::read(path).unwrap();
+                        assert!(
+                            !bytes
+                                .windows(TOKEN.len())
+                                .any(|part| part == TOKEN.as_bytes())
+                        );
+                        let record: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                        assert_eq!(record["reservation"]["artifact"], artifact);
+                        if record["preparation"]["filename"] == "marked-put.txt" {
+                            return (
+                                StatusCode::CREATED,
+                                [("x-airc-refusal", "closed-upload")],
+                                axum::Json(serde_json::json!({
+                                    "result":"stored",
+                                    "reservation":record["reservation"],
+                                    "scope":record["scope"],
+                                    "id":artifact,
+                                    "bytes":record["preparation"]["bytes"],
+                                    "sha256":record["preparation"]["sha256"],
+                                    "url":format!("http://127.0.0.1/v1/artifacts/{artifact}"),
+                                    "msgid":"12345678-1234-4234-8234-123456789015"
+                                })),
+                            )
+                                .into_response();
+                        }
+                        (
+                            StatusCode::NOT_FOUND,
+                            [("x-airc-refusal", "channel-replaced")],
+                            "Channel was deleted or replaced after this upload began",
+                        )
+                            .into_response()
+                    }
+                },
+            ),
+        )
+        .route(
+            "/v2/channels/{channel}/artifacts/{upload}/{artifact}/resolve",
+            post(
+                move |Path((channel, upload, artifact)): Path<(String, String, String)>,
+                      headers: HeaderMap| {
+                    let count = resolve_count.clone();
+                    async move {
+                        let first_lookup = count.fetch_add(1, Ordering::SeqCst) == 0;
+                        let mut reply = axum::Json(serde_json::json!({
+                            "result":"not-stored",
+                            "reservation":{"upload":upload,"artifact":artifact,
+                                "store":headers["x-airc-upload-store"].to_str().unwrap(),
+                                "incarnation":headers["x-airc-upload-channel"].to_str().unwrap()},
+                            "scope":{"account":"alice","channel":channel,"staged":false}
+                        }))
+                        .into_response();
+                        if first_lookup {
+                            reply.headers_mut().insert(
+                                "x-airc-refusal",
+                                HeaderValue::from_static("channel-replaced"),
+                            );
+                        }
+                        reply
+                    }
+                },
+            ),
+        );
+    let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = socket.local_addr().unwrap();
+    let service = tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
+    let config_file = fixture.dir.path().join("client.toml");
+    let original = format!(
+        "host = '127.0.0.1'\nport = 1\ntls = false\naccount = 'alice'\nnick = 'alice'\ntoken_file = '{}'\nartifact_url = 'http://{endpoint}'\n",
+        token.display()
+    );
+    std::fs::write(&config_file, &original).unwrap();
+    let args = [
+        "upload",
+        "--config",
+        config_file.to_str().unwrap(),
+        "--channel",
+        "#work",
+        "--name",
+        "test.txt",
+        "--stdin",
+        "--report-failure",
+    ];
+    let blocked = fixture.dir.path().join("blocked");
+    std::fs::write(&blocked, b"not a directory").unwrap();
+    let output = artifact_cli_with_state(&blocked, &args, b"test").await;
+    assert!(!output.status.success());
+    assert!(output.stdout.len() <= 1024);
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["kind"], "not_sent");
+    assert_eq!(report["phase"], "input");
+    assert!(report["upload_id"].is_null());
+    assert!(
+        report["state_path"]
+            .as_str()
+            .unwrap()
+            .contains("blocked/airc/.uploads/")
+    );
+    assert!(!report["cause"].as_str().unwrap().is_empty());
+    assert_eq!(seen_put.load(Ordering::SeqCst), 0);
+
+    let mut fail_completion = args;
+    fail_completion[6] = "fail-completion.txt";
+    let output = artifact_cli_with_state(&state_root, &fail_completion, b"test").await;
+    assert!(!output.status.success());
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["kind"], "not_sent");
+    assert_eq!(report["phase"], "begin");
+    assert!(
+        report["upload_id"]
+            .as_str()
+            .unwrap()
+            .ends_with(".12345678-1234-4234-8234-123456789012")
+    );
+    assert!(
+        report["state_path"]
+            .as_str()
+            .unwrap()
+            .ends_with("/details.json")
+    );
+    assert!(!report["cause"].as_str().unwrap().is_empty());
+    assert_eq!(seen_put.load(Ordering::SeqCst), 0);
+    assert_eq!(seen_resolve.load(Ordering::SeqCst), 0);
+
+    let mut marked_begin = args;
+    marked_begin[6] = "marked-begin.txt";
+    let output = artifact_cli_with_state(&state_root, &marked_begin, b"test").await;
+    assert!(!output.status.success());
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["kind"], "not_sent");
+    assert_eq!(report["phase"], "begin");
+    assert_eq!(report["status"], 201);
+    assert_eq!(seen_put.load(Ordering::SeqCst), 0);
+    assert_eq!(seen_resolve.load(Ordering::SeqCst), 0);
+
+    let named_state = fixture.dir.path().join("named-state");
+    let mut overridden = args.to_vec();
+    overridden.extend(["--state-dir", named_state.to_str().unwrap()]);
+    let output = artifact_cli_with_state(&state_root, &overridden, b"test").await;
+    assert!(!output.status.success());
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let id = report["upload_id"].as_str().unwrap();
+    assert_eq!(report["kind"], "unconfirmed");
+    assert_eq!(report["phase"], "put");
+    assert_eq!(report["status"], 404);
+    assert_eq!(seen_put.load(Ordering::SeqCst), 1);
+    assert_eq!(seen_resolve.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        format!(
+            "The server did not confirm storage. Run `airc artifact resolve {id}` later to learn whether it was stored.\n"
+        )
+    );
+
+    std::fs::write(
+        &config_file,
+        original.replace("account = 'alice'", "account = 'bob'"),
+    )
+    .unwrap();
+    let changed = artifact_cli_with_state(&state_root, &["resolve", id], b"").await;
+    assert!(!changed.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&changed.stderr),
+        format!(
+            "The upload configuration has changed. Restore the original configuration. Run `airc artifact resolve {id}` after the fix to learn whether it was stored.\n"
+        )
+    );
+    assert_eq!(seen_resolve.load(Ordering::SeqCst), 0);
+
+    std::fs::write(&config_file, original).unwrap();
+    let diagnostic = std::str::from_utf8(&output.stderr).unwrap();
+    let command = diagnostic.split('`').nth(1).unwrap();
+    let words: Vec<_> = command.split_whitespace().collect();
+    assert_eq!(words, ["airc", "artifact", "resolve", id]);
+    let contradictory = artifact_cli_with_state(&state_root, &words[2..], b"").await;
+    assert!(!contradictory.status.success());
+    assert!(contradictory.stdout.is_empty());
+    assert_eq!(
+        String::from_utf8_lossy(&contradictory.stderr),
+        format!(
+            "Upload receipt does not match the submitted file. Storage is unconfirmed. Run `airc artifact resolve {id}` later to learn whether it was stored.\n"
+        )
+    );
+    assert_eq!(seen_resolve.load(Ordering::SeqCst), 1);
+    assert_eq!(seen_put.load(Ordering::SeqCst), 1);
+
+    let resolved = artifact_cli_with_state(&state_root, &words[2..], b"").await;
+    assert!(
+        resolved.status.success(),
+        "{}",
+        String::from_utf8_lossy(&resolved.stderr)
+    );
+    assert_eq!(
+        resolved.stdout,
+        b"The file is not stored. Uploading it again is safe.\n"
+    );
+    assert!(resolved.stderr.is_empty());
+    let retired = artifact_cli_with_state(&state_root, &["resolve", id], b"").await;
+    assert!(!retired.status.success());
+    assert!(String::from_utf8_lossy(&retired.stderr).contains("original upload details"));
+    assert_eq!(seen_resolve.load(Ordering::SeqCst), 2);
+    assert_eq!(seen_put.load(Ordering::SeqCst), 1);
+
+    let mut marked_put = args;
+    marked_put[6] = "marked-put.txt";
+    let put = artifact_cli_with_state(&state_root, &marked_put, b"test").await;
+    assert!(!put.status.success());
+    let report: serde_json::Value = serde_json::from_slice(&put.stdout).unwrap();
+    assert_eq!(report["kind"], "invalid_receipt");
+    assert_eq!(report["phase"], "put");
+    assert_eq!(report["status"], 201);
+    let id = report["upload_id"].as_str().unwrap();
+    assert_eq!(seen_resolve.load(Ordering::SeqCst), 2);
+    assert_eq!(seen_put.load(Ordering::SeqCst), 2);
+
+    let resolved = artifact_cli_with_state(&state_root, &["resolve", id], b"").await;
+    assert!(resolved.status.success());
+    assert_eq!(
+        resolved.stdout,
+        b"The file is not stored. Uploading it again is safe.\n"
+    );
+    assert_eq!(seen_resolve.load(Ordering::SeqCst), 3);
+    assert_eq!(seen_put.load(Ordering::SeqCst), 2);
+    service.abort();
+}
+
+#[tokio::test]
+async fn staging_distinguishes_refusals_and_never_uses_local_upload_state() {
+    use axum::{
+        Router,
+        body::Body,
+        http::Response,
+        routing::{post, put},
+    };
     use std::sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
@@ -2850,33 +4150,47 @@ async fn staging_is_definite_only_with_a_typed_refusal_and_never_announces_on_ol
     let fixture = Fixture::new();
     let token = fixture.dir.path().join("token");
     write_private(&token, TOKEN.as_bytes()).unwrap();
-    let config = |endpoint: std::net::SocketAddr| -> ClientConfig {
-        toml::from_str(&format!("host = '127.0.0.1'\nport = 1\ntls = false\naccount = 'alice'\nnick = 'alice'\ntoken_file = '{}'\nartifact_url = 'http://{endpoint}'\n", token.display())).unwrap()
-    };
-    let id = "12345678-1234-4234-8234-123456789012";
-    let announced = format!(
-        "{{\"id\":\"{id}\",\"url\":\"http://x/v1/artifacts/{id}\",\"sha256\":\"{}\",\"bytes\":4,\"msgid\":\"{id}\"}}",
-        "a".repeat(64)
-    );
-    for (status, marker, body, definite) in [
-        // A lost actor reply or a proxy failure proves nothing.
-        (503, None, "actor reply lost".to_owned(), false),
+    let config_file = fixture.dir.path().join("client.toml");
+    let blocked_state = fixture.dir.path().join("blocked");
+    std::fs::write(&blocked_state, b"not a directory").unwrap();
+    let uploads = Arc::new(AtomicUsize::new(0));
+    for (status, marker, body, expected) in [
+        (
+            503,
+            None,
+            "actor reply lost".to_owned(),
+            "The server did not confirm staging. Stage the file again.",
+        ),
         (
             503,
             Some("staging-capacity"),
-            "staging capacity exhausted".to_owned(),
-            true,
+            "proxy text".to_owned(),
+            "The file is not stored. Upload refused (HTTP 503, staging-capacity). staging capacity exhausted; try later. Correct the cause before uploading again.",
         ),
-        // A damaged marker is not a refusal.
-        (409, Some("Bad Marker!"), "damaged".to_owned(), false),
-        // A long reason is bounded while it is read.
-        (409, Some("staging-quota"), "q".repeat(100_000), true),
-        // A success without `staged` is never taken as a stage.
-        (201, None, announced, false),
+        (
+            409,
+            Some("Bad Marker!"),
+            "damaged".to_owned(),
+            "The server did not confirm staging. Stage the file again.",
+        ),
+        (
+            409,
+            Some("staging-quota"),
+            "q".repeat(100_000),
+            "The file is not stored. Upload refused (HTTP 409, staging-quota). staging quota exceeded for this account. Correct the cause before uploading again.",
+        ),
+        (
+            201,
+            None,
+            "{}".to_owned(),
+            "The staging receipt does not match the submitted file. Stage the file again.",
+        ),
     ] {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let endpoint = listener.local_addr().unwrap();
+        let counted = uploads.clone();
         let handler = move || {
+            counted.fetch_add(1, Ordering::SeqCst);
             let body = body.clone();
             async move {
                 let mut reply = Response::builder().status(status);
@@ -2886,47 +4200,41 @@ async fn staging_is_definite_only_with_a_typed_refusal_and_never_announces_on_ol
                 reply.body(Body::from(body)).unwrap()
             }
         };
-        let app = Router::new().route("/v1/channels/{channel}/staged", post(handler));
+        let app = Router::new()
+            .route("/v2/channels/{channel}/{route}/begin", post(fake_begin))
+            .route(
+                "/v2/channels/{channel}/staged/{upload}/{artifact}",
+                put(handler),
+            );
         let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let error =
-            client::stage_bytes(&config(endpoint), "#work", "paste-1.png", b"test".to_vec())
-                .await
-                .unwrap_err();
-        let text = format!("{error:#}");
-        if definite {
-            let prefix = format!("not staged: HTTP {status} {}: ", marker.unwrap());
-            assert!(text.starts_with(&prefix), "{text}");
-            assert!(text.len() <= prefix.len() + 512, "{}", text.len());
-        } else {
-            assert!(text.contains("staging outcome unconfirmed"), "{text}");
-            assert!(!text.starts_with("not staged"), "{text}");
-        }
+        std::fs::write(&config_file, format!(
+            "host = '127.0.0.1'\nport = 1\ntls = false\naccount = 'alice'\nnick = 'alice'\ntoken_file = '{}'\nartifact_url = 'http://{endpoint}'\n",
+            token.display()
+        )).unwrap();
+        let args = [
+            "upload",
+            "--config",
+            config_file.to_str().unwrap(),
+            "--channel",
+            "#work",
+            "--name",
+            "paste-1.png",
+            "--stdin",
+            "--stage",
+            "--report-failure",
+        ];
+        let output = artifact_cli_with_state(&blocked_state, &args, b"test").await;
+        assert!(!output.status.success());
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr),
+            format!("{expected}\n")
+        );
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["phase"], "put");
+        assert_eq!(report.as_object().unwrap().len(), 6);
         task.abort();
     }
-    // A server without staging knows only the announcing upload route: the
-    // staging request never reaches it, so nothing is announced or stored.
-    let uploads = Arc::new(AtomicUsize::new(0));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let endpoint = listener.local_addr().unwrap();
-    let counted = uploads.clone();
-    let app = Router::new().route(
-        "/v1/channels/{channel}/artifacts",
-        post(move || {
-            counted.fetch_add(1, Ordering::SeqCst);
-            async { "announced" }
-        }),
-    );
-    let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let error = client::stage_bytes(&config(endpoint), "#work", "paste-1.png", b"test".to_vec())
-        .await
-        .unwrap_err();
-    assert!(
-        format!("{error:#}").starts_with("staging outcome unconfirmed")
-            && format!("{error:#}").ends_with("(HTTP 404)"),
-        "{error:#}"
-    );
-    assert_eq!(uploads.load(Ordering::SeqCst), 0);
-    task.abort();
+    assert_eq!(uploads.load(Ordering::SeqCst), 5);
 }
 
 #[tokio::test]
@@ -3523,7 +4831,7 @@ async fn channel_pins_migrate_a_schema_four_store_with_retained_messages() {
     let version: i64 = db
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 10);
+    assert_eq!(version, 11);
     let actor: String = db
         .query_row(
             "SELECT actor FROM pins WHERE msgid = 'before-upgrade'",

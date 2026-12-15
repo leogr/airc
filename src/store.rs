@@ -7,22 +7,35 @@ mod channel_lifecycle;
 mod history;
 mod pins;
 mod system;
+mod uploads;
 
+use crate::upload::{Reservation, Scope};
 pub(crate) use catchup::Departure;
 pub(crate) use history::{HistoryVisibility, Trim, timestamp};
 pub(crate) use pins::PinChange;
+pub(crate) use uploads::Location;
 
 #[cfg(test)]
 pub(crate) type CheckpointObserver =
     tokio::sync::mpsc::Sender<std::collections::BTreeMap<String, Departure>>;
 
+#[cfg(test)]
+#[derive(Clone, Copy)]
+pub(crate) enum UploadCommitFault {
+    LateError,
+    ReconciliationError,
+}
+
 pub struct Store {
     db: Connection,
+    pub(crate) upload_store: String,
     retention: usize,
     days: u32,
     pub(crate) latest_message_seq: i64,
     #[cfg(test)]
     pub(crate) checkpoint_observer: Option<CheckpointObserver>,
+    #[cfg(test)]
+    pub(crate) upload_commit_fault: Option<UploadCommitFault>,
 }
 
 /// History index row: selection never decodes message bodies.
@@ -57,6 +70,28 @@ pub struct Staged {
     pub filename: String,
     pub sha256: String,
     pub bytes: u64,
+}
+
+#[derive(Debug)]
+pub(crate) struct FatalUploadState(anyhow::Error);
+
+impl std::fmt::Display for FatalUploadState {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            out,
+            "could not reconcile the upload transaction: {:#}",
+            self.0
+        )
+    }
+}
+
+impl std::error::Error for FatalUploadState {}
+
+pub(crate) struct UploadBinding<'a> {
+    pub scope: &'a Scope,
+    pub key: &'a Reservation,
+    pub sha256: &'a str,
+    pub url: Option<&'a str>,
 }
 
 /// Owner, channel and publishing message of a retained artifact. Artifacts
@@ -103,7 +138,7 @@ impl Store {
         // Version 3 adds no columns: it marks rows that may hold multiline text,
         // which older binaries cannot replay, so they refuse the database.
         // Version 4 adds staged artifacts and artifact owner/message columns.
-        ensure!(version <= 10, "database schema is newer than this binary");
+        ensure!(version <= 11, "database schema is newer than this binary");
         db.execute_batch("PRAGMA locking_mode=EXCLUSIVE; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;")?;
         let tx = db.transaction()?;
         tx.execute_batch("CREATE TABLE IF NOT EXISTS messages (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, channel TEXT NOT NULL, time TEXT NOT NULL, message TEXT NOT NULL);
@@ -139,7 +174,11 @@ impl Store {
             system::migrate_shared_id(&tx)?;
         }
         catchup::recover_checkpoints(&tx)?;
-        tx.execute_batch("PRAGMA user_version=10;")?;
+        if version < 11 {
+            uploads::migrate(&tx)?;
+        }
+        let upload_store = uploads::identity(&tx)?;
+        tx.execute_batch("PRAGMA user_version=11;")?;
         // Expired staged rows never become visible; drop them with their bytes.
         tx.execute("DELETE FROM staged WHERE expires < ?1", [now()])?;
         // Startup honors the same explicit deletion intent as reload, so a
@@ -155,11 +194,14 @@ impl Store {
         )?;
         Ok(Self {
             db,
+            upload_store,
             latest_message_seq,
             retention: config.limits.history_per_channel,
             days: config.limits.history_days,
             #[cfg(test)]
             checkpoint_observer: None,
+            #[cfg(test)]
+            upload_commit_fault: None,
         })
     }
 
@@ -261,7 +303,7 @@ impl Store {
         message: &mut Message,
         artifact: Option<(&str, &str, &[u8], usize)>,
     ) -> Result<Vec<String>> {
-        self.commit(channel, message, artifact, None)
+        self.commit(channel, message, artifact, None, None)
     }
 
     /// Append one message and publish its staged artifacts, in order, in the
@@ -273,7 +315,34 @@ impl Store {
         staged: &[String],
         keep: usize,
     ) -> Result<Vec<String>> {
-        self.commit(channel, message, None, Some((staged, keep)))
+        self.commit(channel, message, None, Some((staged, keep)), None)
+    }
+
+    pub(crate) fn append_upload(
+        &mut self,
+        message: &mut Message,
+        artifact: (&str, &[u8], usize),
+        binding: &UploadBinding<'_>,
+    ) -> Result<Vec<String>> {
+        let (filename, data, keep) = artifact;
+        self.commit(
+            &binding.scope.channel,
+            message,
+            Some((&binding.key.artifact, filename, data, keep)),
+            None,
+            Some(binding),
+        )
+    }
+
+    pub(crate) fn restore_upload_autocommit(&self) -> Result<()> {
+        if !self.db.is_autocommit() {
+            self.db.execute_batch("ROLLBACK")?;
+        }
+        ensure!(
+            self.db.is_autocommit(),
+            "upload transaction could not be rolled back"
+        );
+        Ok(())
     }
 
     fn commit(
@@ -282,6 +351,7 @@ impl Store {
         message: &mut Message,
         artifact: Option<(&str, &str, &[u8], usize)>,
         staged: Option<(&[String], usize)>,
+        binding: Option<&UploadBinding<'_>>,
     ) -> Result<Vec<String>> {
         let id = uuid::Uuid::new_v4().to_string();
         let time = now();
@@ -299,16 +369,27 @@ impl Store {
         system::prune_kind(&tx, channel, false, self.retention, &cutoff)?;
         let mut keep = None;
         if let Some((artifact, filename, data, limit)) = artifact {
+            if let Some(binding) = binding {
+                uploads::consume(&tx, binding.scope, binding.key)?;
+            }
             tx.execute(
-                "INSERT INTO artifacts(id,channel,filename,data,time,account,msgid) VALUES (?1,?2,?3,?4,?5,?6,?7)",
-                params![artifact, channel, filename, data, time, account, id],
+                "INSERT INTO artifacts(id,channel,filename,data,time,account,msgid,upload,incarnation,upload_staged,upload_sha256,upload_url)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
+                params![artifact, channel, filename, data, time, account, id,
+                    binding.map(|b| &b.key.upload), binding.map(|b| &b.key.incarnation),
+                    binding.map(|b| b.scope.staged), binding.map(|b| b.sha256),
+                    binding.and_then(|b| b.url)],
             )?;
             keep = Some(limit);
         }
         if let Some((staged, limit)) = staged {
             for artifact in staged {
                 let moved = tx.execute(
-                    "INSERT INTO artifacts(id,channel,filename,data,time,account,msgid) SELECT id,channel,filename,data,?2,account,?3 FROM staged WHERE id=?1 AND channel=?4 AND account=?5 AND expires>=?2",
+                    "INSERT INTO artifacts(id,channel,filename,data,time,account,msgid,upload,incarnation,upload_staged,upload_sha256)
+                     SELECT id,channel,filename,data,?2,account,?3,upload,incarnation,
+                            CASE WHEN upload IS NOT NULL THEN 1 END,
+                            CASE WHEN upload IS NOT NULL THEN sha256 END
+                     FROM staged WHERE id=?1 AND channel=?4 AND account=?5 AND expires>=?2",
                     params![artifact, time, id, channel, account],
                 )?;
                 ensure!(moved == 1, "staged artifact is no longer available");
@@ -320,7 +401,47 @@ impl Store {
             tx.execute("DELETE FROM artifacts WHERE channel=?1 AND protected=0 AND (time < ?2 OR id NOT IN (SELECT id FROM artifacts WHERE channel=?1 AND protected=0 ORDER BY rowid DESC LIMIT ?3))", params![channel,cutoff,keep as i64])?;
         }
         let pruned = pins::take_removals(&tx)?;
-        tx.commit()?;
+        let commit = tx.commit();
+        #[cfg(test)]
+        let fault = binding.and_then(|_| self.upload_commit_fault.take());
+        #[cfg(test)]
+        let commit = if commit.is_ok() && fault.is_some() {
+            Err(rusqlite::Error::ExecuteReturnedResults)
+        } else {
+            commit
+        };
+        if let Err(error) = commit {
+            let Some(binding) = binding else {
+                return Err(error.into());
+            };
+            let reconciled = (|| {
+                self.restore_upload_autocommit()?;
+                #[cfg(test)]
+                if matches!(fault, Some(UploadCommitFault::ReconciliationError)) {
+                    anyhow::bail!("injected upload reconciliation failure");
+                }
+                let row = self
+                    .upload_row(&binding.scope.account, binding.key)?
+                    .ok_or_else(|| {
+                        anyhow::anyhow!("upload intent and receipt both missing after commit")
+                    })?;
+                match row.location {
+                    Location::Open => Ok(false),
+                    Location::Published { msgid, .. } if msgid == id => {
+                        ensure!(
+                            uploads::committed_sequence(&self.db, &id)? == Some(message_seq),
+                            "committed upload is missing its announcement"
+                        );
+                        Ok(true)
+                    }
+                    _ => anyhow::bail!("unexpected upload state after commit"),
+                }
+            })()
+            .map_err(FatalUploadState)?;
+            if !reconciled {
+                return Err(error.into());
+            }
+        }
         self.latest_message_seq = message_seq;
         Ok(pruned)
     }
@@ -333,8 +454,7 @@ impl Store {
         )?)
     }
 
-    /// Store one unannounced artifact for `account` in folded `channel`. Quotas
-    /// count live rows per account and every stored row server-wide.
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub fn stage(
         &mut self,
@@ -345,6 +465,50 @@ impl Store {
         sha256: &str,
         data: &[u8],
         account_bytes: usize,
+    ) -> Result<std::result::Result<(), StageRefusal>> {
+        self.stage_inner(
+            id,
+            account,
+            channel,
+            filename,
+            sha256,
+            data,
+            account_bytes,
+            None,
+        )
+    }
+
+    pub(crate) fn stage_upload(
+        &mut self,
+        filename: &str,
+        data: &[u8],
+        account_bytes: usize,
+        binding: &UploadBinding<'_>,
+    ) -> Result<std::result::Result<(), StageRefusal>> {
+        self.stage_inner(
+            &binding.key.artifact,
+            &binding.scope.account,
+            &binding.scope.channel,
+            filename,
+            binding.sha256,
+            data,
+            account_bytes,
+            Some(binding),
+        )
+    }
+
+    /// Quotas count live rows per account and every stored row server-wide.
+    #[allow(clippy::too_many_arguments)]
+    fn stage_inner(
+        &mut self,
+        id: &str,
+        account: &str,
+        channel: &str,
+        filename: &str,
+        sha256: &str,
+        data: &[u8],
+        account_bytes: usize,
+        binding: Option<&UploadBinding<'_>>,
     ) -> Result<std::result::Result<(), StageRefusal>> {
         use crate::attachments::{STAGE_TTL_SECONDS, STAGED_PER_ACCOUNT, STAGED_TOTAL_BYTES};
         self.sweep_staged(crate::attachments::SWEEP_LIMIT)?;
@@ -366,11 +530,37 @@ impl Store {
         if total as usize + data.len() > STAGED_TOTAL_BYTES {
             return Ok(Err(StageRefusal::Server));
         }
+        if let Some(binding) = binding {
+            uploads::consume(&tx, binding.scope, binding.key)?;
+        }
         tx.execute(
-            "INSERT INTO staged(id,account,channel,filename,sha256,bytes,data,expires) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
-            params![id, account, channel, filename, sha256, data.len() as i64, data, expires],
+            "INSERT INTO staged(id,account,channel,filename,sha256,bytes,data,expires,upload,incarnation)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
+            params![id, account, channel, filename, sha256, data.len() as i64, data, expires,
+                    binding.map(|b| &b.key.upload), binding.map(|b| &b.key.incarnation)],
         )?;
-        tx.commit()?;
+        if let Err(error) = tx.commit() {
+            let Some(binding) = binding else {
+                return Err(error.into());
+            };
+            let reconciled = (|| {
+                self.restore_upload_autocommit()?;
+                let row = self.upload_row(account, binding.key)?.ok_or_else(|| {
+                    anyhow::anyhow!("upload intent and receipt both missing after staging")
+                })?;
+                match row.location {
+                    Location::Open => Ok(false),
+                    Location::Stage => Ok(true),
+                    Location::Published { .. } => {
+                        anyhow::bail!("unexpected staged upload state after commit")
+                    }
+                }
+            })()
+            .map_err(FatalUploadState)?;
+            if !reconciled {
+                return Err(error.into());
+            }
+        }
         Ok(Ok(()))
     }
 
@@ -536,7 +726,7 @@ fn bans(db: &Connection, channel: &str, limit: usize) -> Result<Vec<Ban>> {
 fn purge(db: &Connection, names: &[String]) -> Result<()> {
     for name in names {
         let key = crate::protocol::fold(name);
-        for table in ["messages", "artifacts", "staged", "bans"] {
+        for table in ["messages", "artifacts", "staged", "bans", "upload_intents"] {
             db.execute(&format!("DELETE FROM {table} WHERE channel=?1"), [&key])?;
         }
         db.execute("DELETE FROM channels WHERE name=?1", [&key])?;
@@ -834,7 +1024,225 @@ mod tests {
             .unwrap();
     }
 
+    fn schema_ten(store: &Store) {
+        store
+            .db
+            .execute_batch(
+                "DROP INDEX staged_upload;
+             DROP INDEX artifacts_upload;
+             ALTER TABLE staged DROP COLUMN upload;
+             ALTER TABLE staged DROP COLUMN incarnation;
+             ALTER TABLE artifacts DROP COLUMN upload;
+             ALTER TABLE artifacts DROP COLUMN incarnation;
+             ALTER TABLE artifacts DROP COLUMN upload_staged;
+             ALTER TABLE artifacts DROP COLUMN upload_sha256;
+             ALTER TABLE artifacts DROP COLUMN upload_url;
+             DROP TABLE upload_intents;
+             DROP TABLE upload_store;
+             PRAGMA user_version=10;",
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn upload_schema_eleven_is_atomic_and_preserves_legacy_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = config(dir.path());
+        let mut store = Store::open(&config).unwrap();
+        let mut original = message("alice");
+        store
+            .append(
+                "#work",
+                &mut original,
+                Some(("legacy", "old.txt", b"legacy", 3)),
+            )
+            .unwrap();
+        assert_eq!(
+            store
+                .stage(
+                    "private",
+                    "alice",
+                    "#work",
+                    "private.png",
+                    "legacy",
+                    b"old stage",
+                    1024
+                )
+                .unwrap(),
+            Ok(())
+        );
+        schema_ten(&store);
+        store
+            .db
+            .execute_batch("CREATE TABLE upload_intents (conflict TEXT);")
+            .unwrap();
+        drop(store);
+        assert!(Store::open(&config).is_err());
+        let db = Connection::open(&config.database).unwrap();
+        assert_eq!(
+            db.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
+                .unwrap(),
+            10
+        );
+        assert_eq!(
+            db.query_row(
+                "SELECT COUNT(*) FROM sqlite_schema WHERE name='upload_store'",
+                [],
+                |row| row.get::<_, i64>(0)
+            )
+            .unwrap(),
+            0
+        );
+        db.execute_batch("DROP TABLE upload_intents;").unwrap();
+        drop(db);
+        let store = Store::open(&config).unwrap();
+        let identity = store.upload_store.clone();
+        let artifact = store.artifact("legacy").unwrap().unwrap();
+        assert_eq!(artifact.data, b"legacy");
+        assert_eq!(store.staged("private").unwrap().unwrap().bytes, 9);
+        let legacy: Option<String> = store
+            .db
+            .query_row(
+                "SELECT upload FROM artifacts WHERE id='legacy'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(legacy.is_none());
+        drop(store);
+        let store = Store::open(&config).unwrap();
+        assert_eq!(store.upload_store, identity);
+        assert_eq!(
+            store
+                .db
+                .query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
+                .unwrap(),
+            11
+        );
+    }
+
+    #[test]
+    fn upload_reclaims_only_inactive_intents_and_expires_bytes_before_sweep() {
+        use crate::upload::{Outcome, Preparation};
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&config(dir.path())).unwrap();
+        let scope = Scope {
+            account: "alice".into(),
+            channel: "#work".into(),
+            staged: true,
+        };
+        let incarnation = uuid::Uuid::new_v4().to_string();
+        let digest = crate::config::token_hash_bytes(b"x");
+        let mut protected = std::collections::HashSet::new();
+        let mut keys = Vec::new();
+        let reserve = |store: &mut Store, busy: &std::collections::HashSet<String>| {
+            let request = Preparation {
+                upload: uuid::Uuid::new_v4().to_string(),
+                filename: "file.png".into(),
+                bytes: 1,
+                sha256: digest.clone(),
+            };
+            store
+                .reserve_upload(&scope, &request, incarnation.clone(), busy)
+                .unwrap()
+        };
+        for _ in 0..64 {
+            keys.push(reserve(&mut store, &protected).unwrap());
+        }
+        protected.insert(keys[0].artifact.clone());
+        let replacement = reserve(&mut store, &protected).unwrap();
+        assert!(store.upload_row("alice", &keys[0]).unwrap().is_some());
+        assert!(store.upload_row("alice", &keys[1]).unwrap().is_none());
+        let binding = UploadBinding {
+            scope: &scope,
+            key: &replacement,
+            sha256: &digest,
+            url: None,
+        };
+        assert_eq!(
+            store
+                .stage_upload("file.png", b"x", 1024, &binding)
+                .unwrap(),
+            Ok(())
+        );
+        store
+            .db
+            .execute(
+                "UPDATE staged SET expires='2000-01-01' WHERE id=?1",
+                [&replacement.artifact],
+            )
+            .unwrap();
+        assert!(
+            store
+                .upload_row("alice", &replacement)
+                .unwrap()
+                .unwrap()
+                .expired
+        );
+        assert!(matches!(
+            store.resolve_upload(&scope, &replacement).unwrap(),
+            Outcome::NotStored
+        ));
+        assert!(store.upload_row("alice", &replacement).unwrap().is_none());
+    }
+
+    #[test]
+    fn failed_upload_insert_rolls_back_both_announcement_and_intent_consumption() {
+        use crate::upload::Preparation;
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&config(dir.path())).unwrap();
+        let scope = Scope {
+            account: "alice".into(),
+            channel: "#work".into(),
+            staged: false,
+        };
+        let request = Preparation {
+            upload: uuid::Uuid::new_v4().to_string(),
+            filename: "x.txt".into(),
+            bytes: 1,
+            sha256: crate::config::token_hash_bytes(b"x"),
+        };
+        let key = store
+            .reserve_upload(
+                &scope,
+                &request,
+                uuid::Uuid::new_v4().to_string(),
+                &Default::default(),
+            )
+            .unwrap()
+            .unwrap();
+        let binding = UploadBinding {
+            scope: &scope,
+            key: &key,
+            sha256: &request.sha256,
+            url: Some("https://test.airc/file"),
+        };
+        store.db.execute_batch(
+            "CREATE TRIGGER reject_upload BEFORE INSERT ON artifacts BEGIN SELECT RAISE(FAIL,'insert failure'); END;"
+        ).unwrap();
+        assert!(
+            store
+                .append_upload(&mut message("alice"), ("x.txt", b"x", 2), &binding)
+                .is_err()
+        );
+        assert!(store.db.is_autocommit());
+        assert!(store.history("#work").unwrap().is_empty());
+        assert!(matches!(
+            store.upload_row("alice", &key).unwrap().unwrap().location,
+            Location::Open
+        ));
+        store
+            .db
+            .execute_batch("DROP TRIGGER reject_upload;")
+            .unwrap();
+        store
+            .append_upload(&mut message("alice"), ("x.txt", b"x", 2), &binding)
+            .unwrap();
+        assert_eq!(store.history("#work").unwrap().len(), 1);
+    }
+
     fn schema_nine(store: &Store) {
+        schema_ten(store);
         store
             .db
             .execute_batch(
@@ -1342,7 +1750,7 @@ mod tests {
             .db
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 10);
+        assert_eq!(version, 11);
     }
 
     #[test]
@@ -1451,7 +1859,8 @@ mod tests {
         // One recorded row near the cap (its BLOB is small; quotas use `bytes`).
         store
             .execute_for_test(&format!(
-                "INSERT INTO staged VALUES ('{}','bob','#work','b.png','sha',{},x'00','2999-01-01T00:00:00.000Z')",
+                "INSERT INTO staged(id,account,channel,filename,sha256,bytes,data,expires)
+                 VALUES ('{}','bob','#work','b.png','sha',{},x'00','2999-01-01T00:00:00.000Z')",
                 id(1),
                 STAGED_TOTAL_BYTES - 1
             ))
@@ -1715,7 +2124,7 @@ mod tests {
             .db
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 10);
+        assert_eq!(version, 11);
         drop(store);
         // Opening the migrated database again leaves the schema intact.
         let store = open(dir.path());

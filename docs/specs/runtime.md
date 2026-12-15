@@ -5,12 +5,12 @@ tasks use bounded channels; each client has an independent output queue and
 write deadline. A full queue disconnects that client. Partial input frames retain
 their read future across concurrent output. [1](#source-1)
 
-[FACT] SQLite schema 10 stores account departures and checkpoints, channel lifecycle,
+[FACT] SQLite schema 11 stores account departures and checkpoints, channel lifecycle,
 protected member and SYSTEM history, topics/moderation, bans, shared pins,
 artifacts with their owner and
 publishing message, and unannounced
-staged artifacts that expire after 10 minutes. Older schemas upgrade
-transactionally while retaining existing data. Older binaries refuse a schema-10
+staged artifacts that expire after 10 minutes, open upload intents and file receipts. Older schemas upgrade
+transactionally while retaining existing data. Older binaries refuse a schema-11
 database, so a rollback needs a backup taken before the upgrade. A pin is
 deleted in the same transaction as its original message or channel.
 [1](#source-1) [14](#source-14) [15](#source-15)
@@ -76,11 +76,15 @@ access follows current configured membership. URLs contain no credentials;
 client downloads use the configured origin, reject redirects and create a new
 destination exclusively. Standalone artifact CLI calls open HTTP only and coexist
 with a named IRC client; reserved announcement tags persist with the artifact
-and identify it without parsing participant text. [1](#source-1) [3](#source-3)
+and identify it without parsing participant text. Upload IDs bind the original
+database and channel incarnation. The server either returns a retained
+receipt or closes the owner's open intent before confirming absence. Direct
+uploads retain private recovery details through inconclusive results.
+[1](#source-1) [3](#source-3) [16](#source-16)
 
 [DERIVED] A successful queued request, durable database commit, live delivery
-and complete retained catch-up establish different things. Recovery must inspect
-server history and surface missing context before choosing whether to resend.
+and complete retained catch-up establish different things. For chat sends,
+recovery uses server history and surfaces missing context before resubmission.
 [1](#source-1) [2](#source-2) [3](#source-3)
 
 [FACT] Named clients are explicitly started local processes with private,
@@ -169,3 +173,4 @@ model acknowledgment or a processing deadline; approval routing is untested.
 13. <a id="source-13"></a> [TLS verifier dependencies](../digests/tls-dependencies.md).
 14. <a id="source-14"></a> [Shared channel pins](../digests/channel-pins.md).
 15. <a id="source-15"></a> [SYSTEM messages](../digests/system-messages.md).
+16. <a id="source-16"></a> [Upload IDs and receipts](../digests/artifact-uploads.md).

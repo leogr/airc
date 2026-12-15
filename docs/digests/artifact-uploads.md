@@ -1,0 +1,50 @@
+# Artifact upload IDs and receipts
+
+Verification: `091c2fc516935d0c8d3036afdfb74b667b92b0d1` and accompanying changes.
+
+[FACT] Schema 11 gives the database a stable UUID, adds bounded open intents
+and adds receipt fields to staged and published files. The migration leaves
+legacy rows in place. Begin persists an intent for the authenticated account
+and channel incarnation with the expected upload metadata. The server
+reclaims inactive intents under the 64-per-account and 4096-global caps.
+Archive removes stages and intents. Deletion and purge remove channel data
+and intents. [1](#source-1) [2](#source-2) [3](#source-3)
+
+[FACT] The v2 PUT rechecks the credential, speaker, identity, size and digest.
+The effect transaction consumes the intent, commits file bytes and receipt
+fields, and commits the direct announcement. Publication copies staged
+receipt fields with the publishing msgid. The actor queues the announcement
+after commit. The v1 POST routes return marked 409. The v1 download route
+continues to require configured channel access. [2](#source-2) [4](#source-4)
+[5](#source-5)
+
+[FACT] Resolve looks up the caller's exact pair across open, staged and
+published rows before applying visibility. It returns an authorized active
+receipt, or closes an open intent or removes an expired file and returns a
+bound negative. An empty key gives the same negative. An inconsistent store
+or scope cannot give a negative result. [1](#source-1) [4](#source-4)
+
+[FACT] The client allows 120 seconds each for begin and resolve. A separate
+PUT reply deadline starts at transport flush after the entire request is
+written. A transport break or reply expiry triggers one resolve. The client
+never replays the file. Direct uploads sync private state before begin and
+complete it before PUT. They use the per-user `.uploads` directory, which
+has a separate index lock from named sessions. Stage uploads use no local
+record. Manual resolve loads only the requested direct upload's original
+binding. A refusal marker must match the HTTP status, route and phase before
+it can authorize another submission. Successful begin, PUT and resolve
+responses require the header to be absent. A marked PUT or resolve success
+leaves the direct upload binding available for a later lookup. [6](#source-6)
+[7](#source-7) [8](#source-8) [9](#source-9)
+
+## Sources
+
+1. <a id="source-1"></a> [src/store/uploads.rs](../../src/store/uploads.rs#L11-L285) — `migrate`, `reserve_upload`, `resolve_upload` and owner-bound `lookup`.
+2. <a id="source-2"></a> [src/store.rs](../../src/store.rs#L126-L208) — `open` migration and UUID load; `commit` and stage effects at L348–570.
+3. <a id="source-3"></a> [src/store/channel_lifecycle.rs](../../src/store/channel_lifecycle.rs#L62-L132) — archive and purge; `purge` in `src/store.rs`.
+4. <a id="source-4"></a> [src/server/core/uploads.rs](../../src/server/core/uploads.rs#L26-L324) — credential, scope, speaker and receipt decisions in the actor.
+5. <a id="source-5"></a> [src/server/http.rs](../../src/server/http.rs#L32-L471) — route dispatch, intake, refusal markers and authenticated download.
+6. <a id="source-6"></a> [src/client/uploads/http.rs](../../src/client/uploads/http.rs#L44-L405) — bounded POSTs, dedicated PUT and write/flush tracking.
+7. <a id="source-7"></a> [src/client/uploads.rs](../../src/client/uploads.rs#L265-L732) — `submit_upload`, receipt validation and `resolve_upload`. Marker validation is at L810–856.
+8. <a id="source-8"></a> [src/client/uploads/state.rs](../../src/client/uploads/state.rs#L10-L232) — Private namespace, owner locks, sync and retirement.
+9. <a id="source-9"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L3856-L4136) — Contradictory HTTP success responses and recovery from the preserved direct binding.

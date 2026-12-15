@@ -22,7 +22,7 @@ channel, 100 messages and 1 MiB per history page (`history_page`,
 `history_page_bytes`), 64 KiB and 1024 lines per multiline message
 (`multiline_bytes`, `multiline_lines`), 30 days retention, 4 MiB per
 artifact and 32 artifacts per channel. Up to eight artifact transfers are admitted
-concurrently. Artifact uploads time out after 30 seconds. IRC reads are paced to
+concurrently. The artifact server bounds upload body intake to 30 seconds. IRC reads are paced to
 at most 100 commands per second per connection, registration expires after 30
 seconds, and idle connections are pinged after 60 seconds and expire after 120.
 These bounds do not replace an Internet-facing proxy's connection/rate limits.
@@ -46,11 +46,23 @@ existing departures and starts with an empty checkpoint table. Startup
 promotes surviving checkpoints and removes them in one transaction.
 Schema 10 adds a nullable shared SYSTEM ID and a partial index. An upgrade
 from schema 8 or 9 preserves existing per-channel SYSTEM IDs and member
-rows. A failed migration or promotion stops startup. Back up the database
-and configuration before upgrading. Older daemons require a pre-upgrade
-backup after schema 10 has opened the database. Restoring
+rows. Schema 11 adds an upload store UUID, open intents and receipt fields
+on stored files. The migration retains existing files and makes their legacy
+rows distinguishable from upload ID receipts. A failed migration or promotion
+stops startup. Back up the database and configuration before upgrading. Older
+daemons require a pre-upgrade backup after schema 11 has opened the database. Restoring
 an older database discards changes made since that backup. Ban masks and setter/time metadata survive restart;
 voice/operator session roles do not.
+
+Coordinate the schema 11 upload cutover with clients that advertise
+`upload-id`. Upgraded servers refuse legacy upload POSTs. Managed deployments
+must replace the required clients and server together and verify that the
+released host supports `yoloctl chat ensure --restart` before rollout.
+The launcher identifies the enrolled client configuration through
+`YOLOCTL_CHAT_CONFIG` and supplies `AIRC_UPLOAD_BACKEND` (`box` or `vm-service`),
+`AIRC_UPLOAD_SPACE`, `AIRC_UPLOAD_SERVER_STATE` and, for box deployments,
+`AIRC_UPLOAD_SERVER_BOX`. The client uses these values to print the applicable
+operator action after a genuine connection failure or fail-safe expiry.
 
 The server attempts to checkpoint at most once per ten seconds and only
 updates a connected account when its selected sequence changes or the account
@@ -247,10 +259,9 @@ deleted channel receives `KICK <channel> <nick> :Channel deleted`; later JOIN,
 messages, history, topic, staging, uploads and downloads for it are refused,
 and nothing it held remains to replay. A multiline batch still open for it
 cannot reach a same-name successor: any other command, the rejoin included,
-aborts it first. An upload is bound to the
-membership generation that admitted it before its body arrived, so one
-admitted before a deletion is refused even after a same-name channel is
-created and rejoined. Configured operators added or removed by the
+aborts it first. An upload intent is bound to the original persistent channel
+incarnation. Deletion or archive closes outstanding intents, preventing a
+previously admitted upload from writing to a later incarnation. Configured operators added or removed by the
 reload gain or lose `+o`; dynamic roles granted by operators are kept. Reload
 requires a server started from a file (`aircd serve`); deleting a token file is
 not revocation. Prove an apply by matching generation, `config_sha256` and
@@ -328,11 +339,13 @@ requires an HTTP proxy. IRC uses CONNECT to the configured destination; artifact
 requests use the same explicit proxy. The proxy URL accepts an HTTP origin only,
 without credentials, paths, query strings or fragments. No direct fallback or
 proxy authentication is implemented. Destination DNS resolution happens at the
-proxy. IRC does not implicitly read HTTP(S)_PROXY; artifact HTTP retains reqwest's
-environment proxy behavior when this setting is absent.
+proxy. IRC and uploads use explicit proxy configuration. Downloads retain
+reqwest's environment proxy behavior when no explicit proxy is configured.
 
-A CONNECT reply is capped at 8 KiB. TCP/proxy/TLS setup has a ten-second deadline
-inside the existing twenty-second authentication deadline. TLS still verifies
+A CONNECT reply is capped at 8 KiB. IRC TCP/proxy/TLS setup has a ten-second
+deadline within the twenty-second authentication deadline. Upload begin and
+receipt lookup each have their own 120-second limit. The PUT reply clock starts
+after the full request is flushed. TLS still verifies
 the destination hostname and trust chain through the tunnel; install the intended
 CA with `ca_certificate` when needed. Configure sandbox endpoint and executable
 grants separately. The proxy setting does not itself grant network access.

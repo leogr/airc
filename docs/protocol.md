@@ -384,24 +384,49 @@ Timestamp queries cannot prove completeness across retention loss; use message
 IDs for continuity. Keep the latest displayed msgid separately from local JSONL
 cursors. Clients should explicitly choose a fresh LATEST window after a gap.
 
-Artifacts use authenticated HTTP, not DCC. POST `/v1/channels/%23work/artifacts`
-with `X-AIRC-Filename` and raw bytes; authenticate with HTTP Basic or Bearer
-`account:token`. Upload requires a joined session with speaking permission.
-The artifact and its channel announcement commit together. GET
-`/v1/artifacts/UUID` requires current configured channel access; URLs contain no
-credentials. Content is delivered as an attachment with `nosniff` and no caching.
-Uploads return ID, URL, bytes, SHA-256 and announcement msgid. Expired files return
-404; an old announcement may remain after a file is removed by count retention.
+Artifacts use authenticated HTTP Basic or Bearer `account:token`. Begin and
+PUT require a joined session with speaking permission. GET
+`/v1/artifacts/UUID` requires current configured channel access and serves
+attachments with `nosniff` and no caching. URLs contain no credentials.
+An expired file returns 404. Count retention can remove a file while its
+announcement remains.
 
-POST `/v1/channels/%23work/staged` stages instead: the same access checks apply,
-but nothing is announced or stored in history and GET returns 404, even to its
-owner, until a message publishes it. The reply is `{id,sha256,bytes,staged:true}`.
-It is a separate route so that a server without staging rejects it before any
-mutation; it never becomes an announced upload. Upload answers given before the
-request reaches the store carry `X-AIRC-Refusal: <code>` (for example
-`staging-quota`, `staging-capacity`, `busy`, `unavailable`); only those prove
-that nothing was stored. A status without it, such as a 503 after a lost actor
-reply or from a proxy, leaves the outcome unknown.
+The `upload-id` feature supports two v2 routes, `artifacts` and `staged`. The
+prefix is `/v2/channels/%23work/{route}`. An authenticated POST to
+`/begin` with `{upload,filename,bytes,sha256}` reserves an open intent and
+returns HTTP 201 with `{reservation,scope}`. The reservation has `upload`,
+`artifact`, `store` and `incarnation` UUIDs, and scope has `account`,
+`channel` and `staged`. Send the file once with PUT to `/{upload}/{artifact}`
+with fixed Content-Length, `X-AIRC-Upload-Store` and
+`X-AIRC-Upload-Channel` (the incarnation UUID). The server checks authorization,
+exact length and digest. The file, receipt and any announcement commit in
+one transaction. Staged bytes stay private until a message publishes them.
+
+POST `/{upload}/{artifact}/resolve` with the same headers and no body. It
+requires the original account to have current read access to any owned
+intent or file it finds. It checks the original database and channel
+incarnation without requiring an active IRC connection. This operation
+closes an authorized open intent before returning `result:"not-stored"`.
+A caller without a matching key receives the same bound negative result.
+Foreign IDs do not disclose the original account or channel. A late PUT
+cannot recreate an intent. A verified negative establishes current file
+absence. Receipts follow the file through publication and retention,
+independently of message history.
+
+PUT success returns HTTP 201. Resolve success returns HTTP 200. Both echo
+`reservation` and `scope`; `result:"stored"` includes `id`, `bytes` and
+`sha256`. A direct receipt also has `url` and `msgid`. A private stage has
+`staged:true`. A consumed stage has its publishing `msgid`.
+The original v1 POST routes refuse with marked 409 `upgrade-required`.
+
+Marked `X-AIRC-Refusal` errors on begin and PUT refuse that submission.
+Body read errors return 400, excess size 413 and intake timeout 408. The
+intake is bounded to 30 seconds. An unexpected storage failure returns
+unmarked 500. A lost PUT actor reply breaks the HTTP connection before
+headers. A marked resolve error only refuses the lookup. HTTP 404 uses
+`channel-replaced` for a verified replacement of the original owned channel
+and `not-found` when channel access is unavailable.
+
 Staging persists across restarts for 10 minutes. Each account holds at most 8
 live staged artifacts and 8 × `max_bytes` across channels (409 when exceeded);
 all stored staged rows, including expired ones not yet swept, share a 64 MiB

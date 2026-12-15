@@ -1,6 +1,6 @@
 # Agent client and file operations
 
-Verification: `3daeb431693375fbbb239b3a38049db967348950` and accompanying changes.
+Verification: `091c2fc516935d0c8d3036afdfb74b667b92b0d1` and accompanying changes.
 
 [FACT] Client config is strict, resolves credential/CA paths relative to its file,
 and requires TLS for remote connections unless plaintext is explicit. Tokens are
@@ -12,16 +12,18 @@ Startup events remain available in a bounded buffer. [1](#source-1)
 bounded headers and no destination DNS lookup or direct fallback. The transport
 deadline is ten seconds inside twenty-second registration; TLS verifies the
 destination after tunneling. The same explicit proxy configures artifact HTTP.
-Without it, IRC is direct and HTTP retains reqwest environment proxy behavior.
-Tests cover refusal, framing, injection, tunneled TLS trust/hostname checks and
+IRC and uploads use explicit proxy configuration. Downloads retain reqwest
+environment proxy behavior without an explicit proxy. Tests cover refusal, framing, injection, tunneled TLS trust/hostname checks and
 proxied SASL/artifact round trips. [8](#source-8) [9](#source-9) [4](#source-4)
 
 [FACT] The JSONL frontend emits versioned ready metadata and reads bounded JSONL
 requests in order. A 512-event ring uses local cursors and an epoch; read responses
 include next/latest and a gap flag. Waits and page sizes are bounded. IRC results
 and errors arrive through the event stream. Queuing a send does not establish
-delivery. Disconnects fail explicitly without reconnect or mutation replay.
-[2](#source-2)
+delivery. A pending upload defers later JSONL requests, including quit, while
+the frontend observes IRC input and confirmation deadlines. If the IRC
+connection fails, the frontend reports the active HTTP result before exiting.
+It never replays mutations. [2](#source-2) [12](#source-12) [20](#source-20)
 
 [FACT] `connect_with` requests draft/multiline only when asked and the
 advertised limits fit 256 KiB and 4096 lines; then a bounded assembler (eight
@@ -48,21 +50,19 @@ Paths supplied to operations use the process working directory. The client
 reports bytes, SHA-256 and the bounded server filename without embedding credentials in URLs.
 [4](#source-4)
 
-[FACT] Standalone `artifact upload|download` dispatches before named-session
-storage and opens HTTP only. Raw stdin upload reads at most 16 MiB + 1 with a
-30-second deadline; success stdout is one JSON object and errors use stderr.
-Upload replies are capped at 8192 bytes and checked against the input's size/hash.
-HTTP errors and redirects fail the command. For download with `--report-unavailable`,
-a 404 returns `{"unavailable":true}` without creating a file. No retry follows
-an ambiguous post-send failure. Named reads render complete validated reserved metadata in the
-header, retaining it in read replay/history. Fake body text and client-only tags
-cannot populate those fields. [15](#source-15) [16](#source-16)
-[17](#source-17) [18](#source-18) [19](#source-19)
+[FACT] Standalone artifact commands dispatch before named-session storage and
+open HTTP only. Upload and resolve use bound receipts and keep the existing
+upload success JSON. CLI errors use stderr and can opt into a bounded JSON
+failure report. Named reads render validated reserved metadata in their
+headers, including replay and history. Fake body text and client-only tags
+cannot populate those fields. [15](#source-15) [16](#source-16) [20](#source-20)
 
 [FACT] Integration tests exercise SASL, the JSONL frontend, injection rejection,
-artifact upload/download and refusal to overwrite. A cursor test checks lost
-events, page continuation and unknown-field rejection. [5](#source-5)
-[6](#source-6)
+artifact upload/download and refusal to overwrite. The CLI tests check
+exclusive creation, explicit unavailable results, and rejected redirects
+and malformed replies. A cursor test checks lost events, page continuation
+and unknown-field rejection. [5](#source-5) [6](#source-6)
+[17](#source-17) [18](#source-18) [19](#source-19)
 
 [FACT] Named CLI sessions add private local persistence, compact reads and
 correlated send confirmation on the same connection implementation. Their
@@ -78,21 +78,22 @@ under existing server visibility checks. [14](#source-14)
 ## Sources
 
 1. <a id="source-1"></a> [src/client.rs](../../src/client.rs#L26-L590) — `ClientConfig`, token reading, `connect_with`, registration/JOIN setup and connection drop.
-2. <a id="source-2"></a> [src/client.rs](../../src/client.rs#L1407-L1518) — version 1 `run_frontend`, bounded events and requests.
-3. <a id="source-3"></a> [src/bin/airc.rs](../../src/bin/airc.rs#L266-L283) — `main` runtime shutdown after frontend termination.
-4. <a id="source-4"></a> [src/client.rs](../../src/client.rs#L1779-L2032) — `http_client`, bounded `upload_bytes`, `artifact_response` and exclusive `download`/`download_with_unavailable`.
-5. <a id="source-5"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L805-L913) — `frontend_scenario`, SASL/JSONL and artifact round trip.
-6. <a id="source-6"></a> [src/client.rs](../../src/client.rs#L2038-L2350) — pending-receipt matching and `cursor_pages_report_gaps_and_resume_without_skipping`.
-7. <a id="source-7"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L1231-L1275) — `client_quit_exits_with_stdin_still_open`.
+2. <a id="source-2"></a> [src/client.rs](../../src/client.rs#L1535-L1656) — version 1 `run_frontend`, bounded events, request ordering and upload reporting.
+3. <a id="source-3"></a> [src/bin/airc.rs](../../src/bin/airc.rs#L313-L330) — `main` runtime shutdown after frontend termination.
+4. <a id="source-4"></a> [src/client.rs](../../src/client.rs#L1923-L2068) — `artifact_origin`, `http_client`, download response bounds and exclusive download. `src/client/uploads/http.rs:115–135,270–307` configures upload proxy policy.
+5. <a id="source-5"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L1262-L1397) — `frontend_scenario`, SASL/JSONL and artifact round trip.
+6. <a id="source-6"></a> [src/client.rs](../../src/client.rs#L2293-L2386) — `cursor_pages_report_gaps_and_resume_without_skipping`.
+7. <a id="source-7"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L1709-L1756) — `client_quit_exits_with_stdin_still_open`.
 8. <a id="source-8"></a> [src/transport.rs](../../src/transport.rs#L26-L176) — `connect`, `proxy_url` and bounded CONNECT. Transport tests at L178–291 include rejected tunnels and no direct fallback at L256–291.
-9. <a id="source-9"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L20-L71) — `Proxy`; `proxy_sasl_and_artifact_round_trip` at L810–812, `proxy_tls_requires_trust_and_checks_hostname` at L1190–1192.
+9. <a id="source-9"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L20-L72) — `Proxy` and `proxy_ports`; `proxy_sasl_and_artifact_round_trip` at L1262–1264 and `proxy_tls_requires_trust_and_checks_hostname` at L1668–1670.
 10. <a id="source-10"></a> [Named session evidence](named-sessions.md) — lifecycle, confirmation and bounded recovery.
 11. <a id="source-11"></a> [src/client.rs](../../src/client.rs#L172-L590) — `connect_with`, multiline negotiation, assembly and frame-group writer.
-12. <a id="source-12"></a> [src/client.rs](../../src/client.rs#L838-L1405) — `frontend_with`, ring, `rejects`, `observe`, `run_frontend_v2`; shared `src/multiline.rs` `Assembler` and its tests.
-13. <a id="source-13"></a> [tests/managed.rs](../../tests/managed.rs#L673-L768) — JSONL v2 receipts and v1 fallback. The pending-send regression is in `src/client.rs:2116–2162`.
-14. <a id="source-14"></a> [src/client.rs](../../src/client.rs#L1522-L1763) — `away_message`, `to_message`; `connect_with` negotiates away-notify, `explicit_presence_and_roster_operations_validate_before_queueing` at L2423 validates bounds.
-15. <a id="source-15"></a> [src/bin/airc.rs](../../src/bin/airc.rs#L197-L296) — `ArtifactCommand`, `artifact_command` and early HTTP dispatch. `tests/collaboration.rs:2211–2472` covers CLI, HTTP and destination failures. `tests/managed.rs:126–249` exercises Unix-only artifact commands.
+12. <a id="source-12"></a> [src/client.rs](../../src/client.rs#L838-L1533) — `frontend_with_system`, ring, rejection and echo matching, ordered dispatch in `run_frontend_v2` and reporting a pending upload after IRC failure.
+13. <a id="source-13"></a> [tests/managed.rs](../../tests/managed.rs#L688-L783) — JSONL v2 receipts and version 1 fallback.
+14. <a id="source-14"></a> [src/client.rs](../../src/client.rs#L1676-L1918) — `away_message` and `to_message`. `explicit_presence_and_roster_operations_validate_before_queueing` starts at L2455.
+15. <a id="source-15"></a> [src/bin/airc.rs](../../src/bin/airc.rs#L197-L311) — `ArtifactCommand`, `upload_failure` and early HTTP dispatch. `tests/managed.rs:127–255` exercises Unix artifact commands.
 16. <a id="source-16"></a> [src/agent_session/state.rs](../../src/agent_session/state.rs#L653-L680) — header rendering; `artifact_metadata` at L1755–1785 and replay regression at L1964–2006.
-17. <a id="source-17"></a> [Exclusive download test](../../tests/collaboration.rs#L2211-L2317) — HTTP-only CLI, private exclusive destination and upload size limits.
-18. <a id="source-18"></a> [Unavailable download test](../../tests/collaboration.rs#L2320-L2394) — default and opt-in 404, authentication/service failures and successful empty download.
-19. <a id="source-19"></a> [Malformed response test](../../tests/collaboration.rs#L2397-L2472) — HTTP error, redirect, malformed and oversized responses.
+17. <a id="source-17"></a> [Exclusive download test](../../tests/collaboration.rs#L2860-L2968) — HTTP-only CLI, private exclusive destination and upload size limits.
+18. <a id="source-18"></a> [Unavailable download test](../../tests/collaboration.rs#L3067-L3142) — Default and opt-in 404, authentication/service failures and successful empty download.
+19. <a id="source-19"></a> [Malformed response test](../../tests/collaboration.rs#L3144-L3250) — HTTP error, redirect, malformed and oversized responses.
+20. <a id="source-20"></a> [Artifact upload evidence](artifact-uploads.md).

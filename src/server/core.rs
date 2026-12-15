@@ -7,7 +7,7 @@ use crate::{
         CATCH_UP, CATCH_UP_BEFORE, LISTENER_CAP, MAX_TAGS, Message, NICK_REGAIN, STATE_CHANGE_TAG,
         fold, valid_channel, valid_nick,
     },
-    store::{Ban, Departure, HistoryVisibility, StageRefusal, Store, Trim, timestamp},
+    store::{Ban, Departure, HistoryVisibility, Store, Trim, timestamp},
     system as system_protocol,
 };
 use anyhow::{Result, ensure};
@@ -25,6 +25,7 @@ use tokio::sync::{mpsc, watch};
 mod catchup;
 mod pins;
 mod system;
+mod uploads;
 
 #[cfg(test)]
 mod catchup_tests;
@@ -121,21 +122,16 @@ struct Channel {
     topic: String,
     bans: BTreeMap<String, Ban>,
     members: BTreeMap<u64, Role>,
-    /// Membership generation that made this channel live. An upload admitted
-    /// under an older generation never lands in a same-name channel created
-    /// after a deletion.
-    since: u64,
     pins: pins::ChannelPins,
 }
 
 impl Channel {
-    fn load(config: &crate::config::Channel, store: &Store, since: u64) -> Result<Self> {
+    fn load(config: &crate::config::Channel, store: &Store) -> Result<Self> {
         let key = fold(&config.name);
         Self::new(
             config,
             store.channel(&key)?,
             store.bans(&key, ban::MAX_BANS)?,
-            since,
         )
     }
 
@@ -144,7 +140,6 @@ impl Channel {
         config: &crate::config::Channel,
         (moderated, topic): (bool, String),
         bans: Vec<Ban>,
-        since: u64,
     ) -> Result<Self> {
         ensure!(
             topic.len() <= 200 && !topic.contains(['\r', '\n', '\0']),
@@ -165,7 +160,6 @@ impl Channel {
                 .map(|entry| (entry.mask.clone(), entry))
                 .collect(),
             members: BTreeMap::new(),
-            since,
             pins: pins::ChannelPins::default(),
         })
     }
@@ -178,6 +172,7 @@ pub(super) struct State {
     config: Arc<Config>,
     shared: SharedConfig,
     store: Store,
+    fatal_upload_error: Option<anyhow::Error>,
     clients: BTreeMap<u64, Client>,
     channels: BTreeMap<String, Channel>,
     /// Invalidated on a write failure and reloaded before the next comparison.
@@ -215,14 +210,14 @@ pub(super) fn reloadable_baseline(config: &Config) -> Result<serde_json::Value> 
 impl State {
     pub fn new(config: Arc<Config>, store: Store) -> Result<Self> {
         let mut channels = BTreeMap::new();
-        let since = config.membership_generation.unwrap_or(0);
         for c in &config.channels {
-            channels.insert(fold(&c.name), Channel::load(c, &store, since)?);
+            channels.insert(fold(&c.name), Channel::load(c, &store)?);
         }
         Ok(Self {
             shared: Arc::new(std::sync::RwLock::new(config.clone())),
             config,
             store,
+            fatal_upload_error: None,
             clients: BTreeMap::new(),
             channels,
             provisional_departures: Some(BTreeMap::new()),
@@ -371,10 +366,7 @@ impl State {
         let prepared =
             self.store
                 .change_channels(&new, &additions, ban::MAX_BANS, |channel, row, bans| {
-                    Ok((
-                        fold(&channel.name),
-                        Channel::new(channel, row, bans, generation)?,
-                    ))
+                    Ok((fold(&channel.name), Channel::new(channel, row, bans)?))
                 });
         let prepared = match prepared {
             Ok(prepared) => prepared,
@@ -571,6 +563,10 @@ impl State {
         }
     }
 
+    pub(super) fn take_fatal_upload_error(&mut self) -> Option<anyhow::Error> {
+        self.fatal_upload_error.take()
+    }
+
     pub fn shutdown(&mut self) {
         let accounts: BTreeSet<_> = self
             .clients
@@ -681,20 +677,35 @@ impl State {
                     Err(_) => eprintln!("aircd: retention maintenance failed"),
                 }
             }
-            Event::Artifact {
-                account,
-                channel,
-                filename,
-                data,
-                stage,
-                admitted,
+            Event::AdmitUpload {
+                scope,
+                credential,
+                key,
                 reply,
             } => {
-                let result = if stage {
-                    self.stage(&account, &channel, &filename, &data, admitted)
-                } else {
-                    self.artifact(&account, &channel, &filename, &data, admitted)
-                };
+                let result = self.admit_put(&scope, &credential, &key);
+                let _ = reply.send(result);
+            }
+            Event::Upload {
+                scope,
+                credential,
+                action,
+                reply,
+            } => {
+                let result = self.handle_upload(scope, &credential, action);
+                if let Some(error) = result
+                    .as_ref()
+                    .err()
+                    .and_then(|error| error.downcast_ref::<crate::store::FatalUploadState>())
+                {
+                    self.fatal_upload_error = Some(anyhow::anyhow!("{error}"));
+                    return;
+                }
+                if let Err(error) = self.store.restore_upload_autocommit() {
+                    self.fatal_upload_error = Some(error.context("restore upload database state"));
+                    // Dropping the reply breaks an in-flight PUT before headers.
+                    return;
+                }
                 let _ = reply.send(result);
             }
             Event::Download { account, id, reply } => {
@@ -2601,170 +2612,6 @@ impl State {
             HistoryVisibility::Members
         }
     }
-
-    fn artifact(
-        &mut self,
-        account: &str,
-        channel: &str,
-        filename: &str,
-        data: &[u8],
-        admitted: u64,
-    ) -> Result<serde_json::Value> {
-        let config = self
-            .config
-            .artifacts
-            .as_ref()
-            .ok_or_else(|| anyhow::anyhow!("artifacts disabled"))?;
-        let channel = fold(channel);
-        self.admit_upload(account, &channel, admitted)?;
-        let c = &self.channels[&channel];
-        let sender = c
-            .members
-            .iter()
-            .find(|(id, _)| {
-                self.clients[id].account.as_deref() == Some(account)
-                    && self.may_speak(**id, &channel)
-            })
-            .map(|(id, _)| *id)
-            .ok_or_else(|| {
-                anyhow::anyhow!("join channel with speaking permission before uploading")
-            })?;
-        ensure!(data.len() <= config.max_bytes, "artifact too large");
-        ensure!(
-            !filename.is_empty()
-                && filename.len() <= 100
-                && filename
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)),
-            "filename must use letters, digits, dot, dash or underscore"
-        );
-        let id = uuid::Uuid::new_v4().to_string();
-        let url = format!(
-            "{}/v1/artifacts/{id}",
-            config.public_url.trim_end_matches('/')
-        );
-        let digest = crate::config::token_hash_bytes(data);
-        let mut m = Message::new(
-            "PRIVMSG",
-            [
-                &c.name,
-                &format!("Artifact {filename} ({} bytes): {url}", data.len()),
-            ],
-        );
-        m.prefix = Some(self.prefix(sender));
-        m.tags.insert("account".into(), account.into());
-        // Reserved non-client tags: normal and multiline input strip these.
-        // Store them in the same transaction as the artifact and announcement.
-        m.tags.insert("airc-artifact".into(), id.clone());
-        m.tags.insert("airc-artifact-name".into(), filename.into());
-        m.tags
-            .insert("airc-artifact-bytes".into(), data.len().to_string());
-        m.tags.insert("airc-artifact-sha256".into(), digest.clone());
-        m.encode()?;
-        let peers = c.members.keys().copied().collect::<Vec<_>>();
-        let pruned = self.store.append(
-            &channel,
-            &mut m,
-            Some((&id, filename, data, config.per_channel)),
-        )?;
-        self.invalidate_pins(pruned);
-        self.broadcast(peers, m.clone());
-        Ok(
-            serde_json::json!({"id":id,"url":url,"sha256":digest,"bytes":data.len(),"msgid":m.tags["msgid"]}),
-        )
-    }
-
-    /// An upload admitted under membership generation `admitted` may land only
-    /// in the live channel that already existed then, never in a same-name
-    /// channel created after a deletion. Both refusals match HTTP admission's
-    /// definite `not-found`, so no client is told to join first.
-    fn admit_upload(&self, account: &str, channel: &str, admitted: u64) -> Result<()> {
-        let refusal = |reason| {
-            anyhow::Error::new(UploadRefusal {
-                status: 404,
-                code: "not-found",
-                reason,
-            })
-        };
-        if !self.config.may_read(account, channel) {
-            return Err(refusal("No such channel"));
-        }
-        if !self
-            .channels
-            .get(channel)
-            .is_some_and(|c| c.since <= admitted)
-        {
-            return Err(refusal(
-                "Channel was deleted or replaced after this upload began",
-            ));
-        }
-        Ok(())
-    }
-
-    /// Store one artifact unannounced for a later message to publish. It needs
-    /// the same access as an upload, never appears in history and cannot be
-    /// downloaded until published.
-    fn stage(
-        &mut self,
-        account: &str,
-        channel: &str,
-        filename: &str,
-        data: &[u8],
-        admitted: u64,
-    ) -> Result<serde_json::Value> {
-        let config = self
-            .config
-            .artifacts
-            .as_ref()
-            .ok_or_else(|| anyhow::anyhow!("artifacts disabled"))?;
-        let channel = fold(channel);
-        self.admit_upload(account, &channel, admitted)?;
-        ensure!(
-            self.channels[&channel].members.keys().any(|id| {
-                self.clients[id].account.as_deref() == Some(account)
-                    && self.may_speak(*id, &channel)
-            }),
-            "join channel with speaking permission before uploading"
-        );
-        ensure!(data.len() <= config.max_bytes, "artifact too large");
-        ensure!(
-            attachments::valid_name(filename),
-            "filename must use letters, digits, dot, dash or underscore"
-        );
-        let account_bytes = config.max_bytes * attachments::STAGED_PER_ACCOUNT;
-        let id = uuid::Uuid::new_v4().to_string();
-        let digest = crate::config::token_hash_bytes(data);
-        let refusal = |status, code, reason| {
-            anyhow::Error::new(UploadRefusal {
-                status,
-                code,
-                reason,
-            })
-        };
-        match self.store.stage(
-            &id,
-            account,
-            &channel,
-            filename,
-            &digest,
-            data,
-            account_bytes,
-        )? {
-            Ok(()) => {
-                Ok(serde_json::json!({"id":id,"sha256":digest,"bytes":data.len(),"staged":true}))
-            }
-            Err(StageRefusal::Account) => Err(refusal(
-                409,
-                "staging-quota",
-                "staging quota exceeded for this account",
-            )),
-            Err(StageRefusal::Server) => Err(refusal(
-                503,
-                "staging-capacity",
-                "staging capacity exhausted; try later",
-            )),
-        }
-    }
 }
 
 /// Kick details in a reload reply; 1024 entries keep it far below 1 MiB.
@@ -3463,13 +3310,194 @@ mod tests {
             };
             state.store.add_ban(channel, &ban).unwrap();
             state
-                .stage("alice", channel, "s.png", b"staged", 1)
+                .test_upload("alice", channel, true, b"staged")
                 .unwrap();
             state
-                .artifact("alice", channel, "a.png", b"published", 1)
+                .test_upload("alice", channel, false, b"published")
                 .unwrap();
         }
         (state, outputs, config, directory)
+    }
+
+    #[test]
+    fn upload_reconciles_a_late_commit_error_before_broadcast_and_pin_invalidation() {
+        let (mut state, mut outputs, _config, _directory) = deletion_state();
+        let original = state.store.history("#space").unwrap()[0].id.clone();
+        state.store.add_pin("#space", &original, "alice").unwrap();
+        state
+            .store
+            .execute_for_test(&format!(
+                "UPDATE messages SET time='2000-01-01T00:00:00.000Z' WHERE id='{original}'"
+            ))
+            .unwrap();
+        let revision = state.channels["#space"].pins.revision;
+        let sequence = state.store.latest_message_seq;
+        for output in &mut outputs {
+            drain(output);
+        }
+
+        state.store.upload_commit_fault = Some(crate::store::UploadCommitFault::LateError);
+        let receipt = state
+            .test_upload("alice", "#space", false, b"durable despite error")
+            .unwrap();
+        let value = serde_json::to_value(receipt).unwrap();
+        let msgid = value["msgid"].as_str().unwrap();
+        assert_eq!(state.store.latest_message_seq, sequence + 1);
+        assert!(state.channels["#space"].pins.revision > revision);
+        let history = state.store.history("#space").unwrap();
+        assert_eq!(history.last().unwrap().id, msgid);
+        assert!(!history.iter().any(|entry| entry.id == original));
+        for output in &mut outputs {
+            assert_eq!(
+                drain(output)
+                    .lines()
+                    .filter(|line| line.contains(msgid))
+                    .count(),
+                1
+            );
+        }
+        assert!(state.take_fatal_upload_error().is_none());
+    }
+
+    #[tokio::test]
+    async fn upload_reconciliation_failure_stops_the_supervisor() {
+        use tokio::io::AsyncWriteExt;
+
+        let directory = tempfile::tempdir().unwrap();
+        let (_state, _outputs, mut config, _other_directory) = deletion_state();
+        config.database = directory.path().join("store.db");
+        let mut server = super::super::start_inner(
+            config.clone(),
+            None,
+            None,
+            Some(crate::store::UploadCommitFault::ReconciliationError),
+        )
+        .await
+        .unwrap();
+        let irc = server.address.unwrap();
+        let address = server.artifact_address.unwrap();
+        let stream = tokio::net::TcpStream::connect(irc).await.unwrap();
+        let mut stream = tokio::io::BufReader::new(stream);
+        stream
+            .get_mut()
+            .write_all(b"PASS alice:test\r\nNICK alice\r\nUSER alice 0 * :Alice\r\nJOIN #space\r\n")
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let frame = crate::protocol::read_line(&mut stream, 4608)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                if Message::parse(&frame).unwrap().command == "366" {
+                    break;
+                }
+            }
+        })
+        .await
+        .unwrap();
+
+        let http = reqwest::Client::builder()
+            .timeout(Duration::from_secs(5))
+            .build()
+            .unwrap();
+        let endpoint = format!("http://{address}/v2/channels/%23space/artifacts");
+        let begin = http
+            .post(format!("{endpoint}/begin"))
+            .basic_auth("alice", Some("test"))
+            .json(&crate::upload::Preparation {
+                upload: uuid::Uuid::new_v4().to_string(),
+                filename: "late.txt".into(),
+                bytes: 1,
+                sha256: crate::config::token_hash_bytes(b"x"),
+            })
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(begin.status(), 201);
+        let reply: crate::upload::BeginReply = begin.json().await.unwrap();
+        let key = reply.reservation;
+        let submit = http
+            .put(format!("{endpoint}/{}/{}", key.upload, key.artifact))
+            .basic_auth("alice", Some("test"))
+            .header(crate::upload::STORE_HEADER, &key.store)
+            .header(crate::upload::INCARNATION_HEADER, &key.incarnation)
+            .body("x")
+            .send()
+            .await;
+        assert!(submit.is_err());
+        let error = tokio::time::timeout(Duration::from_secs(5), server.wait())
+            .await
+            .unwrap()
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("injected upload reconciliation failure"),
+            "{error:#}"
+        );
+        assert!(tokio::net::TcpStream::connect(irc).await.is_err());
+        assert!(tokio::net::TcpStream::connect(address).await.is_err());
+        let store = Store::open(&config).unwrap();
+        assert_eq!(store.artifact(&key.artifact).unwrap().unwrap().data, b"x");
+        assert_eq!(store.history("#space").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn upload_lookup_distinguishes_revoked_access_and_a_verified_replacement() {
+        let (mut state, _outputs, mut config, _directory) = deletion_state();
+        let credential = config
+            .accounts
+            .iter()
+            .find(|account| account.name == "bob")
+            .unwrap()
+            .token_sha256
+            .clone();
+        let requests = [false, true].map(|staged| {
+            state
+                .test_begin("bob", "#gone", staged, b"still open")
+                .unwrap()
+        });
+        config.membership_generation = Some(2);
+        let channel = config
+            .channels
+            .iter_mut()
+            .find(|channel| channel.name == "#gone")
+            .unwrap();
+        channel.members.retain(|member| member != "bob");
+        channel.operators.retain(|operator| operator != "bob");
+        let applied = state.reload(config, "two".into());
+        assert_eq!(applied["ok"], true, "{applied}");
+        let resolve =
+            |state: &mut State, scope: crate::upload::Scope, key: crate::upload::Reservation| {
+                let (reply, mut rx) = tokio::sync::oneshot::channel();
+                state.handle(Event::Upload {
+                    scope,
+                    credential: credential.clone(),
+                    action: super::super::http::UploadAction::Resolve(key),
+                    reply,
+                });
+                let error = rx.try_recv().unwrap().unwrap_err();
+                let refusal = error.downcast_ref::<UploadRefusal>().unwrap();
+                (refusal.status, refusal.code, refusal.reason)
+            };
+        for (scope, key) in &requests {
+            assert_eq!(
+                resolve(&mut state, scope.clone(), key.clone()),
+                (404, "not-found", "No such channel")
+            );
+        }
+        // Normal purge removes the key. Exercise the verified replacement
+        // branch with an owned record and a persistent lifecycle mismatch.
+        state.store.execute_for_test(
+            "UPDATE channel_lifecycle SET id='12345678-1234-4234-8234-123456789012' WHERE name='#gone'",
+        ).unwrap();
+        for (scope, key) in requests {
+            assert_eq!(
+                resolve(&mut state, scope, key),
+                (404, "channel-replaced", crate::upload::REPLACED)
+            );
+        }
     }
 
     #[test]
@@ -3538,6 +3566,8 @@ mod tests {
         for output in &mut outputs {
             drain(output);
         }
+        let late =
+            [false, true].map(|staged| state.test_begin("bob", "#gone", staged, b"late").unwrap());
         // Repaired storage: the purge and the addition commit together.
         state
             .store
@@ -3589,8 +3619,8 @@ mod tests {
             !sent.contains("queued before deletion") && !sent.contains("PRIVMSG"),
             "{sent}"
         );
-        assert!(state.stage("bob", "#gone", "s.png", b"x", 2).is_err());
-        assert!(state.artifact("bob", "#gone", "a.png", b"x", 2).is_err());
+        assert!(state.test_upload("bob", "#gone", true, b"x").is_err());
+        assert!(state.test_upload("bob", "#gone", false, b"x").is_err());
         assert_eq!(state.store.rows_for_test("#gone"), [0; 5]);
         // Repeating the intent for an absent channel is harmless.
         let mut again = mixed.clone();
@@ -3630,11 +3660,12 @@ mod tests {
         // Uploads admitted before the deletion (generation 1) whose bodies
         // finish only now, after recreation and rejoin, land nowhere; the
         // unrelated #space keeps accepting them, and a fresh admission works.
-        assert!(state.stage("bob", "#gone", "s.png", b"late", 1).is_err());
-        assert!(state.artifact("bob", "#gone", "a.png", b"late", 1).is_err());
+        for (scope, key) in late {
+            assert!(state.put_upload(scope, key, b"late").is_err());
+        }
         assert_eq!(state.store.rows_for_test("#gone"), [0, 0, 0, 0, 1]);
-        assert!(state.stage("bob", "#space", "s.png", b"late", 1).is_ok());
-        assert!(state.artifact("bob", "#space", "a.png", b"late", 1).is_ok());
-        assert!(state.stage("bob", "#gone", "s.png", b"fresh", 4).is_ok());
+        assert!(state.test_upload("bob", "#space", true, b"late").is_ok());
+        assert!(state.test_upload("bob", "#space", false, b"late").is_ok());
+        assert!(state.test_upload("bob", "#gone", true, b"fresh").is_ok());
     }
 }

@@ -209,7 +209,18 @@ enum ArtifactCommand {
         /// server's `message-attachments` feature).
         #[arg(long)]
         stage: bool,
+        /// Reject input of a different size before sending the file.
+        #[arg(long, value_name = "N")]
+        expect_bytes: Option<u64>,
+        /// Reject input with a different SHA-256 digest before sending the file.
+        #[arg(long, value_name = "HEX")]
+        expect_sha256: Option<String>,
+        /// Also print one JSON object on stdout if the upload fails. The exit status remains nonzero.
+        #[arg(long)]
+        report_failure: bool,
     },
+    /// Look up the retained result of an upload.
+    Resolve { id: String },
     /// Download a UUID into a new private file; refuses URLs and overwrites.
     Download {
         #[arg(long)]
@@ -222,44 +233,80 @@ enum ArtifactCommand {
     },
 }
 
+async fn upload_failure(failure: airc::client::UploadFailure, report: bool) -> Result<()> {
+    use std::io::Write;
+    if report {
+        writeln!(std::io::stdout().lock(), "{}", failure.report())?;
+    }
+    writeln!(std::io::stderr().lock(), "{failure}")?;
+    failure.finish().await;
+    std::process::exit(1);
+}
+
 async fn artifact_command(command: ArtifactCommand) -> Result<()> {
-    let value = match command {
+    use airc::client::{self, ResolveResult, UploadFailure};
+    use std::io::Write;
+    match command {
         ArtifactCommand::Upload {
             config,
             channel,
             name,
             stdin: _,
             stage,
+            expect_bytes,
+            expect_sha256,
+            report_failure,
         } => {
             use tokio::io::AsyncReadExt;
-            let config = airc::client::ClientConfig::load(&config)?;
             let mut bytes = Vec::new();
-            tokio::time::timeout(
-                std::time::Duration::from_secs(30),
-                tokio::io::stdin()
-                    .take(airc::client::MAX_ARTIFACT_BYTES as u64 + 1)
-                    .read_to_end(&mut bytes),
+            if let Err(error) = tokio::io::stdin()
+                .take(client::MAX_ARTIFACT_BYTES as u64 + 1)
+                .read_to_end(&mut bytes)
+                .await
+            {
+                return upload_failure(UploadFailure::input(error), report_failure).await;
+            }
+            match client::submit_upload(
+                &config,
+                &channel,
+                &name,
+                bytes,
+                stage,
+                (expect_bytes, expect_sha256.as_deref()),
             )
             .await
-            .map_err(|_| anyhow::anyhow!("artifact stdin timed out"))??;
-            if stage {
-                airc::client::stage_bytes(&config, &channel, &name, bytes).await?
-            } else {
-                airc::client::upload_bytes(&config, &channel, &name, bytes).await?
+            {
+                Ok(result) => {
+                    writeln!(std::io::stdout().lock(), "{}", result.value)?;
+                    result.finish().await;
+                }
+                Err(failure) => return upload_failure(failure, report_failure).await,
             }
         }
+        ArtifactCommand::Resolve { id } => match client::resolve_upload(&id).await {
+            Ok(ResolveResult::Stored(result)) => {
+                writeln!(std::io::stdout().lock(), "{}", result.value)?;
+                result.finish().await;
+            }
+            Ok(ResolveResult::NotStored(result)) => {
+                writeln!(std::io::stdout().lock(), "{}", client::not_stored_message())?;
+                result.finish().await;
+            }
+            Err(failure) => return upload_failure(failure, false).await,
+        },
         ArtifactCommand::Download {
             config,
             report_unavailable,
             artifact,
             path,
         } => {
-            let config = airc::client::ClientConfig::load(&config)?;
-            airc::client::download_with_unavailable(&config, &artifact, &path, report_unavailable)
-                .await?
+            let config = client::ClientConfig::load(&config)?;
+            let value =
+                client::download_with_unavailable(&config, &artifact, &path, report_unavailable)
+                    .await?;
+            writeln!(std::io::stdout().lock(), "{value}")?;
         }
-    };
-    println!("{value}");
+    }
     Ok(())
 }
 
@@ -293,7 +340,9 @@ async fn run(args: Args) -> Result<()> {
             "use connect SESSION --config FILE, or --config FILE alone for JSONL"
         );
         let command = match command {
-            Command::Artifact { command } => return artifact_command(command).await,
+            Command::Artifact { command } => {
+                return artifact_command(command).await;
+            }
             command => command,
         };
         #[cfg(unix)]
@@ -529,11 +578,11 @@ async fn run(args: Args) -> Result<()> {
             anyhow::bail!("named sessions currently require Unix; use --config FILE for JSONL");
         }
     }
-    let config = airc::client::ClientConfig::load(&args.config.ok_or_else(|| {
+    let config = args.config.ok_or_else(|| {
         anyhow::anyhow!("specify connect SESSION --config FILE, or --config FILE for JSONL")
-    })?)?;
-    airc::client::frontend_with_system(
-        config,
+    })?;
+    airc::client::frontend_file(
+        &config,
         args.jsonl,
         args.system_messages,
         tokio::io::BufReader::new(tokio::io::stdin()),

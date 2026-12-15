@@ -58,7 +58,7 @@ pub async fn connect_unix(path: &std::path::Path) -> Result<Stream> {
     }
 }
 
-async fn connect_inner(
+pub(crate) async fn connect_inner(
     host: &str,
     port: u16,
     tls: bool,

@@ -153,14 +153,27 @@ async fn unix_mode_serves_irc_and_artifacts_without_tcp() {
     // Artifacts travel over the Unix endpoint through the JSONL frontend.
     let source = dir.path().join("note.txt");
     std::fs::write(&source, "unix artifact").unwrap();
-    let (mut requests, input) = tokio::io::duplex(65536);
-    let (output, responses) = tokio::io::duplex(65536);
-    let task = tokio::spawn(client::frontend(
-        member(dir.path(), &config, "alice"),
-        BufReader::new(input),
-        output,
-    ));
-    let mut responses = BufReader::new(responses);
+    let config_file = dir.path().join("frontend.toml");
+    let alice_config = member(dir.path(), &config, "alice");
+    write_private(
+        &config_file,
+        toml::to_string(&alice_config).unwrap().as_bytes(),
+    )
+    .unwrap();
+    let mut task = spawn(
+        Command::new(env!("CARGO_BIN_EXE_airc"))
+            .arg("--config")
+            .arg(config_file)
+            .env("XDG_STATE_HOME", dir.path().join("frontend-state"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true),
+    )
+    .await
+    .unwrap();
+    let mut requests = task.stdin.take().unwrap();
+    let mut responses = BufReader::new(task.stdout.take().unwrap());
     let mut reply = async || -> serde_json::Value {
         serde_json::from_str(&read_line(&mut responses, 65536).await.unwrap().unwrap()).unwrap()
     };
@@ -233,7 +246,7 @@ async fn unix_mode_serves_irc_and_artifacts_without_tcp() {
         .write_all(b"{\"id\":3,\"op\":\"quit\"}\n")
         .await
         .unwrap();
-    task.await.unwrap().unwrap();
+    assert!(task.wait().await.unwrap().success());
     bob.outbound
         .send(vec![Message::new("QUIT", ["bye"])])
         .await
@@ -396,6 +409,7 @@ async fn both_binaries_print_the_same_feature_probe() {
         "server-presence",
         "unix-listeners",
         "unix-artifacts",
+        "upload-id",
         "client-unix",
         "client-artifact-unix",
         "channel-add-reload",
@@ -1319,9 +1333,8 @@ async fn channel_archive_restores_the_original_history_and_purges_by_identity() 
         "sealed topic"
     );
     let bob_config = member(dir.path(), &config, "bob");
-    let uploaded = client::upload_bytes(&bob_config, "#ops", "kept.txt", b"sealed bytes".to_vec())
-        .await
-        .unwrap();
+    let uploaded =
+        upload_for_test(dir.path(), &bob_config, "#ops", "kept.txt", b"sealed bytes").await;
     let artifact_id = uploaded["id"].as_str().unwrap();
     let announcement = command_on(&mut bob, "PRIVMSG").await;
     assert!(announcement.params[1].contains(uploaded["url"].as_str().unwrap()));
@@ -1430,9 +1443,7 @@ async fn channel_archive_restores_the_original_history_and_purges_by_identity() 
         assert_eq!(command_on(&mut alice, "PRIVMSG").await.params[1], text);
     }
     for name in ["new-one.txt", "new-two.txt"] {
-        client::upload_bytes(&alice_config, "#ops", name, name.as_bytes().to_vec())
-            .await
-            .unwrap();
+        upload_for_test(dir.path(), &alice_config, "#ops", name, name.as_bytes()).await;
         assert!(command_on(&mut alice, "PRIVMSG").await.params[1].contains(name));
     }
     let replayed = history_page(&mut alice, "#ops").await;
@@ -1470,8 +1481,10 @@ async fn channel_archive_restores_the_original_history_and_purges_by_identity() 
         .await
         .unwrap();
     while command_on(&mut alice, "JOIN").await.params[0] != "#ops" {}
-    let (status, _, _) = finish_upload(held).await;
-    assert_eq!(status, 404);
+    // Restore keeps the channel ID. Archive closed the old upload reservation.
+    let (status, refusal, body) = finish_upload(held).await;
+    assert_eq!((status, refusal.as_deref()), (409, Some("closed-upload")));
+    assert_eq!(body, "Upload reservation is closed");
     assert_eq!(history_page(&mut alice, "#ops").await.len(), 6);
 
     archive.membership_generation = Some(6);
@@ -1511,6 +1524,46 @@ async fn channel_archive_restores_the_original_history_and_purges_by_identity() 
     server.shutdown().await.unwrap();
 }
 
+async fn upload_for_test(
+    dir: &Path,
+    config: &ClientConfig,
+    channel: &str,
+    name: &str,
+    data: &[u8],
+) -> serde_json::Value {
+    use std::io::Write;
+    let mut config_file = tempfile::NamedTempFile::new_in(dir).unwrap();
+    config_file
+        .write_all(toml::to_string(config).unwrap().as_bytes())
+        .unwrap();
+    let mut child = spawn(
+        Command::new(env!("CARGO_BIN_EXE_airc"))
+            .args(["artifact", "upload", "--config"])
+            .arg(config_file.path())
+            .args(["--channel", channel, "--name", name, "--stdin"])
+            .env("XDG_STATE_HOME", dir.join("upload-state"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true),
+    )
+    .await
+    .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(data).await.unwrap();
+    drop(stdin);
+    let output = tokio::time::timeout(Duration::from_secs(10), child.wait_with_output())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
 /// Open one artifact request with `Expect: 100-continue` and wait for the
 /// server's `100 Continue`: hyper sends it only once the handler starts
 /// reading the body, after authentication, admission and the upload permit.
@@ -1521,10 +1574,35 @@ async fn held_upload(
     account: &str,
 ) -> tokio::net::UnixStream {
     use tokio::io::AsyncReadExt;
+    let channel = channel.replace('#', "%23");
+    let upload = uuid::Uuid::new_v4().to_string();
+    let client = reqwest::Client::builder()
+        .unix_socket(socket)
+        .build()
+        .unwrap();
+    let begin = client
+        .post(format!(
+            "http://airc.local/v2/channels/{channel}/{route}/begin"
+        ))
+        .basic_auth(account, Some(TOKEN))
+        .json(&serde_json::json!({
+            "upload": upload,
+            "filename": "late.png",
+            "bytes": 8,
+            "sha256": airc::config::token_hash_bytes(b"held-upl")
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(begin.status(), 201);
+    let begin: serde_json::Value = begin.json().await.unwrap();
+    let key = &begin["reservation"];
+    let artifact = key["artifact"].as_str().unwrap();
+    let store = key["store"].as_str().unwrap();
+    let incarnation = key["incarnation"].as_str().unwrap();
     let mut http = tokio::net::UnixStream::connect(socket).await.unwrap();
     let head = format!(
-        "POST /v1/channels/{}/{route} HTTP/1.1\r\nHost: airc.local\r\nAuthorization: Bearer {account}:{TOKEN}\r\nX-AIRC-Filename: late.png\r\nContent-Length: 8\r\nExpect: 100-continue\r\nConnection: close\r\n\r\n",
-        channel.replace('#', "%23")
+        "PUT /v2/channels/{channel}/{route}/{upload}/{artifact} HTTP/1.1\r\nHost: airc.local\r\nAuthorization: Bearer {account}:{TOKEN}\r\nX-AIRC-Upload-Store: {store}\r\nX-AIRC-Upload-Channel: {incarnation}\r\nContent-Length: 8\r\nExpect: 100-continue\r\nConnection: close\r\n\r\n"
     );
     http.write_all(head.as_bytes()).await.unwrap();
     let mut seen = Vec::new();

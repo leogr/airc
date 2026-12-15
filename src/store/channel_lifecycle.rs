@@ -77,6 +77,7 @@ fn archive(tx: &Transaction<'_>, name: &str, cutoff: &str) -> Result<()> {
         )?;
     }
     tx.execute("DELETE FROM staged WHERE channel=?1", [name])?;
+    tx.execute("DELETE FROM upload_intents WHERE channel=?1", [name])?;
     tx.execute(
         "UPDATE channel_lifecycle SET state='archived' WHERE name=?1",
         [name],

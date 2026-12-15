@@ -12,6 +12,7 @@ pub mod server;
 mod store;
 mod system;
 pub mod transport;
+mod upload;
 
 /// Implemented deployment features of this build. A deployer must refuse a
 /// managed mode whose feature is absent rather than fall back to another mode.
@@ -36,6 +37,7 @@ pub const FEATURES: &[&str] = &[
     "client-topic",
     "named-channels",
     "artifact-cli",
+    "upload-id",
     "artifact-download-unavailable",
     "artifact-metadata",
     "named-waiter-status",

@@ -83,32 +83,58 @@ configured `artifact_url`; no IRC registration, named worker or session lock is
 created. Upload still requires an existing connected, joined, speaking session
 of that account. Tokens stay in their configured file. Filenames contain 1–100
 ASCII letters, digits, dots, dashes or underscores. Stdin is raw bytes (including
-NUL and final newlines), capped while reading at 16 MiB plus one rejection byte
-and a 30-second input deadline. Server caps may be lower (default 4 MiB).
+NUL and final newlines), capped while reading at 16 MiB plus one rejection byte.
+Server caps may be lower (default 4 MiB). EOF completes the input. Supply
+`--expect-bytes N`, `--expect-sha256 HEX`, or both to reject incomplete or
+incorrect input before contacting the server. JSONL file uploads verify the
+length reported by the opened regular file before sending it.
 
-For `artifact upload --stdin`, EOF completes the input. If a pipe closes early,
-a direct upload can publish an empty or partial file.
+The client reserves an upload ID with one metadata request and sends the file
+with one PUT. Begin has a 120-second limit. The PUT reply has a separate
+120-second limit starting after the transport reports a successful flush of
+the full request, including an empty body. A broken PUT connection or reply
+deadline triggers one lookup with its own 120-second limit, including
+reconnection. A complete error or malformed reply ends the attempt without a
+second request. Caller cancellation can end any phase. A blocked transfer
+before flush has no client timer.
 
-Successful upload stdout is one JSON object `{id,url,sha256,bytes,msgid}`; the
-client bounds the HTTP reply to 8192 bytes and verifies size and SHA-256 against
-its input. Download accepts a UUID only, rejects redirects, bounds bytes to
-16 MiB, and creates the caller-chosen destination exclusively with mode 0600.
-Its JSON result is `{bytes,sha256,filename}`; the server filename is metadata and
-never chooses a path. Parents must already exist. Errors use stderr and nonzero
-exit status. The client does not retry.
+Direct success prints `{id,url,sha256,bytes,msgid}`. The client bounds success
+responses to 8192 bytes and verifies the returned identity, size and digest.
+`--stage` stores private bytes for one later message and prints
+`{id,sha256,bytes,staged:true}`. An unconfirmed stage can be staged again. A
+consumed stage returns its publishing message and must not be staged again.
 
-A direct upload can commit before an interruption, lost reply, HTTP 503,
-transport failure or malformed success response. Before uploading again,
-inspect authenticated channel history. If the upload returned an `id`,
-match it to `artifact` in the announcement header. Compare the header’s
-`bytes` and `sha256` with the intended file. Never retry automatically.
+Direct uploads reserve private local routing state before contacting the
+server and complete it before sending the file. After an unresolved direct
+submission, `airc artifact resolve ID` uses that record and the original
+configuration to perform one lookup, including closing a matching open
+intent. Submission and lookup use `$XDG_STATE_HOME/airc/.uploads` or
+`~/.local/state/airc/.uploads`. The named-session `--state-dir` option does
+not select an upload record directory. A determined answer exits 0 and
+prints the receipt or the verified absence line. A missing record, changed configuration or refused lookup exits 1.
+The local record contains no token or file bytes. Completed records are
+retired after a final result is printed. The client keeps up to 128 records
+and can reclaim old inactive entries. Staging uses no local upload record.
 
-`--stage` stores the bytes unannounced for one later message through the
-separate staging route, which never announces on any server, and prints
-`{id,sha256,bytes,staged:true}`. Only a refusal the server marked as decided
-before storing prints `not staged: HTTP <status> <code>: <reason>` (reason
-bounded to 512 bytes); every other failure, including an unmarked 503, is
-`staging outcome unconfirmed` and leaves at most an unannounced row that expires. A JSONL v1/v2 `send` publishes staged
+Upload failures print a diagnostic on stderr and exit 1. With
+`--report-failure`, stdout also contains a JSON object bounded to 1024 bytes
+including LF. It has `kind`, `phase`, `upload_id`, `status`, `code` and `msgid`
+keys, using null where a value is unavailable. The phases are `input`,
+`begin`, `put` and `resolve`. Kinds are `not_sent`, `refused`, `not_stored`,
+`consumed`, `resolve_refused`, `no_answer`, `invalid_receipt` and `unconfirmed`.
+Only a direct local record save failure adds `state_path` and `cause`.
+JSONL keeps its request and reply envelope. While an upload is pending, the
+frontend services IRC input and existing confirmation deadlines. It replies to
+the upload before dispatching the next request, including `quit`. If IRC closes
+or a confirmation expires during the upload, the frontend reports its HTTP
+result before returning the IRC error.
+
+Download accepts a UUID only, rejects redirects, bounds bytes to 16 MiB and
+creates the caller-chosen destination exclusively with mode 0600. Its JSON
+result is `{bytes,sha256,filename}`; the server filename is metadata. Parents
+must already exist.
+
+A JSONL v1/v2 `send` publishes staged
 IDs with `attach: [{"id": UUID, "at": OFFSET}, …]`: OFFSET is the byte position
 of `[Image #k]` in `text`, in order. The client checks the grammar and positions
 before sending; the server checks them again with ownership and permissions and
@@ -721,10 +747,11 @@ only within one process epoch. Persist channel msgids if reconnect recovery matt
 
 A queued mutation is not confirmed delivery. With echo-message, look for your
 message's authoritative account and msgid; mode/join errors are also asynchronous.
-On disconnect the process exits, reports ambiguity, and does not replay sends or
-uploads. Restart explicitly and use CHATHISTORY AFTER the last known msgid before
-deciding whether to resend. A HISTORY_LOST failure requires an explicit fresh
-context window. This JSONL interface keeps cursors in memory; the named CLI above
+On disconnect the process reports IRC send ambiguity and exits after reporting
+any active upload's result. It never replays requests. For an IRC send, restart
+explicitly and use CHATHISTORY AFTER the last known msgid before deciding
+whether to resend. A HISTORY_LOST failure requires an explicit fresh context
+window. This JSONL interface keeps cursors in memory; the named CLI above
 adds local persistence without changing JSONL version 1.
 
 Artifact operations require `artifact_url` or `artifact_unix` in client

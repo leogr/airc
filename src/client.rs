@@ -850,6 +850,30 @@ pub async fn frontend_with_system(
     version: u8,
     want_system: bool,
     input: impl AsyncBufRead + Unpin + Send + 'static,
+    output: impl AsyncWrite + Unpin,
+) -> Result<()> {
+    frontend_config(config, None, version, want_system, input, output).await
+}
+
+/// Open a configuration file and retain its canonical location for uploads.
+pub async fn frontend_file(
+    path: &Path,
+    version: u8,
+    want_system: bool,
+    input: impl AsyncBufRead + Unpin + Send + 'static,
+    output: impl AsyncWrite + Unpin,
+) -> Result<()> {
+    let path = std::fs::canonicalize(path)?;
+    let config = ClientConfig::load(&path)?;
+    frontend_config(config, Some(path), version, want_system, input, output).await
+}
+
+async fn frontend_config(
+    config: ClientConfig,
+    config_path: Option<PathBuf>,
+    version: u8,
+    want_system: bool,
+    input: impl AsyncBufRead + Unpin + Send + 'static,
     mut output: impl AsyncWrite + Unpin,
 ) -> Result<()> {
     ensure!(matches!(version, 1 | 2), "JSONL version must be 1 or 2");
@@ -892,9 +916,25 @@ pub async fn frontend_with_system(
         }
     });
     let result = if version == 2 {
-        run_frontend_v2(&config, &epoch, &mut connection, &mut incoming, &mut output).await
+        run_frontend_v2(
+            &config,
+            config_path.as_deref(),
+            &epoch,
+            &mut connection,
+            &mut incoming,
+            &mut output,
+        )
+        .await
     } else {
-        run_frontend(&config, &epoch, &mut connection, &mut incoming, &mut output).await
+        run_frontend(
+            &config,
+            config_path.as_deref(),
+            &epoch,
+            &mut connection,
+            &mut incoming,
+            &mut output,
+        )
+        .await
     };
     reader.abort();
     result
@@ -1143,8 +1183,74 @@ fn observe_with_system(
     }
 }
 
+type UploadReply = std::result::Result<UploadResult, UploadFailure>;
+
+struct PendingUpload {
+    request: Value,
+    worker: tokio::task::JoinHandle<UploadReply>,
+}
+
+impl PendingUpload {
+    fn start(
+        config: &ClientConfig,
+        config_path: Option<&Path>,
+        request: Value,
+        channel: String,
+        path: PathBuf,
+    ) -> Self {
+        let config = config.clone();
+        let config_path = config_path.map(Path::to_owned);
+        let worker = tokio::spawn(async move {
+            uploads::upload_file(&config, config_path.as_deref(), &channel, &path).await
+        });
+        Self { request, worker }
+    }
+
+    async fn report(
+        &self,
+        result: std::result::Result<UploadReply, tokio::task::JoinError>,
+        output: &mut (impl AsyncWrite + Unpin),
+    ) -> Result<()> {
+        match result? {
+            Ok(result) => {
+                write_json(
+                    output,
+                    &json!({"id":self.request,"ok":true,"result":result.value}),
+                )
+                .await?;
+                result.finish().await;
+            }
+            Err(failure) => {
+                write_json(
+                    output,
+                    &json!({"id":self.request,"ok":false,"error":failure.to_string()}),
+                )
+                .await?;
+                failure.finish().await;
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Drop for PendingUpload {
+    fn drop(&mut self) {
+        self.worker.abort();
+    }
+}
+
+async fn upload_complete(
+    pending: &mut Option<PendingUpload>,
+) -> std::result::Result<UploadReply, tokio::task::JoinError> {
+    match pending {
+        Some(pending) => (&mut pending.worker).await,
+        None => std::future::pending().await,
+    }
+}
+
 async fn run_frontend_v2(
     config: &ClientConfig,
+    config_path: Option<&Path>,
     epoch: &str,
     connection: &mut Connection,
     incoming: &mut mpsc::Receiver<Result<String>>,
@@ -1160,6 +1266,7 @@ async fn run_frontend_v2(
     };
     let mut pending: Option<Pending> = None;
     let mut pending_system: Option<PendingSystem> = None;
+    let mut upload = None;
     let failure = loop {
         let deadline = pending
             .as_ref()
@@ -1178,7 +1285,15 @@ async fn run_frontend_v2(
             _ = tokio::time::sleep_until(deadline.unwrap_or_else(tokio::time::Instant::now)), if deadline.is_some() => {
                 break "send confirmation timed out; reconnect explicitly and inspect history before resending";
             }
-            line = incoming.recv() => match line { Some(line) => line?, None => return Ok(()) },
+            finished = upload_complete(&mut upload) => {
+                let pending = upload.take().expect("completed upload");
+                pending.report(finished, output).await?;
+                continue;
+            }
+            line = incoming.recv(), if upload.is_none() => match line {
+                Some(line) => line?,
+                None => return Ok(()),
+            },
         };
         let request = match serde_json::from_str::<Request>(&line) {
             Ok(request) => request,
@@ -1367,7 +1482,16 @@ async fn run_frontend_v2(
                     }
                 }
             }
-            Operation::Upload { channel, path } => upload(config, &channel, &path).await,
+            Operation::Upload { channel, path } => {
+                upload = Some(PendingUpload::start(
+                    config,
+                    config_path,
+                    request.id,
+                    channel,
+                    path,
+                ));
+                continue;
+            }
             Operation::Download { artifact, path } => download(config, &artifact, &path).await,
             operation => match to_message(operation) {
                 Ok(message) => {
@@ -1385,6 +1509,10 @@ async fn run_frontend_v2(
         };
         write_json(output, &reply).await?;
     };
+    if let Some(mut pending) = upload {
+        let result = (&mut pending.worker).await;
+        pending.report(result, output).await?;
+    }
     // The process ends here; report the unresolved send so it is never resent blindly.
     let uncertain = pending
         .iter()
@@ -1406,6 +1534,7 @@ async fn run_frontend_v2(
 
 async fn run_frontend(
     config: &ClientConfig,
+    config_path: Option<&Path>,
     epoch: &str,
     connection: &mut Connection,
     incoming: &mut mpsc::Receiver<Result<String>>,
@@ -1413,14 +1542,25 @@ async fn run_frontend(
 ) -> Result<()> {
     let mut events = VecDeque::new();
     let mut cursor = 0;
-    loop {
+    let mut upload = None;
+    let failure = loop {
         let line = tokio::select! {
             message = connection.inbound.recv() => {
-                let message = message.context("IRC disconnected; unsatisfied sends have unknown outcome; reconnect explicitly")?;
+                let Some(message) = message else {
+                    break "IRC disconnected; unsatisfied sends have unknown outcome; reconnect explicitly";
+                };
                 push_event(&mut events, &mut cursor, message);
                 continue;
             }
-            line = incoming.recv() => match line { Some(line) => line?, None => return Ok(()) },
+            finished = upload_complete(&mut upload) => {
+                let pending = upload.take().expect("completed upload");
+                pending.report(finished, output).await?;
+                continue;
+            }
+            line = incoming.recv(), if upload.is_none() => match line {
+                Some(line) => line?,
+                None => return Ok(()),
+            },
         };
         let request = match serde_json::from_str::<Request>(&line) {
             Ok(request) => request,
@@ -1475,7 +1615,16 @@ async fn run_frontend(
                     )
                 }
             }
-            Operation::Upload { channel, path } => upload(config, &channel, &path).await,
+            Operation::Upload { channel, path } => {
+                upload = Some(PendingUpload::start(
+                    config,
+                    config_path,
+                    request.id,
+                    channel,
+                    path,
+                ));
+                continue;
+            }
             Operation::Download { artifact, path } => download(config, &artifact, &path).await,
             // Version 1 stays unchanged; the topic operation is version 2 only.
             Operation::Topic { .. } => Err(anyhow::anyhow!("topic requires JSONL version 2")),
@@ -1498,7 +1647,12 @@ async fn run_frontend(
             Err(error) => json!({"id":request.id,"ok":false,"error":error.to_string()}),
         };
         write_json(output, &reply).await?;
+    };
+    if let Some(mut pending) = upload {
+        let result = (&mut pending.worker).await;
+        pending.report(result, output).await?;
     }
+    bail!(failure)
 }
 
 async fn write_json(output: &mut (impl AsyncWrite + Unpin), value: &Value) -> Result<()> {
@@ -1793,41 +1947,9 @@ fn http_client(config: &ClientConfig) -> Result<reqwest::Client> {
     }
     Ok(builder.build()?)
 }
-async fn upload(config: &ClientConfig, channel: &str, path: &Path) -> Result<Value> {
-    ensure!(valid_channel(channel), "invalid channel");
-    use tokio::io::AsyncReadExt;
-    let file = tokio::fs::File::open(path).await?;
-    let metadata = file.metadata().await?;
-    ensure!(
-        metadata.is_file() && metadata.len() <= MAX_ARTIFACT_BYTES as u64,
-        "upload requires a regular file of at most 16 MiB"
-    );
-    let mut bytes = Vec::new();
-    file.take(MAX_ARTIFACT_BYTES as u64 + 1)
-        .read_to_end(&mut bytes)
-        .await?;
-    ensure!(bytes.len() <= MAX_ARTIFACT_BYTES, "file too large");
-    let filename = path
-        .file_name()
-        .and_then(|s| s.to_str())
-        .context("invalid filename")?;
-    upload_bytes(config, channel, filename, bytes).await
-}
-
-/// Bytes of a refusal's reason kept for its diagnostic.
-const REFUSAL_BYTES: usize = 512;
-
 /// Client-side upload/download ceiling; managed servers may impose a lower cap.
-pub const MAX_ARTIFACT_BYTES: usize = 16 * 1024 * 1024;
+pub const MAX_ARTIFACT_BYTES: usize = crate::upload::MAX_FILE_BYTES;
 const MAX_ARTIFACT_REPLY: usize = 8192;
-
-fn valid_artifact_filename(filename: &str) -> bool {
-    !filename.is_empty()
-        && filename.len() <= 100
-        && filename
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
-}
 
 async fn artifact_response(mut response: reqwest::Response, limit: usize) -> Result<Vec<u8>> {
     response.error_for_status_ref()?;
@@ -1846,145 +1968,46 @@ async fn artifact_response(mut response: reqwest::Response, limit: usize) -> Res
     Ok(bytes)
 }
 
-/// One authenticated HTTP upload, without opening an IRC connection or retrying.
+mod uploads;
+pub use uploads::{
+    ResolveResult, UploadFailure, UploadResult, not_stored_message, resolve_upload, submit_upload,
+};
+
+/// Upload bytes once, confirming or resolving the receipt without opening IRC.
 pub async fn upload_bytes(
     config: &ClientConfig,
     channel: &str,
     filename: &str,
     bytes: Vec<u8>,
 ) -> Result<Value> {
-    ensure!(valid_channel(channel), "invalid channel");
-    ensure!(
-        valid_artifact_filename(filename),
-        "filename must use 1–100 letters, digits, dots, dashes or underscores"
-    );
-    ensure!(bytes.len() <= MAX_ARTIFACT_BYTES, "upload exceeds 16 MiB");
-    let size = bytes.len();
-    let digest = crate::config::token_hash_bytes(&bytes);
-    let base = artifact_origin(config)?;
-    let mut url = reqwest::Url::parse(base)?;
-    url.path_segments_mut()
-        .map_err(|_| anyhow::anyhow!("invalid artifact URL"))?
-        .extend(["v1", "channels", channel, "artifacts"]);
-    let result: Result<Value> = async {
-        let response = http_client(config)?
-            .post(url)
-            .basic_auth(&config.account, Some(config.token()?))
-            .header("x-airc-filename", filename)
-            .body(bytes)
-            .send()
-            .await?
-            .error_for_status()?;
-        let value: Value =
-            serde_json::from_slice(&artifact_response(response, MAX_ARTIFACT_REPLY).await?)?;
-        let id = value["id"].as_str().context("missing artifact ID")?;
-        uuid::Uuid::parse_str(id).context("invalid artifact ID")?;
-        let url = value["url"].as_str().context("missing artifact URL")?;
-        let parsed = reqwest::Url::parse(url)?;
-        ensure!(
-            url.len() <= 2048
-                && matches!(parsed.scheme(), "http" | "https")
-                && parsed.username().is_empty()
-                && parsed.password().is_none(),
-            "invalid artifact URL"
-        );
-        ensure!(
-            value["bytes"].as_u64() == Some(size as u64)
-                && value["sha256"].as_str() == Some(&digest),
-            "artifact upload digest/size mismatch; inspect history before retrying"
-        );
-        let msgid = value["msgid"].as_str().context("missing artifact msgid")?;
-        ensure!(
-            !msgid.is_empty() && msgid.len() <= 128 && msgid.bytes().all(|b| b.is_ascii_graphic()),
-            "invalid artifact msgid"
-        );
-        Ok(json!({"id":id, "url":url, "sha256":digest, "bytes":size, "msgid":msgid}))
-    }
-    .await;
-    result.context("upload outcome unconfirmed; inspect authenticated history before retrying")
+    upload_buffer(config, channel, filename, bytes, false).await
 }
 
-/// Stage bytes for one later message: stored for this account and channel,
-/// unannounced and not downloadable until a send publishes them. The staging
-/// route never announces, on any server (one without staging rejects it). Only
-/// a typed pre-commit refusal (`not staged:`) proves nothing was stored; any
-/// other failure leaves at most an unannounced row that expires.
+/// Stage bytes privately for a later message to publish.
 pub async fn stage_bytes(
     config: &ClientConfig,
     channel: &str,
     filename: &str,
     bytes: Vec<u8>,
 ) -> Result<Value> {
-    ensure!(valid_channel(channel), "invalid channel");
-    ensure!(
-        valid_artifact_filename(filename),
-        "filename must use 1–100 letters, digits, dots, dashes or underscores"
-    );
-    ensure!(bytes.len() <= MAX_ARTIFACT_BYTES, "upload exceeds 16 MiB");
-    let size = bytes.len();
-    let digest = crate::config::token_hash_bytes(&bytes);
-    let base = artifact_origin(config)?;
-    let mut url = reqwest::Url::parse(base)?;
-    url.path_segments_mut()
-        .map_err(|_| anyhow::anyhow!("invalid artifact URL"))?
-        .extend(["v1", "channels", channel, "staged"]);
-    const UNCONFIRMED: &str = "staging outcome unconfirmed; staging never announces, and any stored copy expires unpublished";
-    let response = http_client(config)?
-        .post(url)
-        .basic_auth(&config.account, Some(config.token()?))
-        .header("x-airc-filename", filename)
-        .body(bytes)
-        .send()
-        .await
-        .context(UNCONFIRMED)?;
-    let status = response.status();
-    if !status.is_success() {
-        // Only the server's typed pre-commit refusal proves nothing was stored;
-        // a bare status may be a lost reply or a proxy failure.
-        let code = response
-            .headers()
-            .get("x-airc-refusal")
-            .and_then(|v| v.to_str().ok())
-            .filter(|c| {
-                (1..=32).contains(&c.len())
-                    && c.bytes().all(|b| b.is_ascii_lowercase() || b == b'-')
-            })
-            .map(str::to_owned);
-        let Some(code) = code else {
-            bail!("{UNCONFIRMED} (HTTP {})", status.as_u16());
-        };
-        let mut response = response;
-        let mut body = Vec::new();
-        while body.len() < REFUSAL_BYTES {
-            match response.chunk().await {
-                Ok(Some(chunk)) => {
-                    let take = chunk.len().min(REFUSAL_BYTES - body.len());
-                    body.extend_from_slice(&chunk[..take]);
-                }
-                _ => break,
-            }
+    upload_buffer(config, channel, filename, bytes, true).await
+}
+
+async fn upload_buffer(
+    config: &ClientConfig,
+    channel: &str,
+    filename: &str,
+    bytes: Vec<u8>,
+    staged: bool,
+) -> Result<Value> {
+    match uploads::upload_configured(config, None, channel, filename, bytes, staged).await {
+        Ok(mut result) => {
+            let value = result.value.take();
+            result.finish().await;
+            Ok(value)
         }
-        let reason: String = String::from_utf8_lossy(&body)
-            .chars()
-            .filter(|c| !c.is_control())
-            .collect();
-        bail!("not staged: HTTP {} {code}: {reason}", status.as_u16());
+        Err(error) => Err(error.into()),
     }
-    let result: Result<Value> = async {
-        let value: Value =
-            serde_json::from_slice(&artifact_response(response, MAX_ARTIFACT_REPLY).await?)?;
-        let id = value["id"].as_str().context("missing artifact ID")?;
-        ensure!(crate::attachments::valid_id(id), "invalid artifact ID");
-        ensure!(
-            value["staged"] == json!(true)
-                && value["bytes"].as_u64() == Some(size as u64)
-                && value["sha256"].as_str() == Some(&digest),
-            "staged artifact digest/size mismatch"
-        );
-        Ok(json!({"id":id, "sha256":digest, "bytes":size, "staged":true}))
-    }
-    .await;
-    result.context(UNCONFIRMED)
 }
 
 /// Download a UUID from the configured origin into a new private local file.
@@ -2021,7 +2044,7 @@ pub async fn download_with_unavailable(
         .and_then(|h| h.to_str().ok())
         .and_then(|h| h.strip_prefix("attachment; filename=\""))
         .and_then(|h| h.strip_suffix('"'))
-        .filter(|name| valid_artifact_filename(name))
+        .filter(|name| crate::attachments::valid_name(name))
         .context("invalid artifact filename response")?
         .to_owned();
     let bytes = artifact_response(response, MAX_ARTIFACT_BYTES).await?;
@@ -2299,6 +2322,7 @@ mod tests {
         let frontend = tokio::spawn(async move {
             run_frontend(
                 &config,
+                None,
                 "test-epoch",
                 &mut connection,
                 &mut input,
@@ -2400,7 +2424,15 @@ mod presence_tests {
         let (request, mut input) = mpsc::channel(2);
         let (mut output, response) = tokio::io::duplex(65536);
         let frontend = tokio::spawn(async move {
-            run_frontend(&config, "epoch", &mut connection, &mut input, &mut output).await
+            run_frontend(
+                &config,
+                None,
+                "epoch",
+                &mut connection,
+                &mut input,
+                &mut output,
+            )
+            .await
         });
         request
             .send(Ok(r##"{"id":1,"op":"topic","channel":"#a"}"##.into()))

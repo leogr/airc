@@ -26,7 +26,7 @@ use tokio::{
     task::{JoinHandle, JoinSet},
 };
 
-pub(super) enum Event {
+enum Event {
     /// `out` carries pre-encoded frame groups; `queued` counts their unwritten bytes.
     Connect {
         id: u64,
@@ -40,16 +40,16 @@ pub(super) enum Event {
         write_timed_out: bool,
     },
     Tick,
-    Artifact {
-        account: String,
-        channel: String,
-        filename: String,
-        data: Vec<u8>,
-        /// Store unannounced for a later message (the staging route).
-        stage: bool,
-        /// Membership generation of the configuration that admitted the
-        /// request before its body arrived.
-        admitted: u64,
+    AdmitUpload {
+        scope: crate::upload::Scope,
+        credential: String,
+        key: crate::upload::Reservation,
+        reply: oneshot::Sender<Result<()>>,
+    },
+    Upload {
+        scope: crate::upload::Scope,
+        credential: String,
+        action: http::UploadAction,
         reply: oneshot::Sender<Result<serde_json::Value>>,
     },
     Download {
@@ -249,6 +249,8 @@ pub async fn start(config: Config) -> Result<RunningServer> {
         None,
         #[cfg(test)]
         None,
+        #[cfg(test)]
+        None,
     )
     .await
 }
@@ -262,6 +264,8 @@ pub async fn start_file(path: &Path) -> Result<RunningServer> {
         Some((std::fs::canonicalize(path)?, digest)),
         #[cfg(test)]
         None,
+        #[cfg(test)]
+        None,
     )
     .await
 }
@@ -270,6 +274,7 @@ async fn start_inner(
     mut config: Config,
     source: Option<(PathBuf, String)>,
     #[cfg(test)] checkpoint_observer: Option<crate::store::CheckpointObserver>,
+    #[cfg(test)] upload_commit_fault: Option<crate::store::UploadCommitFault>,
 ) -> Result<RunningServer> {
     config.validate()?;
     let baseline = core::reloadable_baseline(&config)?;
@@ -301,6 +306,7 @@ async fn start_inner(
     let store = {
         let mut store = store;
         store.checkpoint_observer = checkpoint_observer;
+        store.upload_commit_fault = upload_commit_fault;
         store
     };
     let config = Arc::new(config);
@@ -324,14 +330,18 @@ async fn start_inner(
     });
     #[cfg(not(unix))]
     let _ = source_path;
-    let actor = tokio::task::spawn_blocking(move || {
+    let mut actor = tokio::task::spawn_blocking(move || {
         while let Some(event) = rx.blocking_recv() {
             if matches!(event, Event::Shutdown) {
                 break;
             }
             state.handle(event);
+            if let Some(error) = state.take_fatal_upload_error() {
+                return Err(error);
+            }
         }
         state.shutdown();
+        Ok::<(), anyhow::Error>(())
     });
     let http_task = http_listener.map(|listener| {
         let (config, tx, stopping) = (shared.clone(), tx.clone(), stopping.clone());
@@ -350,9 +360,11 @@ async fn start_inner(
         let mut clients = JoinSet::new();
         let mut next_id = 0u64;
         let mut tick = tokio::time::interval(Duration::from_secs(10));
+        let mut actor_result = None;
         let result: Result<()> = async {
             loop {
                 tokio::select! {
+                    exited = &mut actor => { actor_result = Some(exited); break; },
                     _ = stopping.changed() => break,
                     _ = tick.tick() => { tx.send(Event::Tick).await?; },
                     Some(_) = clients.join_next(), if !clients.is_empty() => {},
@@ -391,8 +403,13 @@ async fn start_inner(
         while clients.join_next().await.is_some() {}
         // Unlink the IRC socket (if still ours) before reporting shutdown.
         drop(listener);
-        let _ = tx.send(Event::Shutdown).await;
-        actor.await?;
+        let actor_result = match actor_result {
+            Some(exited) => exited,
+            None => {
+                let _ = tx.send(Event::Shutdown).await;
+                actor.await
+            }
+        };
         if let Some(task) = http_task {
             task.abort();
             let _ = task.await;
@@ -402,6 +419,7 @@ async fn start_inner(
             task.abort();
             let _ = task.await;
         }
+        actor_result??;
         result
     });
     Ok(RunningServer {

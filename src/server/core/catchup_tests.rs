@@ -504,7 +504,7 @@ mod process {
         let (input, mut output) = control.into_split();
         let mut commands = BufReader::new(input).lines();
         let (commits, mut committed) = mpsc::channel(16);
-        let server = start_inner(config(directory), None, Some(commits))
+        let server = start_inner(config(directory), None, Some(commits), None)
             .await
             .unwrap();
         output
