@@ -128,6 +128,11 @@ channel live and can fetch other joined channels' history. The live control stat
 feature list: check that proof as well as executable probes when reusing a
 running server. Executable features are distinct from IRC CAP negotiation.
 
+For installations that depend on the distinct idle exit, verify
+`named-wait-result` in the installed `airc features` output and pair that
+client with its distributed skill. Bounded named waits return 5 on clean idle
+expiry and 1 on failure. A downlevel client's exit 1 is ambiguous.
+
 **Control socket.** `control_unix = "PATH"` requires `membership_generation`
 (unsigned 64-bit) and must not be inside, contain or share a directory with any
 listener socket, so members given the endpoint directory cannot reach it. The

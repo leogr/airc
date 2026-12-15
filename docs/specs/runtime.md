@@ -141,9 +141,11 @@ more. Idle is not reserved, so this is backpressure, not a queue cap.
 [8](#source-8) [11](#source-11)
 
 [FACT] Named waiters renew bounded idle requests and stop on errors or disconnects.
+A bounded named wait reports idle with exit 5. Runtime failure exits 1. A
+one-shot delivery succeeds only after printing and accepting the batch.
 The harness handles agent turn scheduling. Status exposes the worker's current
 registration. Optional private handle bookkeeping records the job handle.
-[4](#source-4) [7](#source-7)
+[4](#source-4) [7](#source-7) [8](#source-8)
 
 [FACT] Optional Codex app-server delivery starts input on an idle loaded thread
 or steers the identified active turn on the same existing daemon. The default

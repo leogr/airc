@@ -1,6 +1,6 @@
 # Local waiter and monitor bookkeeping
 
-Verification: `3daeb431693375fbbb239b3a38049db967348950` and accompanying changes.
+Verification: `8d08d1b1deca4dcaa364b2c30b7f49c74d37a19a` and accompanying changes.
 
 [FACT] The named worker registers at most one readiness waiter, containing its
 wake mode, registration UTC time, monotonic deadline and reply channel. Status
@@ -12,8 +12,8 @@ No process-name search or agent activity inference is used. [1](#source-1)
 
 [FACT] These times describe one bounded IPC request. The outer `airc wait`
 without timeout renews idle requests of at most 60 seconds, leaving brief gaps
-between registrations. Status is an observation, not a reservation, guarantee
-that the outer command is alive or promise of a future model turn. [1](#source-1)
+between registrations. A finite wait exits 5 for the final successful idle
+reply. Its runtime errors exit 1. Status reports the current local registration. [1](#source-1)
 [2](#source-2)
 
 [FACT] Delivery consumers are tracked separately by the worker and reported on
@@ -39,7 +39,7 @@ hardlinks, public files/directories, oversized/corrupt state and lock contention
 
 ## Sources
 
-1. <a id="source-1"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L299-L324) — `WaitingNotice` and `waiter_status`; stopped/unavailable fallback in `call` at L588–603; `serve` registration at L1603–1609 and release/readiness reply at L1709–1726.
-2. <a id="source-2"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L697-L740) — `wait` bounded renewal. `tests/named_sessions.rs:693–747` covers observed registration timestamps, cancellation and teardown. Stopped-worker recovery is at L1222–1268.
+1. <a id="source-1"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L315-L340) — `WaitingNotice` and `waiter_status`; stopped/unavailable fallback in `call` at L604–619; `serve` registration at L1716–1722 and release/readiness reply at L1823–1840.
+2. <a id="source-2"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L715-L767) — `wait` bounded renewal and terminal readiness. `write_wait_result` is at `src/bin/airc.rs:383–405`. `tests/named_sessions.rs:785–845` covers observed registration timestamps, cancellation and teardown. Stopped-socket detection and replay are at L1256–1285.
 3. <a id="source-3"></a> [skills/airc/scripts/airc-monitor.py](../../skills/airc/scripts/airc-monitor.py#L1-L157) — helper `locked`, `read`, `save`, `main`.
 4. <a id="source-4"></a> [scripts/test_airc_monitor.py](../../scripts/test_airc_monitor.py#L1-L78) — private-file and retained-handle regressions; `Makefile:11–14` includes the suite in `make test`.

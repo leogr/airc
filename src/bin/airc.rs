@@ -45,7 +45,8 @@ enum Command {
         again: bool,
     },
     /// Wait for unread events without consuming them; does not wake a model itself.
-    /// With --deliver, print the batch that woke it instead (see subscribe).
+    /// With --deliver, print and accept one batch. Exits 0 on success,
+    /// 5 on idle timeout, and 1 on runtime failure.
     Wait {
         session: String,
         /// Stop after this many seconds (zero checks once); omit to keep waiting.
@@ -314,7 +315,20 @@ fn main() -> Result<()> {
     let args = Args::parse();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
-        .build()?;
+        .build();
+    if matches!(&args.command, Some(Command::Wait { .. })) {
+        let result = runtime.map_err(anyhow::Error::from).and_then(|runtime| {
+            let result = runtime.block_on(run_named_wait(args));
+            runtime.shutdown_timeout(std::time::Duration::from_millis(100));
+            result
+        });
+        let exit = write_wait_result(&mut std::io::stdout().lock(), result);
+        if exit != 0 {
+            std::process::exit(exit);
+        }
+        return Ok(());
+    }
+    let runtime = runtime?;
     let named = args.command.is_some() && !matches!(args.command, Some(Command::Artifact { .. }));
     let result = runtime.block_on(run(args));
     // Tokio stdin uses an uncancellable blocking read. After explicit quit, do
@@ -327,6 +341,67 @@ fn main() -> Result<()> {
         std::process::exit(1);
     }
     result
+}
+
+async fn run_named_wait(args: Args) -> Result<airc::agent_session::Response> {
+    use airc::agent_session::{self as sessions, DeliverOptions, Sink};
+
+    anyhow::ensure!(
+        args.config.is_none(),
+        "use connect SESSION --config FILE, or --config FILE alone for JSONL"
+    );
+    let root = args
+        .state_dir
+        .map_or_else(sessions::default_directory, Ok)?;
+    let Some(Command::Wait {
+        session,
+        timeout,
+        wake,
+        deliver,
+        max_bytes,
+        retry_pending,
+    }) = args.command
+    else {
+        unreachable!("only the named wait enters this path");
+    };
+    if !deliver {
+        return sessions::wait(&root, &session, timeout, wake).await;
+    }
+    let options = DeliverOptions {
+        wake,
+        max_bytes,
+        min_interval: 0,
+        timeout,
+        retry: retry_pending,
+        sink_timeout: 60,
+        wrap: None,
+        receipt: None,
+    };
+    sessions::deliver(&root, &session, options, Sink::Stdout { once: true }).await
+}
+
+fn write_wait_result(
+    out: &mut impl std::io::Write,
+    result: Result<airc::agent_session::Response>,
+) -> i32 {
+    let (text, exit) = match result {
+        Ok(response) if !response.ok => (response.text, 1),
+        Ok(response) => match response.ready() {
+            Some(true) => (response.text, 0),
+            Some(false) => (response.text, 5),
+            None => ("! session omitted wait readiness\n".into(), 1),
+        },
+        Err(error) => (format!("! {error:#}\n"), 1),
+    };
+    if !text.is_empty()
+        && out
+            .write_all(text.as_bytes())
+            .and_then(|()| out.flush())
+            .is_err()
+    {
+        return 1;
+    }
+    exit
 }
 
 async fn run(args: Args) -> Result<()> {
@@ -364,39 +439,7 @@ async fn run(args: Args) -> Result<()> {
                 } => {
                     sessions::call(&root, &session, Operation::Read { wait, limit, again }).await?
                 }
-                Command::Wait {
-                    session,
-                    timeout,
-                    wake,
-                    deliver: false,
-                    ..
-                } => sessions::wait(&root, &session, timeout, wake).await?,
-                Command::Wait {
-                    session,
-                    timeout,
-                    wake,
-                    deliver: true,
-                    max_bytes,
-                    retry_pending,
-                } => {
-                    let options = sessions::DeliverOptions {
-                        wake,
-                        max_bytes,
-                        min_interval: 0,
-                        timeout,
-                        retry: retry_pending,
-                        sink_timeout: 60,
-                        wrap: None,
-                        receipt: None,
-                    };
-                    sessions::deliver(
-                        &root,
-                        &session,
-                        options,
-                        sessions::Sink::Stdout { once: true },
-                    )
-                    .await?
-                }
+                Command::Wait { .. } => unreachable!("wait has its own output finalizer"),
                 Command::Subscribe {
                     session,
                     wake,

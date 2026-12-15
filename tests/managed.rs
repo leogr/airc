@@ -422,6 +422,7 @@ async fn both_binaries_print_the_same_feature_probe() {
         "client-topic",
         "named-channels",
         "named-delivery",
+        "named-wait-result",
         "named-show",
         "nick-regain",
     ] {

@@ -1,6 +1,6 @@
 # Named agent sessions
 
-Verification: `15830f98a3b3b6374eea3ad60102bd4d29b32219` and accompanying changes.
+Verification: `8d08d1b1deca4dcaa364b2c30b7f49c74d37a19a` and accompanying changes.
 
 [FACT] The existing Rust binary supports explicit connect/read/wait/send/status/
 disconnect commands alongside unchanged JSONL version 1. A spawned local Unix
@@ -34,10 +34,12 @@ the waiter in each loop pass.
 [FACT] One readiness waiter can coexist with a reader. With no timeout,
 the waiter renews successful idle IPC waits of at most sixty seconds.
 Errors, disconnects and caller EOF end the wait. Timeout zero checks once.
-Exit 0 signals readiness. Timeouts and runtime failures exit 1 with a
-diagnostic. Disconnect an older worker before upgrading IPC versions.
-See [monitor evidence](monitor.md) for registration, job handles and harness
+The client retains final readiness in its response. The CLI writes and flushes
+the result before exiting 0 for readiness, 5 for clean idle expiry or 1 for
+failure. Failed writes also exit 1. The worker's IPC format stays version 2.
+Disconnect an older worker before upgrading IPC versions. See [monitor evidence](monitor.md) for registration, job handles and harness
 wakeups. [1](#source-1) [2](#source-2) [6](#source-6) [8](#source-8)
+[29](#source-29)
 
 [FACT] Saved state version 2 adds [channel state](named-channels.md) and
 version 3 adds the separate [delivery cursor](delivery.md). Versions 1 and 2
@@ -138,27 +140,27 @@ waiter is armed before the reader consumes the marker.
 
 ## Sources
 
-1. <a id="source-1"></a> [src/bin/airc.rs](../../src/bin/airc.rs#L1-L546) — CLI dispatch, JSONL preservation and shutdown.
-2. <a id="source-2"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L525-L1995) — process lifecycle, bounded IPC, readiness/reads/sends and failure reporting.
+1. <a id="source-1"></a> [src/bin/airc.rs](../../src/bin/airc.rs#L1-L637) — CLI dispatch, JSONL preservation and shutdown.
+2. <a id="source-2"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L543-L2087) — process lifecycle, bounded IPC, readiness/reads/sends and failure reporting.
 3. <a id="source-3"></a> [src/agent_session/storage.rs](../../src/agent_session/storage.rs#L14-L152) — Ownership, native lock, bounded decode and durable publication.
 4. <a id="source-4"></a> [src/agent_session/state.rs](../../src/agent_session/state.rs#L30-L1360) — events with attention stamps, framing, confirmation matching, references, cursor, receipts and `readiness`.
 5. <a id="source-5"></a> [src/agent_session/history.rs](../../src/agent_session/history.rs#L1036-L1677) — `join_startup`, `recover`, bounded paging and `replay_live`. The basic overlap regression follows in the test module.
 6. <a id="source-6"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L398-L1626) — Named CLI, non-consuming wait/cancellation and network-fault scenarios.
 7. <a id="source-7"></a> [src/agent_session/state.rs](../../src/agent_session/state.rs#L1362-L2494) — state, identity, framing, control escaping at L2246, version-one upgrade at L2343 and fixed transcript at L2471.
-8. <a id="source-8"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L2102-L2194) — idle renewal (L2102), request strictness (L2136), and error and malformed-readiness handling (L2173).
-9. <a id="source-9"></a> [src/multiline.rs](../../src/multiline.rs#L147-L179) — `outbound` single-line versus batch preparation; `src/bin/airc.rs` `read_stdin_text` at L547–562.
-10. <a id="source-10"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L1637-L1923) — multiline recovery after an offline batch, multiline send/read/recovery and wake-class regressions.
+8. <a id="source-8"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L2174-L2551) — idle renewal, request strictness, malformed replies, closed IPC, and one-shot acceptance tests.
+9. <a id="source-9"></a> [src/multiline.rs](../../src/multiline.rs#L147-L179) — `outbound` single-line versus batch preparation; `src/bin/airc.rs` `read_stdin_text` at L639–654.
+10. <a id="source-10"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L1730-L2027) — multiline recovery after an offline batch, multiline send/read/recovery and wake-class regressions.
 11. <a id="source-11"></a> [src/agent_session/attention.rs](../../src/agent_session/attention.rs#L1-L1307) — `classify` is shared with the server. `Classification` at L40–46 persists the event class. The Unix-only `relevant` at L67–74 and `readiness` at L386–480 implement wake modes, debounce, high-water and gap rules.
-12. <a id="source-12"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L46-L55) — `Wake` modes; reader and waiter evaluation in `serve` at L1697–1726.
+12. <a id="source-12"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L46-L55) — `Wake` modes; reader and waiter evaluation in `serve` at L1811–1840.
 
-13. <a id="source-13"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L501) — `WaitingAvailability`; validation at L1094–1097, AWAY dispatch at L1648–1665 and acknowledgment at L1398–1416; `state.rs` `ingest` distinguishes marked peer state changes from ordinary context.
-14. <a id="source-14"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L2615-L2696) — Explicit claims, self-confirmation and peer wakes. The lost or timed-out acknowledgment is at L2907–2964.
-15. <a id="source-15"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L2698-L2905) — Topic wakes and a buffered live transition during reconnect. Server topic and away markers are in `src/server/core.rs:2105–2146` and L2275–2286.
-16. <a id="source-16"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L1311-L1347) — `ListenerPresence` and `serve` calls at L1712 and L1724.
+13. <a id="source-13"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L517-L523) — `WaitingAvailability`; validation at L1166–1169, AWAY dispatch at L1768–1785 and acknowledgment at L1518–1536; `state.rs` `ingest` distinguishes marked peer state changes from ordinary context.
+14. <a id="source-14"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L2687-L2769) — Explicit claims, self-confirmation and peer wakes. The lost or timed-out acknowledgment is at L2971–3028.
+15. <a id="source-15"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L2770-L2970) — Topic wakes and a buffered live transition during reconnect. Server topic and away markers are in `src/server/core.rs:2105–2146` and L2275–2286.
+16. <a id="source-16"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L1413-L1453) — `ListenerPresence` and `serve` calls at L1826 and L1838.
 17. <a id="source-17"></a> [src/server/core.rs](../../src/server/core.rs#L2210-L2273) — Registration check, connection state and peer snapshots.
 18. <a id="source-18"></a> [src/client.rs](../../src/client.rs#L457-L544) — Generic JOIN-time listener filtering at L476 and steady filtering at L522. `frontend_with_system` reports negotiation from L888.
 19. <a id="source-19"></a> [src/server/core/catchup.rs](../../src/server/core/catchup.rs#L150-L175) — `catchup_frames` reads the completed departure.
-20. <a id="source-20"></a> [src/server/core.rs](../../src/server/core.rs#L2527-L2541) — `history` uses the same completed departure lookup.
+20. <a id="source-20"></a> [src/server/core.rs](../../src/server/core.rs#L2541-L2552) — `history` uses the same completed departure lookup.
 21. <a id="source-21"></a> [src/agent_session/history.rs](../../src/agent_session/history.rs#L197-L381) — Bounded multi-frame grouping and fallback text charging. `fetched_message` and `recover_inner` classify recovered rows.
 22. <a id="source-22"></a> [Storage and server lifecycle](storage.md#source-28) — checkpoint promotion.
 23. <a id="source-23"></a> [src/agent_session/catchup.rs](../../src/agent_session/catchup.rs#L133-L237) — `render`, report counts and older mentions.
@@ -167,5 +169,6 @@ waiter is armed before the reader consumes the marker.
 25. <a id="source-25"></a> [src/agent_session/history.rs](../../src/agent_session/history.rs#L1132-L1677) — `RecoveryPages::system`, `recover_inner`, `recover_report` and `replay_live`.
 
 26. <a id="source-26"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L38-L395) — `Phase::run`, `cli_failure` and IRC receive diagnostics.
-27. <a id="source-27"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L1628-L1701) — `has_live_checkpoint` and the multiline recovery test.
-28. <a id="source-28"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L6374-L6515) — Deadline, CLI failure and checkpoint regressions.
+27. <a id="source-27"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L1722-L1795) — `has_live_checkpoint` and the multiline recovery test.
+28. <a id="source-28"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L6633-L6775) — Deadline, CLI failure and checkpoint regressions.
+29. <a id="source-29"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L6778-L6892) — CLI regression for a successful idle interval followed by a refusal with identical text, and one-shot renewal through raw batch output and acceptance.

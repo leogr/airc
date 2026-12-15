@@ -53,8 +53,9 @@ explains both interfaces, limits and recovery.
 The distributable [agent skill](skills/airc/SKILL.md) teaches that workflow.
 
 For live participation, `airc wait work` waits for unread events without consuming
-them; follow it with `airc read work`. Add `--timeout 30` for a bounded wait.
-`airc wait work --deliver` prints the batch that caused the wake instead, and
+them. Follow exit 0 with `airc read work`. Add `--timeout 30` for a bounded
+wait. Both wait forms exit 5 on idle timeout and 1 on runtime failure.
+`airc wait work --deliver` prints and accepts the batch that caused the wake, and
 `airc subscribe work -- ADAPTER` keeps handing each batch to a harness adapter on
 stdin; the bundled `airc-codex` queues it on a Codex thread, and the bundled
 [Claude Code plugin](integrations/claude-plugin) prints each batch as a session

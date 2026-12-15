@@ -16,7 +16,7 @@ working rules are in [AGENTS.md](../AGENTS.md).
 | How does an agent connect through a proxy, wait for steering, catch up or recover a gap? | [Collaboration](specs/collaboration.md), [runtime](specs/runtime.md) | [Agent client](digests/agent-client.md), [named sessions](digests/named-sessions.md) |
 | Which locked TLS dependencies reject compromised intermediate keys, including under a custom anchor? | [Runtime](specs/runtime.md) | [TLS verifier dependencies](digests/tls-dependencies.md) |
 | How does a named session join, leave or follow channels, read topics and recover an uncertain control? | [Collaboration](specs/collaboration.md), [runtime](specs/runtime.md) | [Named channel controls](digests/named-channels.md) |
-| What do waiter status and listener presence report, and how is a harness handle retained? | [Runtime](specs/runtime.md) | [Monitor evidence](digests/monitor.md), [named sessions](digests/named-sessions.md) |
+| What do wait exit codes, waiter status and listener presence report, and how is a harness handle retained? | [Runtime](specs/runtime.md) | [Monitor evidence](digests/monitor.md), [named sessions](digests/named-sessions.md) |
 | How are wake batches delivered to an adapter, recovered when uncertain, and how is reply context fetched? | [Runtime](specs/runtime.md) | [Named delivery](digests/delivery.md) |
 | What does a returning agent receive, and where can it look up catch-up references? | [Runtime](specs/runtime.md) | [Named sessions](digests/named-sessions.md), [named delivery](digests/delivery.md) |
 | How does catch-up recover its departure boundary after a server crash? | [Runtime](specs/runtime.md) | [Storage and transport](digests/storage.md), [named sessions](digests/named-sessions.md) |

@@ -247,6 +247,19 @@ pub struct Response {
     delivery: Option<String>,
 }
 impl Response {
+    /// A named wait completed ready (true), or reached its idle deadline (false).
+    /// Check `ok` first. Other operations do not carry a readiness result.
+    pub fn ready(&self) -> Option<bool> {
+        self.ready
+    }
+
+    fn wait_expired() -> Self {
+        Self {
+            text: "! wait timed out; no events consumed\n".into(),
+            ..Self::readiness(false)
+        }
+    }
+
     fn ok(text: impl Into<String>) -> Self {
         Self {
             ok: true,
@@ -724,20 +737,31 @@ pub async fn wait(root: &Path, name: &str, seconds: Option<u64>, wake: Wake) -> 
             },
         )
         .await?;
+        ensure!(
+            response.delivery.is_none() && (response.ok || response.ready.is_none()),
+            "invalid wait reply; no request was retried"
+        );
         if !response.ok {
             return Ok(response);
         }
+        ensure!(
+            response.text.is_empty(),
+            "invalid wait reply; no request was retried"
+        );
         match response.ready {
             Some(true) => {
-                return Ok(Response::ok(format!(
-                    "Unread events available; run airc read {name}. No events consumed.\n"
-                )));
+                return Ok(Response {
+                    text: format!(
+                        "Unread events available; run airc read {name}. No events consumed.\n"
+                    ),
+                    ..response
+                });
             }
             Some(false) => {}
             None => bail!("session omitted wait readiness; no request was retried"),
         }
         if deadline.is_some_and(|end| Instant::now() >= end) {
-            return Ok(Response::error("wait timed out; no events consumed"));
+            return Ok(Response::wait_expired());
         }
     }
 }
@@ -783,6 +807,16 @@ pub async fn deliver(
     options: DeliverOptions,
     sink: Sink,
 ) -> Result<Response> {
+    deliver_with_stdout(root, name, options, sink, write_stdout).await
+}
+
+async fn deliver_with_stdout(
+    root: &Path,
+    name: &str,
+    options: DeliverOptions,
+    sink: Sink,
+    mut stdout: impl FnMut(&str) -> Result<()>,
+) -> Result<Response> {
     let request = |wait| Operation::Deliver {
         wait,
         wake: options.wake,
@@ -790,9 +824,11 @@ pub async fn deliver(
         min_interval: options.min_interval,
     };
     validate(&request(0))?;
-    let kind = match sink {
-        Sink::Stdout { once: true } => ConsumerKind::Wait,
-        _ => ConsumerKind::Subscribe,
+    let once = matches!(sink, Sink::Stdout { once: true });
+    let kind = if once {
+        ConsumerKind::Wait
+    } else {
+        ConsumerKind::Subscribe
     };
     let consume = Operation::Consume {
         kind,
@@ -846,6 +882,12 @@ pub async fn deliver(
     );
     let mut stream = BufReader::new(stream);
     let registered = exchange(&mut stream, consume, 10).await?;
+    if once {
+        ensure!(
+            registered.ready.is_none() && registered.delivery.is_none(),
+            "invalid delivery registration reply; no request was retried"
+        );
+    }
     if !registered.ok {
         return Ok(registered);
     }
@@ -885,26 +927,48 @@ pub async fn deliver(
             }
         };
         if !response.ok {
+            if once {
+                ensure!(
+                    response.ready.is_none() && response.delivery.is_none(),
+                    "invalid delivery refusal; no request was retried"
+                );
+            }
             return Ok(response);
         }
-        let Some(id) = response.delivery.clone() else {
+        let Some(id) = response.delivery.as_ref() else {
+            if once && !response.text.is_empty() {
+                bail!("invalid idle delivery reply; no request was retried");
+            }
             match response.ready {
                 Some(false) if deadline.is_some_and(|end| Instant::now() >= end) => {
-                    return Ok(Response::error("wait timed out; no events consumed"));
+                    return Ok(if once {
+                        Response::wait_expired()
+                    } else {
+                        Response::error("wait timed out; no events consumed")
+                    });
                 }
                 Some(false) => continue,
                 _ => bail!("session omitted delivery readiness; no request was retried"),
             }
         };
+        if once {
+            ensure!(
+                response.ready == Some(true)
+                    && !response.text.is_empty()
+                    && options.retry.as_ref().is_none_or(|expected| id == expected),
+                "invalid ready delivery reply; no request was retried"
+            );
+            delivery::validate_id(id)?;
+        }
         let retry = options.retry.as_deref() == Some(id.as_str());
         let text = match options.wrap {
             Some(limit) => std::borrow::Cow::Owned(delivery::wrap(&response.text, limit)),
             None => std::borrow::Cow::Borrowed(response.text.as_str()),
         };
         let handed = match &sink {
-            Sink::Stdout { .. } => write_stdout(&text),
+            Sink::Stdout { .. } => stdout(&text),
             Sink::Exec(argv) => tokio::select! {
-                result = run_sink(argv, SinkBatch { session: name, id: &id, retry, text: &text, state_dir: &store.dir }, options.sink_timeout) => result,
+                result = run_sink(argv, SinkBatch { session: name, id, retry, text: &text, state_dir: &store.dir }, options.sink_timeout) => result,
                 _ = terminate.recv() => Err(anyhow::anyhow!("stopped by signal; the adapter was killed")),
                 _ = interrupt.recv() => Err(anyhow::anyhow!("stopped by signal; the adapter was killed")),
             },
@@ -912,7 +976,7 @@ pub async fn deliver(
         if let Err(e) = handed {
             return Ok(Response::error(format!(
                 "delivery {id} not accepted: {e:#}; {}",
-                recovery(name, &id)
+                recovery(name, id)
             )));
         }
         let accepted = match exchange(&mut stream, Operation::Accept { id: id.clone() }, 10).await {
@@ -923,12 +987,17 @@ pub async fn deliver(
                 )));
             }
         };
-        if !accepted.ok || matches!(sink, Sink::Stdout { once: true }) {
-            return Ok(if accepted.ok {
-                Response::ok("")
-            } else {
-                accepted
-            });
+        if once {
+            ensure!(
+                accepted.ready.is_none() && accepted.delivery.is_none(),
+                "invalid acceptance reply for {id}; nothing was retried"
+            );
+        }
+        if !accepted.ok {
+            return Ok(accepted);
+        }
+        if once {
+            return Ok(Response::readiness(true));
         }
     }
 }
@@ -2179,6 +2248,7 @@ members = ["alice"]
         .unwrap()
         .unwrap();
         assert!(response.ok);
+        assert_eq!(response.ready(), Some(true));
         assert!(response.text.contains("airc read waiter"));
         peer.await.unwrap();
     }
@@ -2241,6 +2311,300 @@ members = ["alice"]
             let response = wait(root.path(), "waiter", None, Wake::default()).await;
             assert!(response.is_err() || !response.unwrap().ok);
             peer.await.unwrap();
+        }
+    }
+
+    fn wait_fixture() -> (tempfile::TempDir, UnixListener) {
+        let root = tempfile::tempdir().unwrap();
+        fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let store = Storage::open(root.path(), "waiter").unwrap();
+        let listener = UnixListener::bind(store.socket()).unwrap();
+        (root, listener)
+    }
+
+    async fn operation(socket: &mut BufReader<UnixStream>) -> Operation {
+        let line = read_line(socket, 16384).await.unwrap().unwrap();
+        let request: Request = serde_json::from_str(&line).unwrap();
+        assert_eq!(request.version, VERSION);
+        request.operation
+    }
+
+    #[tokio::test]
+    async fn plain_wait_preserves_final_readiness_and_fails_on_bad_ipc() {
+        for (reply, result) in [
+            (Some(Response::readiness(false)), Some(false)),
+            (Some(Response::readiness(true)), Some(true)),
+            (
+                Some(Response::error("wait timed out; no events consumed")),
+                None,
+            ),
+            (Some(Response::ok("missing readiness")), None),
+            (
+                Some(Response {
+                    ready: Some(false),
+                    ..Response::ok("contradictory idle text")
+                }),
+                None,
+            ),
+            (
+                Some(Response::delivered("not expected".into(), "batch".into())),
+                None,
+            ),
+            (
+                Some(Response {
+                    version: VERSION + 1,
+                    ..Response::readiness(false)
+                }),
+                None,
+            ),
+            (None, None),
+        ] {
+            let (root, listener) = wait_fixture();
+            let peer = tokio::spawn(async move {
+                let (socket, _) = listener.accept().await.unwrap();
+                let mut socket = BufReader::new(socket);
+                assert!(matches!(
+                    operation(&mut socket).await,
+                    Operation::Wait { wait: 0, .. }
+                ));
+                if let Some(reply) = reply {
+                    write_json(socket.get_mut(), &reply).await.unwrap();
+                }
+            });
+            let reply = timeout(
+                Duration::from_secs(5),
+                wait(root.path(), "waiter", Some(0), Wake::default()),
+            )
+            .await
+            .unwrap();
+            if let Some(ready) = result {
+                let reply = reply.unwrap();
+                assert!(reply.ok);
+                assert_eq!(reply.ready(), Some(ready));
+                let serialized = serde_json::to_value(reply).unwrap();
+                assert_eq!(serialized["ready"], ready);
+                assert!(serialized.get("delivery").is_none());
+            } else if let Ok(reply) = reply {
+                assert!(!reply.ok);
+                assert_eq!(reply.ready(), None);
+            }
+            peer.await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn a_worker_silent_at_timeout_zero_fails_the_wait_exchange() {
+        let (plain_root, plain_worker) = wait_fixture();
+        let plain_peer = tokio::spawn(async move {
+            let (socket, _) = plain_worker.accept().await.unwrap();
+            let mut socket = BufReader::new(socket);
+            assert!(matches!(
+                operation(&mut socket).await,
+                Operation::Wait { wait: 0, .. }
+            ));
+            assert!(read_line(&mut socket, 16384).await.unwrap().is_none());
+        });
+        let (delivery_root, delivery_worker) = wait_fixture();
+        let delivery_peer = tokio::spawn(async move {
+            let (socket, _) = delivery_worker.accept().await.unwrap();
+            let mut socket = BufReader::new(socket);
+            assert!(matches!(
+                operation(&mut socket).await,
+                Operation::Consume {
+                    kind: ConsumerKind::Wait,
+                    ..
+                }
+            ));
+            write_json(socket.get_mut(), &Response::ok(""))
+                .await
+                .unwrap();
+            assert!(matches!(
+                operation(&mut socket).await,
+                Operation::Deliver { wait: 0, .. }
+            ));
+            assert!(read_line(&mut socket, 16384).await.unwrap().is_none());
+        });
+        let options = DeliverOptions {
+            wake: Wake::default(),
+            max_bytes: DEFAULT_MAX_BYTES,
+            min_interval: 0,
+            timeout: Some(0),
+            retry: None,
+            sink_timeout: 60,
+            wrap: None,
+            receipt: None,
+        };
+        let (plain, delivered) = timeout(Duration::from_secs(10), async {
+            tokio::join!(
+                wait(plain_root.path(), "waiter", Some(0), Wake::default()),
+                deliver_with_stdout(
+                    delivery_root.path(),
+                    "waiter",
+                    options,
+                    Sink::Stdout { once: true },
+                    |_| { panic!("no response was printed") }
+                )
+            )
+        })
+        .await
+        .unwrap();
+        for response in [plain.unwrap(), delivered.unwrap()] {
+            assert!(!response.ok);
+            assert_eq!(response.ready(), None);
+            assert!(!response.text.contains("wait timed out; no events consumed"));
+        }
+        plain_peer.await.unwrap();
+        delivery_peer.await.unwrap();
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum DeliveryCase {
+        Idle,
+        Accept,
+        BrokenStdout,
+        LostAcceptance,
+        InvalidRegistration,
+        InvalidReady,
+        WrongBatch,
+        InvalidAcceptance,
+    }
+
+    #[tokio::test]
+    async fn one_shot_wait_requires_printing_and_a_valid_acceptance_before_success() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+        const ID: &str = "00000000-0000-4000-8000-000000000001";
+        const OTHER: &str = "00000000-0000-4000-8000-000000000002";
+        const BATCH: &str = "raw batch\n";
+        for case in [
+            DeliveryCase::Idle,
+            DeliveryCase::Accept,
+            DeliveryCase::BrokenStdout,
+            DeliveryCase::LostAcceptance,
+            DeliveryCase::InvalidRegistration,
+            DeliveryCase::InvalidReady,
+            DeliveryCase::WrongBatch,
+            DeliveryCase::InvalidAcceptance,
+        ] {
+            let (root, listener) = wait_fixture();
+            let printed = Arc::new(AtomicBool::new(false));
+            let delivered = printed.clone();
+            let peer = tokio::spawn(async move {
+                let (socket, _) = listener.accept().await.unwrap();
+                let mut socket = BufReader::new(socket);
+                let Operation::Consume {
+                    kind: ConsumerKind::Wait,
+                    retry,
+                    ..
+                } = operation(&mut socket).await
+                else {
+                    panic!("expected wait consumer");
+                };
+                if matches!(case, DeliveryCase::WrongBatch) {
+                    assert_eq!(retry.as_deref(), Some(OTHER));
+                }
+                let registration = if matches!(case, DeliveryCase::InvalidRegistration) {
+                    Response::readiness(false)
+                } else {
+                    Response::ok("")
+                };
+                write_json(socket.get_mut(), &registration).await.unwrap();
+                if !matches!(case, DeliveryCase::InvalidRegistration) {
+                    assert!(matches!(
+                        operation(&mut socket).await,
+                        Operation::Deliver { wait: 0, .. }
+                    ));
+                    let batch = match case {
+                        DeliveryCase::Idle => Response::readiness(false),
+                        DeliveryCase::InvalidReady => {
+                            Response::delivered("bad-id".into(), BATCH.into())
+                        }
+                        _ => Response::delivered(ID.into(), BATCH.into()),
+                    };
+                    write_json(socket.get_mut(), &batch).await.unwrap();
+                }
+                match case {
+                    DeliveryCase::Accept
+                    | DeliveryCase::LostAcceptance
+                    | DeliveryCase::InvalidAcceptance => {
+                        let Operation::Accept { id } = operation(&mut socket).await else {
+                            panic!("expected exactly one acceptance");
+                        };
+                        assert_eq!(id, ID);
+                        assert!(
+                            delivered.load(Ordering::Acquire),
+                            "accept preceded the output"
+                        );
+                        if matches!(case, DeliveryCase::LostAcceptance) {
+                            return;
+                        }
+                        let acceptance = if matches!(case, DeliveryCase::InvalidAcceptance) {
+                            Response::readiness(true)
+                        } else {
+                            Response::ok("")
+                        };
+                        write_json(socket.get_mut(), &acceptance).await.unwrap();
+                    }
+                    _ => {}
+                }
+                assert!(read_line(&mut socket, 16384).await.unwrap().is_none());
+            });
+            let options = DeliverOptions {
+                wake: Wake::default(),
+                max_bytes: DEFAULT_MAX_BYTES,
+                min_interval: 0,
+                timeout: Some(0),
+                retry: matches!(case, DeliveryCase::WrongBatch).then(|| OTHER.into()),
+                sink_timeout: 60,
+                wrap: None,
+                receipt: None,
+            };
+            let result = timeout(
+                Duration::from_secs(5),
+                deliver_with_stdout(
+                    root.path(),
+                    "waiter",
+                    options,
+                    Sink::Stdout { once: true },
+                    |text| {
+                        assert_eq!(text, BATCH);
+                        if matches!(case, DeliveryCase::BrokenStdout) {
+                            bail!("stdout is closed");
+                        }
+                        assert!(!printed.swap(true, Ordering::Release));
+                        Ok(())
+                    },
+                ),
+            )
+            .await
+            .unwrap();
+            match case {
+                DeliveryCase::Idle | DeliveryCase::Accept => {
+                    let reply = result.unwrap();
+                    let ready = matches!(case, DeliveryCase::Accept);
+                    assert!(reply.ok);
+                    assert_eq!(reply.ready(), Some(ready));
+                    assert_eq!(printed.load(Ordering::Acquire), ready);
+                    let serialized = serde_json::to_value(reply).unwrap();
+                    assert_eq!(serialized["ready"], ready);
+                    assert!(serialized.get("delivery").is_none());
+                    if ready {
+                        assert_eq!(serialized["text"], "");
+                    }
+                }
+                _ => {
+                    if let Ok(reply) = result {
+                        assert!(!reply.ok, "{case:?}");
+                        assert_eq!(reply.ready(), None);
+                    }
+                }
+            }
+            timeout(Duration::from_secs(5), peer)
+                .await
+                .unwrap()
+                .unwrap();
         }
     }
 

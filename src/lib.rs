@@ -41,6 +41,7 @@ pub const FEATURES: &[&str] = &[
     "artifact-download-unavailable",
     "artifact-metadata",
     "named-waiter-status",
+    "named-wait-result",
     "named-delivery",
     "named-delivery-receipts",
     "named-show",

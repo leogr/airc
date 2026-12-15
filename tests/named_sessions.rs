@@ -292,7 +292,7 @@ fn require_cli_success(output: Output, phase: Phase, elapsed: Duration) -> Strin
         .unwrap_or_else(|_| panic!("{} returned invalid UTF-8", phase.describe(elapsed)))
 }
 
-fn cli_failure(output: &Output, phase: Phase, elapsed: Duration) -> String {
+fn safe_stdout_prefix(output: &Output) -> &'static str {
     // Print only fixed diagnostic prefixes. The rest can include paths, arguments
     // or participant text, even when the line starts with a recognizable error.
     const SAFE_STDOUT_PREFIXES: &[&str] = &[
@@ -306,6 +306,35 @@ fn cli_failure(output: &Output, phase: Phase, elapsed: Duration) -> String {
         "! IRC disconnected;",
         "! connect failed:",
     ];
+    SAFE_STDOUT_PREFIXES
+        .iter()
+        .copied()
+        .find(|prefix| output.stdout.starts_with(prefix.as_bytes()))
+        .unwrap_or("<redacted>")
+}
+
+#[track_caller]
+fn assert_exit(output: &Output, code: i32) {
+    assert_eq!(
+        output.status.code(),
+        Some(code),
+        "unexpected CLI status {}; stdout prefix: {}",
+        output.status,
+        safe_stdout_prefix(output)
+    );
+}
+
+#[track_caller]
+fn assert_idle(output: &Output) {
+    assert_exit(output, 5);
+    assert!(
+        output.stdout == b"! wait timed out; no events consumed\n",
+        "invalid idle output; stdout prefix: {}",
+        safe_stdout_prefix(output)
+    );
+}
+
+fn cli_failure(output: &Output, phase: Phase, elapsed: Duration) -> String {
     const OWNER_LOCK_DEADLINE: &[u8] =
         b"! disconnect requested but worker has not exited; inspect status: deadline has elapsed";
     let category =
@@ -316,11 +345,7 @@ fn cli_failure(output: &Output, phase: Phase, elapsed: Duration) -> String {
         } else {
             "unexpected nonzero response"
         };
-    let prefix = SAFE_STDOUT_PREFIXES
-        .iter()
-        .copied()
-        .find(|prefix| output.stdout.starts_with(prefix.as_bytes()))
-        .unwrap_or("<redacted>");
+    let prefix = safe_stdout_prefix(output);
     format!(
         "{}: {category} ({}); stdout prefix: {prefix}",
         phase.describe(elapsed),
@@ -621,18 +646,92 @@ async fn blocked_wait(f: &Fixture) -> BufReader<UnixStream> {
     timeout(Duration::from_secs(5), async {
         loop {
             let probe = f.cli(&["wait", "trial", "--timeout", "0"]).await;
-            let text = String::from_utf8_lossy(&probe.stdout);
-            assert!(!probe.status.success(), "{text}");
-            if text.contains("another waiter") {
+            if probe.status.code() == Some(1) {
+                assert!(
+                    probe.stdout.starts_with(b"! another waiter is active;"),
+                    "{}",
+                    safe_stdout_prefix(&probe)
+                );
                 break;
             }
-            assert!(text.contains("wait timed out"), "{text}");
+            assert_idle(&probe);
             tokio::task::yield_now().await;
         }
     })
     .await
     .unwrap();
     socket
+}
+
+#[tokio::test]
+async fn wait_reports_a_normal_failure_if_its_stdout_is_closed() {
+    let fixture = Fixture::new();
+    let server = fixture.start().await;
+    fixture.connect(&server).await;
+    fixture.ok(&["read", "trial"]).await;
+    let invalid_root = fixture.dir.path().join("not-a-directory");
+    std::fs::write(&invalid_root, b"").unwrap();
+    for root in [&fixture.root, &invalid_root] {
+        for delivery in [false, true] {
+            let (read, write) = std::io::pipe().unwrap();
+            drop(read);
+            let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_airc"));
+            command
+                .arg("--state-dir")
+                .arg(root)
+                .args(["wait", "trial", "--timeout", "0"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::from(write))
+                .kill_on_drop(true);
+            if delivery {
+                command.arg("--deliver");
+            }
+            let status = timeout(CLI_BUDGET, command.status())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                status.code(),
+                Some(1),
+                "root valid: {}, deliver: {delivery}",
+                root == &fixture.root
+            );
+        }
+    }
+    fixture.ok(&["disconnect", "trial"]).await;
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn named_wait_preserves_usage_help_and_runtime_error_exits() {
+    let fixture = Fixture::new();
+    for deliver in [false, true] {
+        let mut args = vec!["wait", "trial"];
+        if deliver {
+            args.push("--deliver");
+        }
+        let base = args.len();
+        args.push("--help");
+        let help = fixture.cli(&args).await;
+        assert_exit(&help, 0);
+        let words = text(&help).split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(words.contains("5 on idle timeout"));
+        args.truncate(base);
+        args.extend(["--timeout", "not-a-number"]);
+        assert_exit(&fixture.cli(&args).await, 2);
+        args.truncate(base);
+        args.extend(["--timeout", "0"]);
+        assert_exit(&fixture.cli(&args).await, 1);
+    }
+    let status = fixture
+        .cli(&["wait", "trial", "--deliver", "--max-bytes", "1"])
+        .await;
+    assert_exit(&status, 1);
+    let status = fixture
+        .cli(&["wait", "trial", "--timeout", "18446744073709551615"])
+        .await;
+    assert_exit(&status, 1);
+    assert!(text(&status).contains("wait timeout is too large"));
 }
 
 #[tokio::test]
@@ -643,8 +742,7 @@ async fn wait_is_non_consuming_ignores_typing_and_preserves_last_read() {
     f.connect(&server).await;
     let initial = f.ok(&["read", "trial"]).await;
     let idle = f.cli(&["wait", "trial", "--timeout", "0"]).await;
-    assert!(!idle.status.success());
-    assert!(String::from_utf8_lossy(&idle.stdout).contains("wait timed out"));
+    assert_idle(&idle);
     assert_eq!(f.ok(&["read", "trial", "--again"]).await, initial);
 
     let mut waiting = blocked_wait(&f).await;
@@ -679,12 +777,7 @@ async fn wait_is_non_consuming_ignores_typing_and_preserves_last_read() {
     }
     let messages = f.ok(&["read", "trial"]).await;
     assert_eq!(messages.matches("wake without consuming me").count(), 1);
-    assert!(
-        !f.cli(&["wait", "trial", "--timeout", "1"])
-            .await
-            .status
-            .success()
-    );
+    assert_idle(&f.cli(&["wait", "trial", "--timeout", "1"]).await);
     assert_eq!(f.ok(&["read", "trial", "--again"]).await, messages);
     server.shutdown().await.unwrap();
 }
@@ -720,11 +813,16 @@ async fn canceled_wait_releases_its_slot_and_shutdown_wakes_waiter() {
     timeout(Duration::from_secs(5), async {
         loop {
             let probe = f.cli(&["wait", "trial", "--timeout", "0"]).await;
-            let text = String::from_utf8_lossy(&probe.stdout);
-            if text.contains("wait timed out") {
+            if probe.status.code() == Some(5) {
+                assert_idle(&probe);
                 break;
             }
-            assert!(text.contains("another waiter"), "{text}");
+            assert_exit(&probe, 1);
+            assert!(
+                probe.stdout.starts_with(b"! another waiter is active;"),
+                "{}",
+                safe_stdout_prefix(&probe)
+            );
             tokio::task::yield_now().await;
         }
     })
@@ -741,7 +839,7 @@ async fn canceled_wait_releases_its_slot_and_shutdown_wakes_waiter() {
         .unwrap();
     assert!(line.contains("explicitly disconnected"), "{line}");
     let stopped = f.cli(&["wait", "trial"]).await;
-    assert!(!stopped.status.success());
+    assert_exit(&stopped, 1);
     assert!(String::from_utf8_lossy(&stopped.stdout).contains("is stopped"));
     server.shutdown().await.unwrap();
 }
@@ -857,11 +955,7 @@ async fn catchup_counts_initial_history_without_a_departure_and_stays_quiet_with
             "0",
         ])
         .await;
-    assert!(
-        !quiet.status.success() && text(&quiet).contains("wait timed out"),
-        "{}",
-        text(&quiet)
-    );
+    assert_idle(&quiet);
     f.ok(&["disconnect", "trial"]).await;
     server.shutdown().await.unwrap();
 }
@@ -1874,11 +1968,7 @@ async fn wake_classes_keep_routine_events_quiet_and_reads_win_over_waiters() {
     let quiet = f
         .cli(&["wait", "trial", "--timeout", "4", "--wake", "mentions"])
         .await;
-    assert!(
-        String::from_utf8_lossy(&quiet.stdout).contains("wait timed out"),
-        "{}",
-        String::from_utf8_lossy(&quiet.stdout)
-    );
+    assert_idle(&quiet);
     // An explicit mention wakes it once the burst settles.
     send(&mut human, "@alice please review").await;
     let started = Instant::now();
@@ -1898,7 +1988,7 @@ async fn wake_classes_keep_routine_events_quiet_and_reads_win_over_waiters() {
     let other = client::connect(&f.client(&server, "human")).await;
     drop(other);
     let quiet = f.cli(&["wait", "trial", "--timeout", "3"]).await;
-    assert!(String::from_utf8_lossy(&quiet.stdout).contains("wait timed out"));
+    assert_idle(&quiet);
     f.ok(&["read", "trial"]).await;
     // A waiting reader consumes the event first; the waiter must not fire.
     let read = f.cli_in("read ahead of waiter", &["read", "trial", "--wait", "10"]);
@@ -1942,11 +2032,7 @@ async fn wake_classes_keep_routine_events_quiet_and_reads_win_over_waiters() {
         )
     );
     let wait = wait.await;
-    assert!(
-        !wait.status.success() && text(&wait).starts_with("! wait timed out; no events consumed"),
-        "stale wake: {}",
-        text(&wait)
-    );
+    assert_idle(&wait);
     f.ok_in(
         "disconnect after reader and waiter",
         &["disconnect", "trial"],
@@ -2033,11 +2119,7 @@ async fn system_local_named_wakes_like_any_system_record_and_never_on_replay() {
     let quiet = f
         .cli(&["wait", "trial", "--wake", "mentions", "--timeout", "0"])
         .await;
-    assert!(
-        stdout(&quiet).contains("wait timed out"),
-        "{}",
-        stdout(&quiet)
-    );
+    assert_idle(&quiet);
     let read = f.ok(&["read", "trial"]).await;
     assert!(
         read.contains(&format!("#work System [error]: {quota_text}")),
@@ -2121,11 +2203,7 @@ async fn system_local_named_wakes_like_any_system_record_and_never_on_replay() {
             "0",
         ])
         .await;
-    assert!(
-        !quiet.status.success() && text(&quiet).contains("wait timed out"),
-        "{}",
-        text(&quiet)
-    );
+    assert_idle(&quiet);
     let read = f.ok(&["read", "trial"]).await;
     assert!(read.contains("history"), "{read}");
     assert!(
@@ -2322,7 +2400,7 @@ async fn system_only_quiet_recovery_saves_v5_even_without_a_summary() {
                 "0",
             ])
             .await;
-        assert!(text(&reply).contains("wait timed out"), "{}", text(&reply));
+        assert_idle(&reply);
     }
     let history = f.ok(&["read", "peer"]).await;
     assert!(
@@ -2380,8 +2458,9 @@ async fn system_wrong_prefix_stops_before_following_frames_in_startup_and_steady
                 post_system(&socket, "trigger the prefix fixture").await;
             };
             let (wake, ()) = tokio::join!(wait, publish);
+            assert_exit(&wake, 1);
             assert!(
-                !wake.status.success() && text(&wake).contains("GAP: invalid SYSTEM server prefix"),
+                text(&wake).contains("GAP: invalid SYSTEM server prefix"),
                 "{}",
                 text(&wake)
             );
@@ -2470,6 +2549,7 @@ async fn system_recovery_delivery(wake: &str, late: bool, restart_pending: bool)
                 "0",
             ])
             .await;
+        assert_exit(&refused, 1);
         assert!(
             text(&refused).contains(&format!("delivery {pending} pending")),
             "{}",
@@ -2546,11 +2626,7 @@ async fn system_recovery_delivery(wake: &str, late: bool, restart_pending: bool)
             "0",
         ])
         .await;
-    assert!(
-        text(&drained).contains("wait timed out"),
-        "{}",
-        text(&drained)
-    );
+    assert_idle(&drained);
     f.ok(&["disconnect", "trial"]).await;
     server.shutdown().await.unwrap();
 }
@@ -2619,11 +2695,7 @@ async fn system_named_wakes_messages_and_explicit_mentions() {
     let quiet = f
         .cli(&["wait", "trial", "--wake", "mentions", "--timeout", "0"])
         .await;
-    assert!(
-        stdout(&quiet).contains("wait timed out"),
-        "{}",
-        stdout(&quiet)
-    );
+    assert_idle(&quiet);
     let read = f.ok(&["read", "trial"]).await;
     assert!(
         read.contains("#work System [info]: Worker restarted"),
@@ -2665,7 +2737,7 @@ async fn presence_wake_preserves_self_confirmation_and_notifies_peers() {
     let output = f
         .cli(&["wait", "trial", "--wake", "mentions", "--timeout", "0"])
         .await;
-    assert!(!output.status.success());
+    assert_idle(&output);
     human
         .outbound
         .send(vec![Message::new("WHO", ["#work"])])
@@ -2704,7 +2776,7 @@ async fn presence_wake_preserves_self_confirmation_and_notifies_peers() {
     let quiet = f
         .cli(&["wait", "trial", "--wake", "mentions", "--timeout", "0"])
         .await;
-    assert!(String::from_utf8_lossy(&quiet.stdout).contains("wait timed out"));
+    assert_idle(&quiet);
     let text = f.ok(&["read", "trial", "--wait", "2"]).await;
     assert!(
         text.contains("AWAY human!human@airc explicit peer claim"),
@@ -2739,7 +2811,7 @@ async fn presence_wake_topics_distinguish_changes_from_acks() {
     let idle = f
         .cli(&["wait", "trial", "--deliver", "--timeout", "0"])
         .await;
-    assert!(text(&idle).contains("wait timed out"));
+    assert_idle(&idle);
 
     for (topic, change) in [
         ("@alice new goal", true),
@@ -2768,11 +2840,7 @@ async fn presence_wake_topics_distinguish_changes_from_acks() {
                 "0",
             ])
             .await;
-        assert!(
-            !quiet.status.success() && text(&quiet).contains("wait timed out"),
-            "{}",
-            text(&quiet)
-        );
+        assert_idle(&quiet);
         let wake = f
             .cli(&[
                 "wait",
@@ -2793,11 +2861,7 @@ async fn presence_wake_topics_distinguish_changes_from_acks() {
             };
             assert!(text(&wake).contains(&format!("! TOPIC human!human@airc #work {expected}")));
         } else {
-            assert!(
-                !wake.status.success() && text(&wake).contains("wait timed out"),
-                "{}",
-                text(&wake)
-            );
+            assert_idle(&wake);
         }
     }
     f.ok(&["disconnect", "trial"]).await;
@@ -3714,11 +3778,7 @@ async fn wait_deliver_prints_only_mentions_and_manual_reads_never_steal() {
     let idle = f
         .cli(&["wait", "trial", "--deliver", "--timeout", "0"])
         .await;
-    assert!(
-        !idle.status.success() && text(&idle).contains("wait timed out"),
-        "{}",
-        text(&idle)
-    );
+    assert_idle(&idle);
     send(&mut human, "routine chatter").await;
     send(&mut human, "@alice please review").await;
     // A manual read takes the read cursor only.
@@ -3776,7 +3836,7 @@ async fn wait_deliver_prints_only_mentions_and_manual_reads_never_steal() {
             "0",
         ])
         .await;
-    assert!(text(&again).contains("wait timed out"), "{}", text(&again));
+    assert_idle(&again);
     assert!(f.ok(&["read", "trial"]).await.contains("No new events"));
     assert!(
         f.ok(&["status", "trial"])
@@ -3808,7 +3868,7 @@ async fn failed_sinks_leave_one_pending_batch_until_explicit_id_bound_recovery()
             "--".into(),
             "sh".into(),
             "-c".into(),
-            "cat > \"$0\"; echo boom >&2; exit 7".into(),
+            "cat > \"$0\"; echo boom >&2; exit 5".into(),
             path.to_str().unwrap().into(),
         ]
     };
@@ -3830,12 +3890,13 @@ async fn failed_sinks_leave_one_pending_batch_until_explicit_id_bound_recovery()
         send(&mut human, "@alice first").await;
     };
     let (failed, ()) = tokio::join!(subscriber, mention);
+    assert_exit(&failed, 1);
     let batch = std::fs::read_to_string(&out).unwrap();
     let id = delivery_id(&batch);
     let failed = text(&failed);
     assert!(
         failed.contains(&format!(
-            "delivery {id} not accepted: adapter exited with exit status: 7; adapter stderr: boom"
+            "delivery {id} not accepted: adapter exited with exit status: 5; adapter stderr: boom"
         )) && failed.contains(&format!("--retry-pending {id}"))
             && failed.contains("Nothing was replayed."),
         "{failed}"
@@ -4146,6 +4207,7 @@ async fn subscribe_feeds_each_batch_to_its_adapter_and_owns_the_single_consumer_
     let second = f
         .cli(&["wait", "trial", "--deliver", "--timeout", "0"])
         .await;
+    assert_exit(&second, 1);
     assert!(
         text(&second).contains("delivery consumer active since"),
         "{}",
@@ -4215,7 +4277,7 @@ async fn subscribe_feeds_each_batch_to_its_adapter_and_owns_the_single_consumer_
             "0",
         ])
         .await;
-    assert!(text(&idle).contains("wait timed out"), "{}", text(&idle));
+    assert_idle(&idle);
     // A disconnect ends a subscriber visibly and accepts nothing.
     let lingering = tokio::process::Command::new(env!("CARGO_BIN_EXE_airc"))
         .arg("--state-dir")
@@ -4833,7 +4895,7 @@ async fn receipt_holds_batch_events_until_the_exact_report() {
             "4",
         ])
         .await;
-    assert!(text(&held).contains("wait timed out"), "{}", text(&held));
+    assert_idle(&held);
     f.ok(&["disconnect", "trial"]).await;
     f.connect(&server).await;
     assert!(
@@ -6709,5 +6771,122 @@ mod harness_regressions {
             "connected; alice(alice)\nhistory #work after=msgid=12345678\nwaiter: none",
             checkpoint
         ));
+    }
+}
+
+#[tokio::test]
+async fn renewal_distinguishes_matching_refusal_text_and_accepts_one_raw_batch() {
+    async fn request(socket: &mut BufReader<UnixStream>, expected: &str) -> serde_json::Value {
+        let wire = read_line(socket, 16384).await.unwrap().unwrap();
+        let request: serde_json::Value = serde_json::from_str(&wire).unwrap();
+        assert_eq!(request["version"], 2);
+        let operation = &request["operation"];
+        assert_eq!(operation["op"], expected);
+        operation.clone()
+    }
+
+    async fn respond(socket: &mut BufReader<UnixStream>, response: serde_json::Value) {
+        socket
+            .get_mut()
+            .write_all(format!("{response}\n").as_bytes())
+            .await
+            .unwrap();
+    }
+
+    const ID: &str = "00000000-0000-4000-8000-000000000001";
+    const IDLE: &str = "! wait timed out; no events consumed\n";
+    let batch = format!("[airc id={ID} session=trial]\nraw batch\n");
+    for (delivery, accept) in [(false, false), (true, false), (true, true)] {
+        let fixture = Fixture::new();
+        let session = fixture.root.join("trial");
+        for directory in [&fixture.root, &session] {
+            std::fs::create_dir(directory).unwrap();
+            std::fs::set_permissions(directory, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let listener = tokio::net::UnixListener::bind(session.join("client.sock")).unwrap();
+        let permit_accept = tokio::sync::Notify::new();
+        let accepted = tokio::sync::Notify::new();
+        let worker = async {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut socket = BufReader::new(socket);
+            let op = if delivery {
+                let registration = request(&mut socket, "consume").await;
+                assert_eq!(registration["kind"], "wait");
+                respond(&mut socket, json!({"version": 2, "ok": true, "text": ""})).await;
+                "deliver"
+            } else {
+                "wait"
+            };
+            assert!(request(&mut socket, op).await["wait"].as_u64().unwrap() > 0);
+            respond(
+                &mut socket,
+                json!({"version": 2, "ok": true, "ready": false, "text": ""}),
+            )
+            .await;
+            if !delivery {
+                assert!(read_line(&mut socket, 16384).await.unwrap().is_none());
+                let (next, _) = listener.accept().await.unwrap();
+                socket = BufReader::new(next);
+            }
+            assert!(request(&mut socket, op).await["wait"].as_u64().unwrap() > 0);
+            if accept {
+                respond(
+                    &mut socket,
+                    json!({
+                        "version": 2, "ok": true, "ready": true, "delivery": ID, "text": batch,
+                    }),
+                )
+                .await;
+                assert_eq!(request(&mut socket, "accept").await["id"], ID);
+                accepted.notify_one();
+                permit_accept.notified().await;
+                respond(&mut socket, json!({"version": 2, "ok": true, "text": ""})).await;
+            } else {
+                respond(
+                    &mut socket,
+                    json!({"version": 2, "ok": false, "text": IDLE}),
+                )
+                .await;
+            }
+            // No third wait, extra Accept or replay is sent on the held socket.
+            assert!(read_line(&mut socket, 16384).await.unwrap().is_none());
+        };
+        let cli = async {
+            let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_airc"));
+            command
+                .arg("--state-dir")
+                .arg(&fixture.root)
+                .args(["wait", "trial", "--timeout", "8"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .kill_on_drop(true);
+            if delivery {
+                command.arg("--deliver");
+            }
+            let mut child = command.spawn().unwrap();
+            let mut stdout = BufReader::new(child.stdout.take().unwrap());
+            if accept {
+                let header = read_line(&mut stdout, 16384).await.unwrap().unwrap();
+                let body = read_line(&mut stdout, 16384).await.unwrap().unwrap();
+                assert_eq!(format!("{header}{body}"), batch);
+                accepted.notified().await;
+                permit_accept.notify_one();
+            } else {
+                assert_eq!(
+                    read_line(&mut stdout, 16384).await.unwrap().as_deref(),
+                    Some(IDLE)
+                );
+            }
+            assert!(read_line(&mut stdout, 16384).await.unwrap().is_none());
+            assert_eq!(
+                child.wait().await.unwrap().code(),
+                Some(if accept { 0 } else { 1 })
+            );
+        };
+        timeout(CLI_BUDGET, async { tokio::join!(worker, cli) })
+            .await
+            .unwrap();
+        // Plain wait would use a third connection if it retried the refusal.
+        assert!(timeout(Duration::ZERO, listener.accept()).await.is_err());
     }
 }

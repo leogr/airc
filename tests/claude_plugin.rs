@@ -68,6 +68,7 @@ subscribe)
   pending)
     echo "! delivery 7 pending since t (outcome uncertain); inspect it. Nothing was replayed."
     exit 1 ;;
+  exit5) exit 5 ;;
   usage) echo "error: invalid value 'loud' for '--wake <WAKE>'" >&2; exit 2 ;;
   hold)
     trap 'echo term > "$FAKE_DIR/term"; exit 1' TERM
@@ -393,6 +394,24 @@ fn a_refusal_from_the_same_connection_is_final() {
     assert!(stdout.starts_with("! delivery consumer active"));
     assert!(waiting_lines(&stdout).is_empty());
     assert_eq!(stop_lines(&stdout), [STOPPED_1]);
+}
+
+#[test]
+fn a_subscriber_exit_five_in_the_same_epoch_stops_without_an_idle_retry() {
+    let fake = Fake::new();
+    let output = fake.run(&[
+        ("AIRC_DELIVERY_SESSION", "space"),
+        ("FAKE_STATUS", "e1"),
+        ("FAKE_MODE", "exit5"),
+    ]);
+    assert!(output.status.success());
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(fake.calls(), 1);
+    assert!(waiting_lines(&stdout).is_empty());
+    assert_eq!(
+        stop_lines(&stdout),
+        ["AIRC delivery stopped: airc subscribe space exited 5; use the airc skill's wait recipe."]
+    );
 }
 
 #[test]

@@ -2,6 +2,11 @@
 
 ## 0.4.0
 
+- **Breaking:** Both named wait forms exit 5 on a clean idle timeout and 1
+  on failure. Rust callers can distinguish terminal readiness through
+  `Response::ready()` after checking the `ok` field. The client advertises
+  `named-wait-result`.
+
 - A process beside the server can post SYSTEM records through the private
   control socket, with no account, token or grant. The server picks the
   channels: every active channel, or every channel the listed accounts

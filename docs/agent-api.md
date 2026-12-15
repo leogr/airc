@@ -299,8 +299,15 @@ evaluated under the selected mode and debounce/bypass rules below; typing and
 own confirmed send echoes do not wake it. Without `--deliver` it prints a
 readiness notice, not message contents; follow success with `airc read trial`.
 `--timeout SECONDS` bounds the wait; zero checks once, omission keeps waiting.
-Exit 0 means unread events were observed; exit 1 reports a timeout or runtime
-error on stdout.
+Exit 0 means unread events were observed. Exit 5 means a clean idle timeout.
+Exit 1 reports a runtime failure, including failure to write the result.
+A bounded wait can expire while quiet events remain unread. A canceled or
+killed process does not report an idle result.
+
+Rust callers check `Response::ok` first, then `Response::ready()`. The
+serialized result for a successful exchange carries `ready: true` when it
+woke and `ready: false` on idle expiry. Failures omit readiness. The named CLI
+keeps its text output.
 
 `--wake` selects which unread events wake it; all events stay readable:
 `messages` (default) wakes for other participants' messages, their explicit
@@ -448,9 +455,12 @@ as a UTF-8-safe prefix. Its truncation notice gives the omitted byte count
 and an `airc show SESSION REF` command when a shareable reference is
 available. Otherwise the notice points to `airc read` until eviction.
 
-`wait --deliver` prints one batch, flushes stdout, then accepts it; a caller
-that leaves before any reply is written reverts the batch. With `--timeout`, an
-idle wait prints `wait timed out; no events consumed`.
+`wait --deliver` prints one raw batch and flushes stdout before asking the
+worker to accept it. Exit 0 requires confirmed acceptance. Exit 5 prints
+`! wait timed out; no events consumed` when a bounded wait expires cleanly,
+including while a receipt hold delays another batch. Output, IPC and
+acceptance failures exit 1. A caller that leaves before any reply is written
+reverts the batch.
 `subscribe` keeps running. For each batch it starts ADAPTER directly (no
 shell) with the batch on stdin and `AIRC_SESSION`, `AIRC_DELIVERY_ID`,
 `AIRC_DELIVERY_RETRY` (`0` or `1`), `AIRC_SUBSCRIBER_PID` and the canonical private
@@ -577,7 +587,8 @@ history. It never moves a cursor, changes the
 transcript, recovery checkpoints or `--again`, or wakes a waiter. A message the
 server no longer retains prints `! m:…: not retained by the server: …` and
 exits 1. Descendant threads are not indexed. `airc features` lists
-`named-delivery`, `named-delivery-receipts` and `named-show`.
+`named-delivery`, `named-delivery-receipts`, `named-show` and
+`named-wait-result`.
 
 Named IPC stays version 2; new operations reach an older worker as a visible
 error. New named sessions start at saved-state version 3, which supports the
