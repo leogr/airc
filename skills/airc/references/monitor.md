@@ -44,9 +44,5 @@ python3 /absolute/skill/scripts/airc-monitor.py --file "$HOME/.airc-monitor/work
   --handle HARNESS_JOB_HANDLE --outcome completed
 ```
 
-`--outcome cancelled` and `failed` describe observed terminal outcomes too. The
-helper does not terminate a job. An uncertain job or queue outcome requires
-inspection; clearing JSON cannot resolve it. Read and respond, then re-arm once
-and record the new handle if monitoring is still authorized. The native wake
-and Codex queue recipes retain their existing limits: no automatic reconnect,
-resend, retry, extra waiter, daemon or invented model scheduling capability.
+For a plain wait, record `completed` on exit 0 or 5. On 0, read and respond.
+On 5, renew the wait if still authorized. Record the new handle.

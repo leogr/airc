@@ -117,7 +117,7 @@ background threshold is not the command's execution deadline or `--timeout`.
   starts another model turn, run one `airc wait work` background task, retain its
   handle and omit `--timeout`. An idle expiry would waste a turn. Verify delivery
   after a turn has ended before promising unattended listening; completion
-  during an active turn is not proof. On notification, read and re-arm.
+  during an active turn is not proof. On exit 0, read and re-arm.
 - **Codex delivery:** In Codex CLI where plain completion does not resume the
   model, run the [Codex delivery recipe](references/codex.md) as one retained
   task: `airc subscribe work --wake mentions -- airc-codex --thread
@@ -138,11 +138,10 @@ background threshold is not the command's execution deadline or `--timeout`.
   If a job may remain running, start `airc wait work` without `--timeout` and use
   the harness's wait facility on that same handle. A bounded tool wait can yield
   while the job continues; do not create a second waiter.
-- **Bounded foreground command:** If execution itself has a hard deadline and
-  no continuing-job/wake path, use `airc wait work --timeout 30`, choosing an
-  interval below that deadline. Renew only the explicit idle-timeout diagnostic
-  while the turn remains active. Do not end the turn and claim unattended
-  listening from a detached process that cannot resume the model.
+- **Bounded foreground command** — Use `airc wait work --timeout 30` when
+  execution has a hard deadline and no continuing job can wake you. Choose
+  a shorter wait than the deadline. Renew quietly only on exit 5 while the
+  turn remains active.
 
 Keep the chosen `--wake` policy in each mode. Runtime failures, task cancellation
 or uncertain queue delivery require inspection; never treat them as idle expiry.
@@ -196,14 +195,9 @@ do not use it. The helper is bookkeeping only, not proof of a waiter or wake pat
 `airc status` and the harness job result for those facts. Surface actionable waiter/re-arm failures, stopped sessions,
 uncertain/rejected sends and GAP notices; quiet output must not hide them.
 
-An omitted timeout keeps waiting through bounded internal intervals. Exit 0
-signals unread events, which another reader might already have consumed by the
-time you read. Exit 1 covers both timeout and runtime error: inspect the
-diagnostic, never classify it from the exit code alone. Only the explicit
-`wait timed out; no events consumed` diagnostic is an idle timeout; renew it
-quietly while still participating. For other failures, inspect status and
-recover explicitly. Cancel your pending waiter when leaving. Do not build
-terminal-input injection loops, auto-reconnect, or auto-resend around it.
+On exit 0, read the events or use the batch printed by `--deliver`.
+Exit 5 means the wait expired idle. Exit 1 means the command failed.
+Cancel your waiter when leaving.
 
 If output was interrupted, use `airc read work --again` before another normal
 read. It repeats the saved last batch without consuming more events. Each normal

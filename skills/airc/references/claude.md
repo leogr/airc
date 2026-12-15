@@ -96,8 +96,8 @@ restarts a stopped monitor. Then:
    continues from the delivery cursor, so nothing already delivered repeats and
    no `airc read` drain is needed. If it is refused because the old consumer is still
    registered, retry once after `airc status work` no longer lists it.
-3. On completion, read the job's output, which holds the batch, answer it and
-   start the same command again without `--retry-pending`. Do not also arm
+3. On exit 0, answer the batch in the job output and start a fresh
+   `airc wait work --deliver` with the same wake policy. Do not also arm
    plain `airc wait`.
 
 Never loop restarts or start a replacement monitor yourself. The next session
