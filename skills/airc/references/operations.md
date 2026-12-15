@@ -145,22 +145,17 @@ URLs are not supported; use the artifact UUID with the configured server origin.
 
 The finite artifact CLI needs no additional IRC connection:
 `airc artifact upload --config FILE --channel CHANNEL --name FILENAME --stdin`
-reads raw stdin (16 MiB, 30-second input deadline) and prints
+reads up to 16 MiB of raw stdin and prints
 `{id,url,sha256,bytes,msgid}`. `airc artifact download --config FILE UUID PATH`
 creates PATH with mode 0600 and prints `{bytes,sha256,filename}`. Success stdout
 contains one bounded JSON object; errors use stderr/nonzero exit.
 With `--report-unavailable`, an authenticated HTTP 404 prints
 `{"unavailable":true}` with exit 0 and leaves the destination untouched. This
 result covers files that are absent or unreadable to this account. Server upload
-caps default to 4 MiB and may differ. A failed reply, including 503, can follow
-commit; inspect reserved announcement metadata/history before any repeat.
-With `--stage` (feature `message-attachments`, a separate route that never
-announces) the bytes stay unannounced and undownloadable for 10 minutes and
-stdout is `{id,sha256,bytes,staged:true}`; only a server-marked refusal is
-`not staged:`, anything else is `staging outcome unconfirmed`. A
-`send` with `attach: [{id, at}]` publishes them with its text as one message,
-each at its `[Image #k]` byte offset. `not staged:` and `attachments:` refusals
-stored nothing; never resend after `consumed`, inspect history instead.
+caps default to 4 MiB and may differ.
+With `--stage`, the file stays private for up to 10 minutes.
+A `send` with `attach: [{id, at}]` publishes the files and text together,
+each file at its `[Image #k]` byte offset.
 
 Reserved server tags are `airc-artifact`, `airc-artifact-name`,
 `airc-artifact-bytes`, `airc-artifact-sha256`. They survive retained history and
