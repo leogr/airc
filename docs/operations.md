@@ -108,6 +108,8 @@ events. `system-messages` covers scoped publication, opted-in history and
 typed JSONL v2 SYSTEM records. `system-local` covers the control socket's
 `system_publish` request and the `origin` of typed JSONL v2 SYSTEM records.
 `system-local-channels` covers the explicit channel selector on that socket.
+`system-local-joined-account` covers the selector for one account's current
+readable joins.
 `system-single-delivery` covers shared publication IDs and negotiated
 channel routing. Older readers of SYSTEM get only their first visible
 channel live and can fetch other joined channels' history. The live control status includes the same implemented
@@ -149,7 +151,7 @@ one line capped at 1 MiB and then closed, with a ten-second connection deadline:
   Kick details stop at 1024 entries; `kicked_count` is the exact count and
   `kicked_truncated` says whether details were omitted. Applied state proof and
   the connection-bounded `disconnected` account list are not truncated.
-- `{"op":"system_publish","version":1,"source":"yoloctl","kind":"yoloctl.activity","severity":"error","text":"box start qa-1 failed (exit 2)","data":{"operation":"…"},"to":{"accounts":["alice"]}}`
+- `{"op":"system_publish","version":1,"source":"yoloctl","kind":"yoloctl.activity","severity":"error","text":"box start qa-1 failed (exit 2)","data":{"operation":"…"},"to":{"joined_account":"alice"}}`
   posts a SYSTEM publication to the destination channels. `kind`, `severity`,
   `text` and the optional `data` object follow the [envelope rules](protocol.md#system-messages)
   of the IRC path. Omit `data` for none; a supplied `data`, `null` included,
@@ -162,12 +164,20 @@ one line capped at 1 MiB and then closed, with a ten-second connection deadline:
   | --- | --- |
   | `{"all":true}` | Every active channel, including channels with no joined sessions. |
   | `{"accounts":[…]}` | Every active channel whose configured members include a listed account, including offline accounts. List distinct canonical configured accounts, with at least one entry and within the request size. |
+  | `{"joined_account":"alice"}` | Each readable active channel joined by a registered session authenticated as the named canonical account. A channel counts once across all of the account's sessions. |
   | `{"channels":[…]}` | Exactly the 1–128 distinct active channels named in the list. Use `#` followed by 1–47 characters from `[a-z0-9_-]`. An active channel with no joined sessions qualifies. |
 
   For `channels`, the server sorts by folded name and preserves configured
   spelling in receipts and frames. Request `#ops` for configured `#Ops`.
   The actor resolves names against the catalog applied when the post runs.
   If a name was recreated, it addresses the replacement channel.
+
+  For `joined_account`, the actor uses the membership in effect when the
+  post runs. A last PART processed first excludes that channel. If the post
+  runs first, the committed row remains visible to authorized readers under
+  the usual history rules. Selection uses account identity and read access.
+  The account's nickname, AWAY state, speaking permissions and negotiated
+  capabilities play no part in selection.
 
   A local SYSTEM post can target an active channel even under `+m` or with
   bans set. An opted-in member who remains joined and retains read access
@@ -187,6 +197,8 @@ one line capped at 1 MiB and then closed, with a ten-second connection deadline:
   selection with no active channels or any unavailable channel in an
   explicit list gives `INVALID_TARGET`. The latter returns
   `SYSTEM target unavailable` for every missing or inactive name.
+  A known account with no readable joined channels gives
+  `NO_JOINED_CHANNELS` before any charge, write or delivery.
   The server resolves the list before charging. Each source
   has its own bucket of two copies per second, bursting to 128, apart from
   account publishers; all share the server's four per second. Each
@@ -196,6 +208,9 @@ one line capped at 1 MiB and then closed, with a ten-second connection deadline:
 
   Check protocol 1 and `system-local` in verified live status before
   sending. Require `system-local-channels` as well for explicit channels.
+  Require `system-local-joined-account` for `joined_account`. A box Activity
+  caller skips the post on `NO_JOINED_CHANNELS` or if the live server lacks
+  that feature.
   Skip the post if the live server lacks the feature. An older daemon
   that supports local posting can refuse the new selector with
   `INVALID_REQUEST`.

@@ -3921,6 +3921,104 @@ mod system_local {
     }
 
     #[tokio::test]
+    async fn joined_account_scopes_live_delivery_and_restarted_history() {
+        const ROUTE: &str = "airc.dev/system-channels";
+        let caps = format!("{CAPS} {ROUTE}");
+        let mut fixture = Fixture::new();
+        let socket = with_control(&mut fixture);
+        let mut ops = channel("#Ops", &["human", "alice", "bob"]);
+        ops.moderated = true;
+        fixture.config.channels = vec![
+            ops,
+            channel("#Build", &["human", "alice"]),
+            channel("#grant", &["human", "alice", "bob"]),
+        ];
+        let server = fixture.start().await;
+        let mut first = Peer::login_as(&server, "alice", "alice-first", None).await;
+        let mut second = Peer::login_as(&server, "alice", "alice-second", None).await;
+        let mut human = Peer::login_caps(&server, "human", Some(&caps)).await;
+        let mut bob = Peer::login_caps(&server, "bob", Some(&caps)).await;
+        for (peer, channels) in [
+            (&mut first, &["#Ops", "#Build"][..]),
+            (&mut second, &["#Ops"][..]),
+            (&mut human, &["#Ops", "#Build", "#grant"][..]),
+            (&mut bob, &["#Ops", "#grant"][..]),
+        ] {
+            for name in channels {
+                peer.send(&format!("JOIN {name}")).await;
+                peer.until("366").await;
+            }
+        }
+        first.send("AWAY :away").await;
+        first.until("306").await;
+        first.send("PRIVMSG #Ops :moderated").await;
+        first.until("404").await;
+
+        let request = post(json!({"joined_account":"alice"}));
+        let published = records(&control(&socket, &request).await);
+        assert_eq!(published.len(), 2);
+        let (target, id) = &published[0];
+        assert_eq!(target, "#Build");
+        assert_eq!(published[1], ("#Ops".to_owned(), id.clone()));
+        for (peer, channel, route) in [
+            (&mut human, "#Build", "#Build,#Ops"),
+            (&mut bob, "#Ops", "#Ops"),
+        ] {
+            let frame = peer.until("SYSTEM").await;
+            assert_eq!(frame.params[0], channel);
+            assert_eq!(frame.tags["msgid"], *id);
+            assert_eq!(frame.tags[ROUTE], route);
+            assert_eq!(frame.tags[ORIGIN], "local");
+            assert_eq!(frame.tags[PUBLISHER], "yoloctl");
+        }
+        for peer in [&mut first, &mut second, &mut human, &mut bob] {
+            no_system_until_pong(peer).await;
+        }
+
+        first.send("PART #Build").await;
+        assert_eq!(first.until("PART").await.params[0], "#Build");
+        let next = records(&control(&socket, &request).await);
+        assert_eq!(next.len(), 1);
+        assert_eq!(next[0].0, "#Ops");
+        assert_ne!(next[0].1, *id);
+        for peer in [&mut human, &mut bob] {
+            let frame = peer.until("SYSTEM").await;
+            assert_eq!(frame.tags["msgid"], next[0].1);
+            assert_eq!(frame.tags[ROUTE], "#Ops");
+            no_system_until_pong(peer).await;
+        }
+
+        drop((first, second, human, bob));
+        server.shutdown().await.unwrap();
+        fixture.config.control_unix = None;
+        let server = fixture.start().await;
+        let mut reader = Peer::login_caps(&server, "human", Some(&caps)).await;
+        for (name, expected) in [
+            ("#Build", &[id.as_str()][..]),
+            ("#Ops", &[id.as_str(), next[0].1.as_str()][..]),
+            ("#grant", &[][..]),
+        ] {
+            reader.send(&format!("JOIN {name}")).await;
+            reader.until("366").await;
+            let page = reader
+                .history(&format!("CHATHISTORY LATEST {name} * 10"))
+                .await;
+            let rows = system_rows(&page);
+            assert_eq!(rows.len(), expected.len(), "{page:?}");
+            for msgid in expected {
+                let frame = rows
+                    .iter()
+                    .find(|frame| frame.tags["msgid"] == *msgid)
+                    .unwrap();
+                assert_eq!(frame.params[0], name);
+                assert_eq!(frame.tags[ORIGIN], "local");
+                assert!(!frame.tags.contains_key(ROUTE));
+            }
+        }
+        server.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
     async fn system_jsonl_expands_a_compact_subset_against_128_confirmed_joins() {
         compact_channel_post(Some(63)).await;
     }
@@ -4248,6 +4346,11 @@ mod system_local {
             (with("data", json!([1])), "INVALID_REQUEST"),
             (post(json!({"accounts":["nobody"]})), "INVALID_TARGET"),
             (post(json!({"accounts":["carol"]})), "INVALID_TARGET"),
+            (post(json!({"joined_account":"nobody"})), "INVALID_TARGET"),
+            (
+                post(json!({"joined_account":"carol"})),
+                "NO_JOINED_CHANNELS",
+            ),
         ];
         for (request, code) in cases {
             let reply = control(&socket, &request).await;
@@ -4272,6 +4375,14 @@ mod system_local {
             json!({"channels":["#work","*"]}),
             json!({"channels":["#work",1]}),
             json!({"channels":["#work"],"accounts":["human"]}),
+            json!({"joined_account":null}),
+            json!({"joined_account":["human"]}),
+            json!({"joined_account":""}),
+            json!({"joined_account":"Human"}),
+            json!({"joined_account":"bad name"}),
+            json!({"joined_account":"human","all":true}),
+            json!({"joined_account":"human","accounts":["human"]}),
+            json!({"joined_account":"human","channels":["#work"]}),
         ] {
             let reply = control(&socket, &post(to.clone())).await;
             assert_eq!(reply["code"], "INVALID_REQUEST", "{to} -> {reply}");
@@ -4292,6 +4403,8 @@ mod system_local {
         for to in [
             r#"{"accounts":["nobody"],"accounts":["alice"]}"#,
             r#"{"all":true,"all":true}"#,
+            r#"{"joined_account":"nobody","joined_account":"human"}"#,
+            r#"{"joined_account":"human","joined_\u0061ccount":"human"}"#,
             r##"{"channels":["#work"],"channels":["#work"]}"##,
             r##"{"channels":["#work","\u0023work"]}"##,
         ] {

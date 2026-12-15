@@ -243,6 +243,37 @@ impl State {
                     .into_iter()
                     .collect()
             }
+            LocalTarget::JoinedAccount(account) => {
+                if !self
+                    .config
+                    .accounts
+                    .iter()
+                    .any(|entry| entry.name == account)
+                {
+                    return control_failure("INVALID_TARGET", "unknown account");
+                }
+                let targets = self
+                    .channels
+                    .iter()
+                    .filter(|(key, channel)| {
+                        self.config.may_read(&account, key)
+                            && channel.members.keys().any(|id| {
+                                self.clients.get(id).is_some_and(|client| {
+                                    client.registered
+                                        && client.account.as_deref() == Some(account.as_str())
+                                })
+                            })
+                    })
+                    .map(|(key, _)| key.clone())
+                    .collect::<Vec<_>>();
+                if targets.is_empty() {
+                    return control_failure(
+                        "NO_JOINED_CHANNELS",
+                        "account has no readable joined channels",
+                    );
+                }
+                targets
+            }
             LocalTarget::Channels(channels) => {
                 if !channels.iter().all(|name| self.channels.contains_key(name)) {
                     return control_failure("INVALID_TARGET", "SYSTEM target unavailable");
@@ -365,6 +396,7 @@ mod tests {
     use super::*;
     use crate::{
         config::{Account, Channel, Limits, token_hash},
+        server::Event,
         store::Store,
     };
     use std::sync::Arc;
@@ -520,6 +552,122 @@ mod tests {
                 [1, 1]
             );
         }
+    }
+
+    #[test]
+    fn joined_account_resolves_in_actor_order_before_charging_each_distinct_channel() {
+        let (mut state, _directory) = state(&["alice"], &[("#A", &["alice"]), ("#z", &["alice"])]);
+        let publish = |state: &mut State, account: &str| {
+            state.local_system_publish(local(
+                "selected",
+                LocalTarget::JoinedAccount(account.into()),
+            ))
+        };
+        let later = Instant::now() + Duration::from_secs(3600);
+        let set_credits = |state: &mut State, shared, own| {
+            state.system_rates.total.credit = shared;
+            state.system_rates.total.updated = later;
+            let mut source = Bucket::new(later, PUBLISHER_RATE);
+            source.credit = own;
+            state.system_rates.local.insert("yoloctl".into(), source);
+        };
+        let credits = |state: &State| {
+            [
+                state.system_rates.total.credit,
+                state.system_rates.local["yoloctl"].credit,
+            ]
+        };
+        let rows = |state: &State| [system_rows(state, "#a"), system_rows(state, "#z")];
+        let empty = serde_json::json!({
+            "ok": false,
+            "code": "NO_JOINED_CHANNELS",
+            "error": "account has no readable joined channels",
+        });
+        set_credits(&mut state, Duration::ZERO, Duration::ZERO);
+        assert_eq!(publish(&mut state, "alice"), empty);
+        assert_eq!(publish(&mut state, "unknown")["code"], "INVALID_TARGET");
+        assert_eq!(credits(&state), [Duration::ZERO; 2]);
+        assert_eq!(rows(&state), [0, 0]);
+
+        let register = |state: &mut State, id, nick: &str| {
+            let (out, wire) = tokio::sync::mpsc::channel(64);
+            let (kill, _) = tokio::sync::watch::channel(false);
+            state.handle(Event::Connect {
+                id,
+                out,
+                queued: Arc::default(),
+                kill,
+            });
+            let nick = format!("NICK {nick}");
+            for line in [
+                "CAP LS 302",
+                "CAP REQ :message-tags server-time batch airc.dev/system-messages",
+                "PASS alice:test",
+                &nick,
+                "USER alice 0 * :Alice",
+                "CAP END",
+            ] {
+                state.handle(Event::Message(id, Message::parse(line).unwrap()));
+            }
+            wire
+        };
+        let mut first = register(&mut state, 1, "alice-first");
+        let mut second = register(&mut state, 2, "alice-second");
+        assert_eq!(publish(&mut state, "alice"), empty);
+        for (id, line) in [(1, "JOIN #a"), (2, "JOIN #a"), (1, "JOIN #z")] {
+            state.handle(Event::Message(id, Message::parse(line).unwrap()));
+        }
+        for wire in [&mut first, &mut second] {
+            while wire.try_recv().is_ok() {}
+        }
+        set_credits(&mut state, BURST, BURST);
+        let first_post = publish(&mut state, "alice");
+        let records = first_post["result"]["records"].as_array().unwrap();
+        assert_eq!(records.len(), 2, "{first_post}");
+        assert_eq!(records[0]["channel"], "#A");
+        assert_eq!(records[1]["channel"], "#z");
+        assert_eq!(credits(&state), [BURST - Duration::from_secs(2); 2]);
+        assert_eq!(rows(&state), [1, 1]);
+        for wire in [&mut first, &mut second] {
+            assert!(wire.try_recv().unwrap().contains(" SYSTEM "));
+            assert!(wire.try_recv().is_err());
+        }
+
+        for (shared, own) in [(1, 2), (2, 1)] {
+            set_credits(
+                &mut state,
+                Duration::from_secs(shared),
+                Duration::from_secs(own),
+            );
+            let before = credits(&state);
+            let reply = publish(&mut state, "alice");
+            assert_eq!(reply["code"], "RATE_LIMITED", "{reply}");
+            assert_eq!(credits(&state), before);
+            assert_eq!(rows(&state), [1, 1]);
+            assert!(first.try_recv().is_err());
+            assert!(second.try_recv().is_err());
+        }
+
+        for part in ["PART #a", "PART #z"] {
+            state.handle(Event::Message(1, Message::parse(part).unwrap()));
+        }
+        set_credits(&mut state, BURST, BURST);
+        let after_part = publish(&mut state, "alice");
+        let records = after_part["result"]["records"].as_array().unwrap();
+        assert_eq!(records.len(), 1, "{after_part}");
+        assert_eq!(records[0]["channel"], "#A");
+        assert_eq!(rows(&state), [2, 1]);
+        state.handle(Event::Disconnect {
+            id: 2,
+            write_timed_out: false,
+        });
+        assert_eq!(publish(&mut state, "alice"), empty);
+        state.handle(Event::Disconnect {
+            id: 1,
+            write_timed_out: false,
+        });
+        assert_eq!(publish(&mut state, "alice"), empty);
+        assert_eq!(rows(&state), [2, 1]);
     }
 
     #[test]

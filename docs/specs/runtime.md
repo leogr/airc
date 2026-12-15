@@ -49,9 +49,12 @@ Startup applies the same intent. A restore applies the exact current ACL before
 accepting a new JOIN.
 [5](#source-5) The actor checks every explicit local SYSTEM destination
 against the applied active catalog. An unavailable name refuses the whole
-post before charging. A control post commits its channel rows under one
-public SYSTEM ID and queues one live delivery per eligible connection
-before replying. A lost reply leaves a committed post in history.
+post before charging. A joined-account post selects the distinct readable
+channels that the account's registered sessions have joined when the actor
+runs the post. A known account with no eligible joins receives
+`NO_JOINED_CHANNELS` before charging. A control post commits its channel
+rows under one public SYSTEM ID and queues one live delivery per eligible
+connection before replying. A lost reply leaves a committed post in history.
 [15](#source-15)
 
 [FACT] Configuration declares accounts and channel access. Random tokens are

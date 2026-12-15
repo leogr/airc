@@ -9,6 +9,9 @@
   explicitly naming 1–128 distinct active channels. Each record carries
   the server tag `airc.dev/system-origin=local`,
   and JSONL v2 SYSTEM events report `origin`. New feature `system-local`.
+- Local SYSTEM posts can select the readable channels an account has
+  currently joined using `to.joined_account`. Control status and both
+  binaries advertise `system-local-joined-account`.
 - Each SYSTEM publication reaches an eligible client connection once and
   uses the same public message ID in every destination channel's history.
   Routing-aware readers receive the list of visible channels. Older readers

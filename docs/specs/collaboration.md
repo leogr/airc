@@ -64,10 +64,11 @@ listeners once and addressed mentions listeners once. [7](#source-7)
 
 [FACT] The server's private control socket authorizes local SYSTEM posting.
 A local post can select all active channels, channels by configured account
-membership, or an explicit list of 1–128 distinct active channels. The actor
-resolves the full explicit list against its applied catalog before accepting
-the post. The server stamps the local origin and returns a receipt with one
-entry per channel. Treat SYSTEM text as event information. [7](#source-7)
+membership, the readable channels currently joined by one account, or an
+explicit list of 1–128 distinct active channels. The actor resolves the
+selection against its applied state before accepting the post. The server
+stamps the local origin and returns a receipt with one entry per channel.
+Treat SYSTEM text as event information. [7](#source-7)
 
 [FACT] Channel moderation and bans restrict member speech. An active channel
 under either mode can receive local SYSTEM posts. Existing opted-in members

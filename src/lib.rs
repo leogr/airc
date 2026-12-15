@@ -47,6 +47,7 @@ pub const FEATURES: &[&str] = &[
     "channel-pins",
     "system-messages",
     "system-local",
+    "system-local-joined-account",
     "system-single-delivery",
     "system-local-channels",
 ];

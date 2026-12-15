@@ -1,6 +1,6 @@
 # SYSTEM messages
 
-Verification: `f064bf0e3ca2c2cb4bf0461290e612579d3ff46d` and accompanying changes.
+Verification: `67aa6056fa637914d1749d14d27c69cac5def5fc` and accompanying changes.
 
 [FACT] The SYSTEM CAP requires message tags, server time and batch.
 The routing CAP also requires SYSTEM. Account posts check their grant at
@@ -14,7 +14,16 @@ offline accounts. `channels` accepts 1–128 distinct canonical names and
 requires every name to be active before charging. After queueing live output,
 the actor returns channel entries in folded order, with configured spelling
 and a shared public ID. Protocol-1 probes and status advertise
-`system-local-channels`. [2](#source-2) [4](#source-4) [22](#source-22)
+`system-local-channels` and `system-local-joined-account`.
+[2](#source-2) [4](#source-4) [22](#source-22)
+
+[FACT] For `joined_account`, the actor selects each readable channel
+containing a registered session of the named account once. A missing
+account gives `INVALID_TARGET`. An empty selection for a known account
+gives `NO_JOINED_CHANNELS` before charging. The actor applies JOIN and PART
+in event order relative to publication. Eligible joined readers can fetch
+committed rows under ordinary history rules. [2](#source-2) [7](#source-7)
+[28](#source-28)
 
 [FACT] Schema 10 adds a nullable shared ID and a partial unique index on it
 and channel. Older rows retain their IDs. New publications have one public
@@ -75,9 +84,9 @@ frame or stored row at any destination. [23](#source-23) [24](#source-24)
 ## Sources
 
 1. <a id="source-1"></a> [src/system.rs](../../src/system.rs#L10-L155) — capability predicates, stamping, budgets and channel encoding; `record` at L318–354 checks the envelope, source and origin.
-2. <a id="source-2"></a> [src/server/core/system.rs](../../src/server/core/system.rs#L82-L361) — `charge`, `system_publish`, `local_system_publish` and `prepare_system`.
+2. <a id="source-2"></a> [src/server/core/system.rs](../../src/server/core/system.rs#L82-L375) — `charge`, `system_publish`, `local_system_publish` and `prepare_system`.
 3. <a id="source-3"></a> [src/server/core.rs](../../src/server/core.rs#L1080-L1164) — resulting CAP validation; `send_frames` at L756–789 filters tags and bounds queues.
-4. <a id="source-4"></a> [src/server/control.rs](../../src/server/control.rs#L182-L242) — `local_publish` parses the v1 envelope and selector. `Request` and `Member` at L31–83 enforce the request shape.
+4. <a id="source-4"></a> [src/server/control.rs](../../src/server/control.rs#L182-L245) — `local_publish` parses the v1 envelope and selector. `Request` and `Member` at L31–83 enforce the request shape.
 5. <a id="source-5"></a> [src/store.rs](../../src/store.rs#L91-L163) — `open` upgrades under exclusive ownership; `commit` at L279–329 guards member and artifact writes.
 6. <a id="source-6"></a> [src/store/system.rs](../../src/store/system.rs#L9-L98) — migrations, shared ID probe, `prune_kind` and `commit_system`.
 7. <a id="source-7"></a> [src/store/history.rs](../../src/store/history.rs#L49-L361) — visibility-sensitive lookup, range and sparse-page projection.
@@ -85,7 +94,7 @@ frame or stored row at any destination. [23](#source-23) [24](#source-24)
 9. <a id="source-9"></a> [src/client.rs](../../src/client.rs#L603-L690) — `SystemInput::observe` validates routing. `open_connection` negotiates the CAP at L262–419 and filters before buffering at L453–462 and L530–542. `frontend_with_system` reports capabilities at L854–872. `Ring::message` emits typed records at L989–1004.
 10. <a id="source-10"></a> [src/agent_session/history.rs](../../src/agent_session/history.rs#L541-L984) — page state, `check_recovery_error`, `recover_inner` and `replay_live`.
 11. <a id="source-11"></a> [src/agent_session/state.rs](../../src/agent_session/state.rs#L711-L808) — checkpoint, rendering and classification methods; `render_system` at L1638–1664.
-12. <a id="source-12"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L3742-L4181) — `system_single_delivery_follows_each_connection_and_current_joins`, `explicit_system_channels_scope_live_delivery_and_restarted_history`, `compact_channel_post`. CAP tests at L309–339.
+12. <a id="source-12"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L3742-L4279) — `system_single_delivery_follows_each_connection_and_current_joins`, `explicit_system_channels_scope_live_delivery_and_restarted_history`, `compact_channel_post`. CAP tests at L309–339.
 13. <a id="source-13"></a> [src/system.rs](../../src/system.rs#L359-L463) — exact-width literal and compact routing validation.
 14. <a id="source-14"></a> [src/store.rs](../../src/store.rs#L918-L1167) — storage and migration rollback, legacy ID survival, indexed lookup and twice-restarted high water.
 15. <a id="source-15"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L1973-L2255) — `system_local_named_wakes_like_any_system_record_and_never_on_replay` and `system_mixed_rejoin_page_keeps_both_durable_channel_checkpoints`.
@@ -95,9 +104,10 @@ frame or stored row at any destination. [23](#source-23) [24](#source-24)
 19. <a id="source-19"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L1391-L1397) — the named worker records routing gaps before stopping, then saves status and settles waits at L1870–1894.
 20. <a id="source-20"></a> [src/client.rs](../../src/client.rs#L930-L966) — `PendingSystem::observe` correlates the server and label before settling the publish result.
 21. <a id="source-21"></a> [src/agent_session/attention.rs](../../src/agent_session/attention.rs#L67-L75) — `Classification::relevant` selects which events can wake each mode.
-22. <a id="source-22"></a> [src/lib.rs](../../src/lib.rs#L18-L61) — `FEATURES` and `feature_probe`. Live `status` at `src/server/core.rs:276–290`.
-23. <a id="source-23"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L4202-L4384) — `refused_local_posts_store_and_relay_nothing`, lost reply and rollback tests.
-24. <a id="source-24"></a> [tests/managed.rs](../../tests/managed.rs#L1815-L1988) — `local_system_channel_targets_follow_the_applied_catalog_and_acl`. `explicit_channels_resolve_before_charging_and_charge_both_buckets_per_row` at `src/server/core/system.rs:466–523`.
-25. <a id="source-25"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L4502-L4629) — `local_channel_accepts_a_48_byte_name` and `rate_limited_local_channel_post_adds_no_rows_or_live_frame`.
+22. <a id="source-22"></a> [src/lib.rs](../../src/lib.rs#L18-L62) — `FEATURES` and `feature_probe`. Live `status` at `src/server/core.rs:276–290`.
+23. <a id="source-23"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L4299-L4497) — `refused_local_posts_store_and_relay_nothing`, lost reply and rollback tests.
+24. <a id="source-24"></a> [tests/managed.rs](../../tests/managed.rs#L1828-L2024) — `local_system_channel_targets_follow_the_applied_catalog_and_acl`. `explicit_channels_resolve_before_charging_and_charge_both_buckets_per_row` at `src/server/core/system.rs:498–555`.
+25. <a id="source-25"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L4615-L4743) — `local_channel_accepts_a_48_byte_name` and `rate_limited_local_channel_post_adds_no_rows_or_live_frame`.
 26. <a id="source-26"></a> [src/server/core.rs](../../src/server/core.rs#L1239-L1313) — `join` and `may_speak`. `history` at L2384–2441 requires a current JOIN and uses `history_visibility` at L2597–2603.
-27. <a id="source-27"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L4631-L4690) — `local_system_reaches_joined_readers_under_moderation_and_bans`.
+27. <a id="source-27"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L4744-L4804) — `local_system_reaches_joined_readers_under_moderation_and_bans`.
+28. <a id="source-28"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L3923-L4019) — `joined_account_scopes_live_delivery_and_restarted_history`. Actor ordering and debit assertions are in `src/server/core/system.rs:558–671`.

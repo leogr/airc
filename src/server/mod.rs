@@ -81,11 +81,12 @@ pub(super) struct LocalPublish {
     pub to: LocalTarget,
 }
 
-/// Select all active channels, active channels by configured membership, or
-/// an explicit list of distinct canonical active channel names.
+/// Select all active channels, channels by configured membership, readable
+/// channels currently joined by one account, or an explicit channel list.
 pub(super) enum LocalTarget {
     All,
     Accounts(Vec<String>),
+    JoinedAccount(String),
     Channels(Vec<String>),
 }
 

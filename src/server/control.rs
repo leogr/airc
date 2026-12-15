@@ -212,6 +212,9 @@ fn local_publish(
             }
             LocalTarget::Accounts(accounts)
         }
+        ("joined_account", Value::String(account)) if canonical(&account) => {
+            LocalTarget::JoinedAccount(account)
+        }
         ("channels", Value::Array(list)) if (1..=MAX_TARGETS).contains(&list.len()) => {
             let mut channels = BTreeSet::new();
             for entry in &list {
@@ -226,7 +229,7 @@ fn local_publish(
         }
         _ => {
             return Err(format!(
-                "to must contain exactly one selector: all=true, a nonempty accounts list, or 1-{MAX_TARGETS} channels"
+                "to must contain exactly one selector: all=true, a nonempty accounts list, a canonical joined_account, or 1-{MAX_TARGETS} channels"
             ));
         }
     };

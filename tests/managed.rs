@@ -403,6 +403,7 @@ async fn both_binaries_print_the_same_feature_probe() {
         "channel-archive-reload",
         "system-messages",
         "system-local",
+        "system-local-joined-account",
         "system-local-channels",
         "client-topic",
         "named-channels",
@@ -1657,6 +1658,7 @@ async fn local_system_targets_follow_reloaded_membership() {
     let status = control(&socket, r#"{"op":"status"}"#).await;
     let features = status["result"]["features"].as_array().unwrap();
     assert_eq!(status["result"]["protocol"], 1, "{status}");
+    assert!(features.iter().any(|f| f == "system-local-joined-account"));
     assert_eq!(
         features,
         airc::feature_probe()["features"].as_array().unwrap()
@@ -1673,6 +1675,18 @@ async fn local_system_targets_follow_reloaded_membership() {
     assert_eq!(posted["ok"], true, "{posted}");
     assert_eq!(posted["result"]["records"][0]["channel"], "#space");
     assert_eq!(posted["result"]["records"].as_array().unwrap().len(), 1);
+    let joined_account =
+        LOCAL_POST.replace(r#"{"accounts":["carol"]}"#, r#"{"joined_account":"carol"}"#);
+    let empty = control(&socket, &joined_account).await;
+    assert_eq!(empty["code"], "NO_JOINED_CHANNELS", "{empty}");
+    config.accounts.retain(|account| account.name != "carol");
+    config.membership_generation = Some(3);
+    render(&file, &config);
+    let applied = control(&socket, r#"{"op":"reload"}"#).await;
+    assert_eq!(applied["ok"], true, "{applied}");
+    let refused = control(&socket, &joined_account).await;
+    assert_eq!(refused["code"], "INVALID_TARGET", "{refused}");
+    assert_eq!(refused["error"], "unknown account", "{refused}");
     server.shutdown().await.unwrap();
 }
 
@@ -1854,6 +1868,8 @@ async fn local_system_channel_targets_follow_the_applied_catalog_and_acl() {
         r#"{"accounts":["carol"]}"#,
         r##"{"channels":["#space","#work"]}"##,
     );
+    let joined_request =
+        LOCAL_POST.replace(r#"{"accounts":["carol"]}"#, r#"{"joined_account":"alice"}"#);
     let id = control(&socket, status).await["result"]["id"]
         .as_str()
         .unwrap()
@@ -1934,6 +1950,11 @@ async fn local_system_channel_targets_follow_the_applied_catalog_and_acl() {
         expect(&mut alice, "SYSTEM").await.tags["airc.dev/system-channels"],
         "#space"
     );
+    let posted = control(&socket, &joined_request).await;
+    let records = posted["result"]["records"].as_array().unwrap();
+    assert_eq!(records.len(), 1, "{posted}");
+    assert_eq!(records[0]["channel"], "#space");
+    assert_eq!(expect(&mut alice, "SYSTEM").await.params[0], "#space");
 
     archive.membership_generation = Some(5);
     render(&file, &archive);
@@ -1955,6 +1976,21 @@ async fn local_system_channel_targets_follow_the_applied_catalog_and_acl() {
     assert_eq!(posted["ok"], true, "{posted}");
     assert_eq!(posted["result"]["records"][1]["channel"], "#work");
     assert_eq!(expect(&mut alice, "SYSTEM").await.params[0], "#space");
+    let posted = control(&socket, &joined_request).await;
+    let records = posted["result"]["records"].as_array().unwrap();
+    assert_eq!(records.len(), 1, "{posted}");
+    assert_eq!(records[0]["channel"], "#space");
+    assert_eq!(expect(&mut alice, "SYSTEM").await.params[0], "#space");
+    alice.get_mut().write_all(b"JOIN #work\r\n").await.unwrap();
+    assert_eq!(expect(&mut alice, "366").await.params[1], "#work");
+    let posted = control(&socket, &joined_request).await;
+    let records = posted["result"]["records"].as_array().unwrap();
+    assert_eq!(records.len(), 2, "{posted}");
+    assert_eq!(records[1]["channel"], "#work");
+    assert_eq!(
+        expect(&mut alice, "SYSTEM").await.tags["airc.dev/system-channels"],
+        "#space,#work"
+    );
 
     config.channels.pop();
     config.removed_channels = vec!["#work".into()];
@@ -1984,5 +2020,5 @@ async fn local_system_channel_targets_follow_the_applied_catalog_and_acl() {
         )
         .unwrap()
     };
-    assert_eq!([count("#space"), count("#work")], [6, 0]);
+    assert_eq!([count("#space"), count("#work")], [9, 0]);
 }
