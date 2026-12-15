@@ -38,11 +38,35 @@
   for the account when one is available. This reduces over-counting activity
   during long connections. Recent activity can still be counted again when the
   checkpoint lags. Orderly shutdown records the actual departure.
-- The database upgrades transactionally to schema 10 and preserves existing
-  departures, member history and per-channel SYSTEM message IDs. Back up the
-  database and configuration before upgrading. Older daemons refuse schema 10.
+- The database upgrades transactionally to schema 11 and preserves existing
+  departures, member history, per-channel SYSTEM message IDs and stored files.
+  Back up the database and configuration before upgrading. Older daemons
+  refuse schema 11.
   Downgrading requires restoring the pre-upgrade backup and discards changes
   made since that backup. See the [backup and upgrade notes](docs/operations.md).
+
+## 0.4.0-rc.6
+
+- Artifact uploads use upload IDs and stable refusal codes. The server
+  returns HTTP 409 `upgrade-required` for authenticated legacy upload
+  requests. Upgrade upload clients and the server together. After an
+  unconfirmed direct upload, `airc artifact resolve ID` looks up the outcome
+  using the saved upload record. The unresponsive-server diagnostic for
+  yoloctl VM-service deployments names `yoloctl chat ensure --restart`.
+- `artifact upload` can verify input with `--expect-bytes` and
+  `--expect-sha256`, and report structured failures with `--report-failure`.
+- The upload protocol upgrades the database to schema 11 and preserves
+  existing files. See the [backup and upgrade notes](docs/operations.md).
+- Named-session reconnect bounds history recovery to 20 seconds and uses
+  `airc.dev/read-id` to correlate replies on supporting servers. A stalled
+  fetch can be replaced once per channel within that budget, and incomplete
+  recovery reports a history gap.
+- **Breaking:** `airc wait` exits 0 on readiness, and `airc wait --deliver`
+  exits 0 after accepting a batch. Both exit 5 on a clean idle timeout and 1
+  on runtime failure.
+- Local SYSTEM posts can use `to.joined_account` to target the readable
+  channels currently joined by a named account, counting each channel once
+  across that account's sessions.
 
 ## 0.4.0-rc.5
 

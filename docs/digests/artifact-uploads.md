@@ -1,6 +1,6 @@
 # Artifact upload IDs and receipts
 
-Verification: `091c2fc516935d0c8d3036afdfb74b667b92b0d1` and accompanying changes.
+Verification: `971c96434c06bad59455781f7a33b9883499fe19`.
 
 [FACT] Schema 11 gives the database a stable UUID, adds bounded open intents
 and adds receipt fields to staged and published files. The migration leaves
@@ -47,4 +47,4 @@ leaves the direct upload binding available for a later lookup. [6](#source-6)
 6. <a id="source-6"></a> [src/client/uploads/http.rs](../../src/client/uploads/http.rs#L44-L405) — bounded POSTs, dedicated PUT and write/flush tracking.
 7. <a id="source-7"></a> [src/client/uploads.rs](../../src/client/uploads.rs#L265-L732) — `submit_upload`, receipt validation and `resolve_upload`. Marker validation is at L810–856.
 8. <a id="source-8"></a> [src/client/uploads/state.rs](../../src/client/uploads/state.rs#L10-L232) — Private namespace, owner locks, sync and retirement.
-9. <a id="source-9"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L3856-L4136) — Contradictory HTTP success responses and recovery from the preserved direct binding.
+9. <a id="source-9"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L3932-L4212) — Contradictory HTTP success responses and recovery from the preserved direct binding.
