@@ -20,7 +20,7 @@
 | `airc back NAME` | Clear explicit away; success requires server 305; no automatic inference or replay |
 | `airc join NAME CHANNEL` | Join on this connection and follow it on reconnect; success needs this connection's authenticated self JOIN; already joined succeeds without sending |
 | `airc part NAME CHANNEL` | Leave and stop following; success needs the self PART; known absent succeeds without sending and clears quarantine |
-| `airc topic NAME CHANNEL [--set TEXT\|--clear]` | Query (refused unsent until the JOIN's end of NAMES), or set/clear as channel operator (1–200 UTF-8 bytes, no CR/LF/NUL) |
+| `airc topic NAME CHANNEL [--set TEXT\|--clear]` | Read the topic. Channel operators can set or clear it. |
 | `airc features` | JSON probe of implemented features; starts nothing |
 | `airc status NAME` | Connection/saved state, channels, last 32 send and 32 channel control outcomes, recovery anchors |
 | `airc disconnect NAME` | Close this connection; retain private local state |
@@ -67,24 +67,13 @@ connection with uncertainty. Text with newlines is refused locally when the
 server did not negotiate multiline; CR/NUL and over-limit text are refused before
 sending.
 Reconnect explicitly and inspect status/history before choosing to resend.
-Recovery requests six pages of 20 messages at most per joined channel; initial
-or lost anchors use a labeled LATEST window of 20. A smaller server page cap,
-missing reference or local limit is reported. Direct messages remain live-only.
+Recovery reads recent channel history. Direct messages remain live-only.
 
 Channel access belongs to the server ACL. Saved state keeps a followed
 preference, per-connection membership, refusals and quarantine separately.
-Startup joins followed, unquarantined channels; a 403/474 refusal is recorded
-and the session stays connected even if every JOIN is refused. Each join, part
-or topic call carries a fresh `operation_id`, saved with the exact request
-before sending and shown in its result and `status`. After a lost reply, find
-that ID in `status`; never repeat the mutation blindly. A control unconfirmed in
-10 seconds closes the connection; an interrupted join/part, or a KICK, quarantines
-the channel until an explicit `join` or `part`. A fresh JOIN fetches one quiet
-`history` page (20 messages, 2 MiB) per channel; GAP notices stay critical.
-After history quarantine, further JOINs keep reporting gaps until reconnect;
-inspect status before explicitly reconnecting to restore history fetching.
-Startup tolerates only 403/474 refusals, although live joins recognize more
-refusal codes. Its 20-second overall deadline includes all channel setups.
+Startup joins followed channels that are outside quarantine.
+`status` shows recent channel operations and their IDs.
+A fresh JOIN fetches one quiet page of channel history.
 
 ## JSONL compatibility interface
 
