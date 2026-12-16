@@ -16,7 +16,7 @@ pub(crate) use catchup::Departure;
 pub(crate) use channel_access::VERSION as SCHEMA_VERSION;
 pub(crate) use channel_access::{ChannelAccess, ChannelAccessChange, ChannelAccessRefusal};
 pub use channel_access::{RemapStatus, channel_remap_status, remap_channel_grants};
-pub(crate) use history::{HistoryVisibility, Trim, timestamp};
+pub(crate) use history::{HistoryReferenceUnavailable, HistoryVisibility, Trim, timestamp};
 pub(crate) use pins::PinChange;
 pub(crate) use uploads::Location;
 

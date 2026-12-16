@@ -106,7 +106,13 @@ struct LegacyDrain {
     repair: Option<Queued>,
 }
 
-pub(super) type Lookup = Result<Message, String>;
+#[derive(Debug)]
+pub(super) enum LookupError {
+    ReferenceUnavailable,
+    Failed(String),
+}
+
+pub(super) type Lookup = Result<Message, LookupError>;
 
 struct Page {
     target: String,
@@ -507,7 +513,7 @@ impl JoinHistory {
             .ok_or("history lookup IDs exhausted")?;
         let key = LookupKey {
             owner: self.lookup_owner,
-            channel: fold(channel),
+            channel: channel.into(),
             msgid: msgid.into(),
         };
         let queued = Queued {
@@ -556,7 +562,10 @@ impl JoinHistory {
         self.queue.retain(|queued| {
             let cancel = fold(&queued.channel) == key;
             if cancel && let Some(lookup) = &queued.lookup {
-                self.looked_up = Some((lookup.clone(), Err(format!("{key} is no longer joined"))));
+                self.looked_up = Some((
+                    lookup.clone(),
+                    Err(LookupError::Failed(format!("{key} is no longer joined"))),
+                ));
             }
             !cancel
         });
@@ -568,7 +577,10 @@ impl JoinHistory {
             let active = self.active.take().expect("matching channel");
             self.retire(active.page, None);
             if let Some(lookup) = active.queued.lookup {
-                self.looked_up = Some((lookup, Err(format!("{key} is no longer joined"))));
+                self.looked_up = Some((
+                    lookup,
+                    Err(LookupError::Failed(format!("{key} is no longer joined"))),
+                ));
             } else {
                 return Some(Notice {
                     critical: false,
@@ -732,9 +744,9 @@ impl JoinHistory {
     fn failure(&mut self, queued: Queued, detail: &str, lost: bool) -> Option<Notice> {
         if let Some(key) = queued.lookup {
             let reason = if lost {
-                format!("not retained by the server: {detail}")
+                LookupError::ReferenceUnavailable
             } else {
-                detail.into()
+                LookupError::Failed(detail.into())
             };
             self.looked_up = Some((key, Err(reason)));
             return None;
@@ -852,7 +864,9 @@ impl JoinHistory {
                         self.looked_up = Some((
                             key,
                             found.ok_or_else(|| {
-                                "the server returned no single matching message".into()
+                                LookupError::Failed(
+                                    "the server returned no single matching message".into(),
+                                )
                             }),
                         ));
                     } else {
@@ -2151,7 +2165,7 @@ mod tests {
         );
         let (key, error) = history.take_lookup().unwrap();
         assert_eq!(key, missing);
-        assert!(error.unwrap_err().contains("not retained by the server"));
+        assert!(matches!(error, Err(LookupError::ReferenceUnavailable)));
     }
 
     #[test]
@@ -2361,7 +2375,9 @@ mod tests {
         );
         let (finished, result) = state.take_lookup().unwrap();
         assert_eq!(finished, key);
-        assert!(result.unwrap_err().contains("membership"));
+        assert!(
+            matches!(result, Err(LookupError::Failed(detail)) if detail.contains("membership"))
+        );
         let key = state.begin_lookup("#work", "missing", until).unwrap();
         dispatch(state.history(), now, &mut ids);
         state.cancel_lookup(&key);

@@ -1,6 +1,6 @@
 # Shared message references
 
-Verification: `b1ba5d00dec6c7dcff1f358e4c12ad341400fdc6` and accompanying changes.
+Verification: `c57c20bcf60b3a32e0d44a4baaea333f529d5f95` and accompanying changes.
 
 [FACT] A canonical (lowercase, hyphenated) UUID msgid has one shared reference:
 `m:` plus the unpadded base64url encoding of its 16 bytes in display order, 24
@@ -32,10 +32,15 @@ sends nothing. The `+reply` tag carries the full msgid. [1](#source-1)
 [3](#source-3) [6](#source-6)
 
 [FACT] `show` finds a retained record whose first word equals the msgid's
-exact reference; otherwise it fetches one message by `CHATHISTORY AROUND` with
-`--channel`, as before. It follows a parent only from a `reply=` reference that
-round-trips and notes a cut, escaped or `unavailable` one. There is no prefix
-search, sequence number or new server operation. [2](#source-2) [3](#source-3)
+exact reference. A scoped miss can query one currently joined channel through
+`CHATHISTORY AROUND`. It follows a parent only from a `reply=` reference that
+round-trips and notes a cut, escaped or `unavailable` one. The store types an
+unavailable anchor within that channel's visibility and retention window. The
+actor maps that miss to uniform `HISTORY_LOST` detail. A named lookup reports
+an unavailable reference with a terminal note, and a known private ancestor
+gets private-history guidance. An empty result fails while a partial chain
+returns its retained records with the note. Tests check cursor and checkpoint
+preservation. [2](#source-2) [3](#source-3) [9](#source-9) [10](#source-10) [11](#source-11)
 
 [FACT] Shared references use the existing saved-state version. Delivery state
 starts at version 3. Saving a receipt request requires at least version 4.
@@ -69,6 +74,9 @@ retained and one fetched from server history; and refuse `@N` arguments.
 3. <a id="source-3"></a> [Show walk](../../src/agent_session/mod.rs#L443-L525) — `advance`, `push`; `validate` calls `reference::resolve` for reply at L1231 and show at L1307.
 4. <a id="source-4"></a> [Delivery hint](../../src/agent_session/delivery.rs#L612-L618) — `record_reference` offers only shareable references. `prepare_delivery` chooses between a show hint and a read hint at `src/agent_session/state.rs:1143–1158`.
 5. <a id="source-5"></a> [Shared vectors](../../tests/data/message-references.json#L1-L53) — valid, invalid, uncompactable and opaque entries.
-6. <a id="source-6"></a> [State and argument tests](../../src/agent_session/state.rs#L2115-L2696) — shared headers and send outcomes, saved-number records, byte-preserved pending batches, combined receipt-hold restore. The CLI refusal test is at `src/agent_session/mod.rs:2784`.
+6. <a id="source-6"></a> [State and argument tests](../../src/agent_session/state.rs#L2115-L2696) — shared headers and send outcomes, saved-number records, byte-preserved pending batches, combined receipt-hold restore. The CLI refusal test is at `src/agent_session/mod.rs:2792`.
 7. <a id="source-7"></a> [Named-session tests](../../tests/named_sessions.rs#L427-L534) — send/reply refusal and confirmation; two-client test at L4011, show chain at L4087.
 8. <a id="source-8"></a> [Saved-state version transitions](delivery-receipts.md#source-14).
+9. <a id="source-9"></a> [Store anchor lookup](../../src/store/history.rs#L95-L150) — Typed miss within the authorized channel and retention window. The actor matches it at `src/server/core.rs:2709–2727`.
+10. <a id="source-10"></a> [Show result handling](../../src/agent_session/mod.rs#L1945-L1992) — Typed lookup error and terminal note. The private parent path is at L459–473.
+11. <a id="source-11"></a> [Show gap and cursor regressions](../../tests/named_sessions.rs#L4096-L4284) — Unknown, expired and wrong-channel references, partial chain and cursor neutrality. The private ancestor test is at `src/agent_session/mod.rs:2830–2873`.

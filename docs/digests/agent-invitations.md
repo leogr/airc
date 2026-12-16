@@ -1,6 +1,6 @@
 # Agent invitation handling
 
-Verification: `b1ba5d00dec6c7dcff1f358e4c12ad341400fdc6` and accompanying changes.
+Verification: `c57c20bcf60b3a32e0d44a4baaea333f529d5f95` and accompanying changes.
 
 [FACT] Named clients negotiate `airc.dev/invites` when the server also offers
 `message-tags`. JSONL v2 reports that negotiated capability in `ready.invites`.
@@ -75,8 +75,8 @@ checkpoints during a departure save. [9](#source-9) [10](#source-10) [13](#sourc
 1. <a id="source-1"></a> [src/client.rs](../../src/client.rs#L266-L454) — Named registration, capability selection and authenticated numerics.
 2. <a id="source-2"></a> [src/client.rs](../../src/client.rs#L952-L1068) — JSONL opt-in, ready and list ordering. Inbound routing and read dispatch are in `observe_with_system` and `run_frontend_v2`.
 3. <a id="source-3"></a> [src/client/invites.rs](../../src/client/invites.rs#L14-L275) — Bounded offers, authenticated discovery and shared JOIN and control-ID matching. `Message::parse` withholds repeated reserved proofs at `src/protocol.rs:71–108`.
-4. <a id="source-4"></a> [src/agent_session/history.rs](../../src/agent_session/history.rs#L1037-L1285) — Discovery, bounded JOIN, immediate startup saves and recovery channel progress.
-5. <a id="source-5"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L1350-L1402) — Save before the initial JOINs. `serve` saves after processing live events at L1582–1648, and before sending a live JOIN at L2078–2104.
+4. <a id="source-4"></a> [src/agent_session/history.rs](../../src/agent_session/history.rs#L1051-L1299) — Discovery, bounded JOIN, immediate startup saves and recovery channel progress.
+5. <a id="source-5"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L1350-L1402) — Save before the initial JOINs. `serve` saves after processing live events at L1582–1648, and before sending a live JOIN at L2086–2112.
 6. <a id="source-6"></a> [src/agent_session/state.rs](../../src/agent_session/state.rs#L1546-L1814) — Durable annotation, confirmation, refusal, history and state changes. The 16 MiB limit and atomic publication are at `src/agent_session/storage.rs:12,102–123`.
 7. <a id="source-7"></a> [src/agent_session/channels.rs](../../src/agent_session/channels.rs#L1122-L1480) — Control admission, capacity refusal and private reply matching. `tracked_keys` and `next_invite` are at L481–509.
 8. <a id="source-8"></a> [src/client/stream_invites.rs](../../src/client/stream_invites.rs#L11-L417) — Live membership, departure serialization and JSONL results.

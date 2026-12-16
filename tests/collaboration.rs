@@ -744,8 +744,19 @@ async fn humans_agents_moderation_and_private_message_policy() {
 
 #[tokio::test]
 async fn history_survives_restart_and_reports_lost_references() {
-    let fixture = Fixture::new();
+    let mut fixture = Fixture::new();
+    fixture.config.channels.push(Channel {
+        name: "#hidden".into(),
+        members: Some(vec!["human".into()]),
+        operators: vec!["human".into()],
+        ..Channel::default()
+    });
     let server = fixture.start().await;
+    let mut human = Peer::login(&server, "human", true).await;
+    human.send("JOIN #hidden").await;
+    human.until("366").await;
+    human.send("PRIVMSG #hidden :private channel context").await;
+    let hidden = human.until("PRIVMSG").await.tags["msgid"].clone();
     let mut alice = Peer::login(&server, "alice", true).await;
     alice.join().await;
     let mut ids = Vec::new();
@@ -756,10 +767,36 @@ async fn history_survives_restart_and_reports_lost_references() {
     let recent = alice.history("CHATHISTORY LATEST #work * 100").await;
     assert_eq!(recent.len(), 4);
     assert_eq!(recent[0].params[1], "message 2");
+    for missing in [&ids[0], &hidden, "unrecognized-id"] {
+        alice
+            .send(&format!("CHATHISTORY AFTER #work msgid={missing} 100"))
+            .await;
+        assert_eq!(
+            alice.until("FAIL").await.params,
+            [
+                "CHATHISTORY",
+                "HISTORY_LOST",
+                "#work",
+                "Reference unavailable in this channel"
+            ]
+        );
+    }
     alice
-        .send(&format!("CHATHISTORY AFTER #work msgid={} 100", ids[0]))
+        .send(&format!("CHATHISTORY AROUND #hidden msgid={hidden} 1"))
         .await;
-    assert_eq!(alice.until("FAIL").await.params[1], "HISTORY_LOST");
+    assert_eq!(
+        alice.until("FAIL").await.params,
+        [
+            "CHATHISTORY",
+            "INVALID_TARGET",
+            "#hidden",
+            "Join an authorized channel first"
+        ]
+    );
+    alice
+        .send("CHATHISTORY AROUND #work timestamp=not-a-timestamp 1")
+        .await;
+    assert_eq!(alice.until("FAIL").await.params[1], "INVALID_PARAMS");
     let after = alice
         .history(&format!("CHATHISTORY AFTER #work msgid={} 1", ids[2]))
         .await;

@@ -91,6 +91,18 @@ pub(crate) fn timestamp(reference: &str) -> Result<String> {
         .to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
 }
 
+/// The requested message anchor is unavailable within the authorized query.
+#[derive(Debug)]
+pub(crate) struct HistoryReferenceUnavailable;
+
+impl std::fmt::Display for HistoryReferenceUnavailable {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str("Reference unavailable in this channel")
+    }
+}
+
+impl std::error::Error for HistoryReferenceUnavailable {}
+
 enum Reference {
     Sequence(i64),
     Time(String),
@@ -133,7 +145,7 @@ impl Store {
             };
             return seq
                 .map(Reference::Sequence)
-                .ok_or_else(|| anyhow::anyhow!("history reference no longer retained"));
+                .ok_or_else(|| HistoryReferenceUnavailable.into());
         }
         Ok(Reference::Time(timestamp(reference)?))
     }

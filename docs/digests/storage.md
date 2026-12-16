@@ -1,6 +1,6 @@
 # Storage, transport and server lifecycle
 
-Verification: `b1ba5d00dec6c7dcff1f358e4c12ad341400fdc6` and accompanying changes.
+Verification: `c57c20bcf60b3a32e0d44a4baaea333f529d5f95` and accompanying changes.
 
 [FACT] Strict TOML configuration validates identifiers, account/channel references,
 resource limits and remote plaintext opt-ins before listeners start. Relative
@@ -143,22 +143,22 @@ tests acquire the same guard when launching processes.
 5. <a id="source-5"></a> [src/server/core/uploads.rs](../../src/server/core/uploads.rs#L26-L324) — begin, PUT and resolve enforce upload and receipt permissions. PUT persists the artifact before broadcasting.
 6. <a id="source-6"></a> [src/transport.rs](../../src/transport.rs#L11-L107) — TLS acceptor and verified connection.
 7. <a id="source-7"></a> [src/server/http.rs](../../src/server/http.rs#L34-L486) — Routes, authentication, transfer limits. `dispatch` and `actor_failure` are at L384–434.
-8. <a id="source-8"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L1279-L1347) — Artifact ACL, moderation and size tests.
-9. <a id="source-9"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L1753-L1797) — Direct and proxied TLS trust and hostname rejection.
+8. <a id="source-8"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L1316-L1384) — Artifact ACL, moderation and size tests.
+9. <a id="source-9"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L1790-L1834) — Direct and proxied TLS trust and hostname rejection.
 10. <a id="source-10"></a> [src/server/core.rs](../../src/server/core.rs#L2973-L3036) — `slow_output_disconnects_only_that_client`.
 11. <a id="source-11"></a> [src/bin/aircd.rs](../../src/bin/aircd.rs#L98-L180) — `init` private directory, credentials and configuration creation.
-12. <a id="source-12"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L2028-L2105) — Schema-1 migration retains history, topic/moderation and artifacts. Newer schema refusal preserves data.
+12. <a id="source-12"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L2065-L2142) — Schema-1 migration retains history, topic/moderation and artifacts. Newer schema refusal preserves data.
 13. <a id="source-13"></a> [src/server/core.rs](../../src/server/core.rs#L145-L181) — Persisted channel and ban state loading.
 14. <a id="source-14"></a> [src/server/core.rs](../../src/server/core.rs#L2168-L2379) — Ban queries and persist-before-broadcast mode mutation.
 
-15. <a id="source-15"></a> [src/server/core.rs](../../src/server/core.rs#L840-L873) — Capability and reserved-tag output filtering. `relay` at L1602–1730 and the multiline input handlers strip or reject forged metadata. `tests/collaboration.rs:2679–2754` covers forgery and L3397–3485 covers atomic announcements and replay.
+15. <a id="source-15"></a> [src/server/core.rs](../../src/server/core.rs#L840-L873) — Capability and reserved-tag output filtering. `relay` at L1602–1730 and the multiline input handlers strip or reject forged metadata. `tests/collaboration.rs:2716–2791` covers forgery and L3397–3485 covers atomic announcements and replay.
 16. <a id="source-16"></a> [src/store.rs](../../src/store.rs#L623-L908) — `publish`, `commit`, `sweep_staged`, `stage_upload`, `staged` and `published`. Schema 4 migration is in `open`.
 17. <a id="source-17"></a> [src/server/core.rs](../../src/server/core.rs#L1735-L1818) — Attachment publication checks, tag-count probe and `refuse_attachments`. `src/server/core/uploads.rs` checks staging permissions and calls the store. HTTP intake, refusal markers and lost PUT replies are at `src/server/http.rs:355–442`.
 18. <a id="source-18"></a> [src/attachments.rs](../../src/attachments.rs#L1-L210) — tag grammar, bounded offsets, marker positions, reserved encoding, record summary and detail.
-19. <a id="source-19"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L3372-L4333) — Publication, refusals, multiline offsets, worst-case tag size, CLI staging and typed refusals.
+19. <a id="source-19"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L3409-L4370) — Publication, refusals, multiline offsets, worst-case tag size, CLI staging and typed refusals.
 20. <a id="source-20"></a> [src/store.rs](../../src/store.rs#L1038-L1048) — `purge`, called by `open` and `change_channels` through the lifecycle transition.
 21. <a id="source-21"></a> [src/store.rs](../../src/store.rs#L2019-L2097) — Reopening schema 5 and count-before-age retention.
-22. <a id="source-22"></a> [src/store/history.rs](../../src/store/history.rs#L6-L361) — ordinal backfill, insert trigger, `history_page`, reference resolution and indexed selection.
+22. <a id="source-22"></a> [src/store/history.rs](../../src/store/history.rs#L6-L373) — ordinal backfill, insert trigger, `history_page`, reference resolution and indexed selection.
 23. <a id="source-23"></a> [src/server/core.rs](../../src/server/core.rs#L2662-L2878) — `history` and `history_targets` request paths.
 24. <a id="source-24"></a> [src/store/pins.rs](../../src/store/pins.rs#L6-L27) — `install` and pin foreign keys.
 25. <a id="source-25"></a> [src/store/channel_lifecycle.rs](../../src/store/channel_lifecycle.rs#L10-L186) — `migrate`, `archive` and `apply` implement lifecycle and protected row retention.

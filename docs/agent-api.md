@@ -610,12 +610,14 @@ observes the old connection close.
 with `--parent` or `--chain N` its reply ancestors, oldest first, as `context`
 records. It uses retained local records first, then one `CHATHISTORY AROUND
 msgid=` request per missing channel ancestor (`--channel` names the channel
-for a msgid no longer retained locally). A private-message ancestor that is no
-longer retained is reported, never fetched: private messages have no server
-history. It never moves a cursor, changes the
-transcript, recovery checkpoints or `--again`, or wakes a waiter. A message the
-server no longer retains prints `! m:…: not retained by the server: …` and
-exits 1. Descendant threads are not indexed. `airc features` lists
+for a msgid missing locally). The lookup requires current membership in that
+channel. A private-message ancestor missing locally gets a note explaining
+that private messages have no server history and asking for a quotation.
+`show` is cursor-neutral and returns context without publishing a read or a
+history checkpoint. A channel lookup miss prints `! m:…: not found in #chan:
+expired, or in a channel or private message you can't read`. The command exits
+1 for an empty result. A partial chain succeeds with its context records and
+a final note. Descendant threads are not indexed. `airc features` lists
 `named-delivery`, `named-delivery-receipts`, `named-show` and
 `named-wait-result`.
 

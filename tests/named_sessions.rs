@@ -4143,15 +4143,14 @@ async fn show_prints_reply_ancestors_without_consuming_and_reports_history_gaps(
     assert!(f.ok(&["read", "trial"]).await.contains(&format!(
         "history {r3} #work human(human) reply={r2}: follow-up"
     )));
-    // A msgid the server no longer retains is an explicit gap, never silence.
+    // A miss reports only that the reference was unavailable in the requested channel.
     let missing = f
         .cli(&["show", "trial", "msgid:not-retained", "--channel", "#work"])
         .await;
     assert!(!missing.status.success());
-    assert!(
-        text(&missing).contains("not retained by the server"),
-        "{}",
-        text(&missing)
+    assert_eq!(
+        text(&missing),
+        "! msgid:not-retained: not found in #work: expired, or in a channel or private message you can't read\n"
     );
     // Local numbers and malformed shared references fail locally.
     for argument in ["@3", "m:Ej5FZ-ibQtOkVkJmFBdAAB"] {
@@ -4169,6 +4168,117 @@ async fn show_prints_reply_ancestors_without_consuming_and_reports_history_gaps(
         "{}",
         text(&local)
     );
+    f.ok(&["disconnect", "trial"]).await;
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn show_reports_a_missing_ancestor_without_moving_read_or_delivery() {
+    let mut f = Fixture::new();
+    f.config.channels.push(Channel {
+        name: "#hidden".into(),
+        members: Some(vec!["human".into()]),
+        operators: vec!["human".into()],
+        ..Channel::default()
+    });
+    let server = f.start().await;
+    let mut human = client::connect(&f.client(&server, "human")).await.unwrap();
+    human
+        .outbound
+        .send(vec![Message::new("JOIN", ["#hidden"])])
+        .await
+        .unwrap();
+    next(&mut human, "366").await;
+    human
+        .outbound
+        .send(vec![Message::new(
+            "PRIVMSG",
+            ["#hidden", "private channel context"],
+        )])
+        .await
+        .unwrap();
+    let hidden = shared(&next(&mut human, "PRIVMSG").await.tags["msgid"]);
+    let root = send(&mut human, "expired ancestor").await;
+    let ancestor = shared(&root.tags["msgid"]);
+    for _ in 0..4 {
+        send(&mut human, "replace old server history").await;
+    }
+    let mut reply = Message::new("PRIVMSG", ["#work", "retained reply"]);
+    reply
+        .tags
+        .insert("+reply".into(), root.tags["msgid"].clone());
+    human.outbound.send(vec![reply]).await.unwrap();
+    let newest = next(&mut human, "PRIVMSG").await;
+    let newest = shared(&newest.tags["msgid"]);
+    f.connect(&server).await;
+    f.ok(&["read", "trial"]).await;
+    let idle = f
+        .cli(&["wait", "trial", "--deliver", "--timeout", "0"])
+        .await;
+    assert_idle(&idle);
+    let marker = "live marker after delivery registration";
+    send(&mut human, marker).await;
+    let read = f.ok(&["read", "trial", "--wait", "5"]).await;
+    assert!(read.contains(marker), "{read}");
+    let state_path = f.root.join("trial/state.json");
+    let saved = || {
+        serde_json::from_slice::<serde_json::Value>(&std::fs::read(&state_path).unwrap()).unwrap()
+    };
+    let status = eventually(
+        || f.ok(&["status", "trial"]),
+        |status| status.contains("delivery consumer: none"),
+    )
+    .await;
+    let before = saved();
+    let read_cursor = before["cursor"].as_u64().expect("saved read cursor");
+    let delivery_cursor = before["delivery"]["cursor"]
+        .as_u64()
+        .expect("initialized delivery cursor");
+    assert!(
+        delivery_cursor < read_cursor,
+        "delivery={delivery_cursor}, read={read_cursor}"
+    );
+
+    let note = format!(
+        "! {ancestor}: not found in #work: expired, or in a channel or private message you can't read\n"
+    );
+    let shown = f.ok(&["show", "trial", &newest, "--chain", "8"]).await;
+    assert_eq!(
+        shown,
+        format!("context {newest} #work human(human) reply={ancestor}: retained reply\n{note}")
+    );
+    let missing = f
+        .cli(&["show", "trial", &ancestor, "--channel", "#work"])
+        .await;
+    assert_eq!(missing.status.code(), Some(1));
+    assert_eq!(text(&missing), note);
+    let foreign = f
+        .cli(&["show", "trial", &hidden, "--channel", "#work"])
+        .await;
+    assert_eq!(foreign.status.code(), Some(1));
+    assert_eq!(text(&foreign), note.replace(&ancestor, &hidden));
+    let unauthorized = f
+        .cli(&["show", "trial", &hidden, "--channel", "#hidden"])
+        .await;
+    assert_eq!(unauthorized.status.code(), Some(1));
+    assert_eq!(
+        text(&unauthorized),
+        format!("! {hidden}: history lookup requires current membership in #hidden\n")
+    );
+    let local = f.cli(&["show", "trial", &ancestor]).await;
+    assert_eq!(local.status.code(), Some(1));
+    assert_eq!(
+        text(&local),
+        format!(
+            "! {ancestor}: not found locally; give --channel to look it up in server history\n"
+        )
+    );
+    assert_eq!(f.ok(&["read", "trial", "--again"]).await, read);
+    assert_eq!(f.ok(&["status", "trial"]).await, status);
+    let after = saved();
+    for field in ["cursor", "delivery", "checkpoints", "last_read"] {
+        assert_eq!(after[field], before[field], "{field}");
+    }
     f.ok(&["disconnect", "trial"]).await;
     server.shutdown().await.unwrap();
 }

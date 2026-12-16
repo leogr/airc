@@ -460,14 +460,14 @@ impl ShowWalk {
                 (None, Some(channel)) if crate::protocol::valid_channel(&channel) => {
                     return ShowStep::Fetch { channel, msgid };
                 }
-                (None, Some(target)) => {
+                (None, Some(_)) => {
                     self.note = Some(format!(
-                        "{reference} is no longer retained locally and was a private message to {target}; private messages have no server history"
+                        "{reference}: Private messages have no server history. Ask whoever gave you the reference to quote it."
                     ));
                 }
                 (None, None) => {
                     self.note = Some(format!(
-                        "{reference} is no longer retained locally; give --channel to fetch it from server history"
+                        "{reference}: not found locally; give --channel to look it up in server history"
                     ));
                 }
             }
@@ -1964,9 +1964,17 @@ async fn serve(
                             None
                         }
                     },
-                    Err(e) => {
+                    Err(history::LookupError::ReferenceUnavailable) => {
+                        pending.walk.note = Some(format!(
+                            "{}: not found in {}: expired, or in a channel or private message you can't read",
+                            reference::present(&key.msgid),
+                            key.channel,
+                        ));
+                        None
+                    }
+                    Err(history::LookupError::Failed(detail)) => {
                         pending.walk.note =
-                            Some(format!("{}: {e}", reference::present(&pending.key.msgid)));
+                            Some(format!("{}: {detail}", reference::present(&key.msgid)));
                         None
                     }
                 };
@@ -2855,19 +2863,12 @@ operators = ["fixture-op"]
             panic!("a private ancestor must not trigger a channel history lookup");
         };
         assert!(response.ok);
-        assert!(
-            response.text.starts_with(
-                "context m:Ej5FZ-ibQtOkVkJmFBdAAA Alice Human(human) reply=msgid:gone: hi\n"
-            ),
-            "{}",
-            response.text
-        );
-        assert!(
-            response
-                .text
-                .contains("private messages have no server history"),
-            "{}",
-            response.text
+        assert_eq!(
+            response.text,
+            concat!(
+                "context m:Ej5FZ-ibQtOkVkJmFBdAAA Alice Human(human) reply=msgid:gone: hi\n",
+                "! msgid:gone: Private messages have no server history. Ask whoever gave you the reference to quote it.\n",
+            )
         );
     }
 }

@@ -2714,7 +2714,7 @@ impl State {
             Err(e) => {
                 fail(
                     self,
-                    if e.to_string() == "history reference no longer retained" {
+                    if e.is::<crate::store::HistoryReferenceUnavailable>() {
                         "HISTORY_LOST"
                     } else {
                         "INVALID_PARAMS"

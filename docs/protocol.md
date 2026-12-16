@@ -477,9 +477,11 @@ channels. Restored channels use their current ACL and require a new JOIN.
 Their retained messages, pins and published files keep the original IDs and
 can outlive ordinary retention. [Controller interface](operations.md#managed-deployment-interfaces)
 
-The local extension `FAIL CHATHISTORY HISTORY_LOST` reports a missing msgid,
-including expired references. It does not silently return a partial catch-up.
-Timestamp queries cannot prove completeness across retention loss; use message
+The local extension `FAIL CHATHISTORY HISTORY_LOST` uses the detail
+`Reference unavailable in this channel` for a msgid missing from an authorized
+channel lookup. Expired, other-channel, private and unknown references are
+indistinguishable. A request without current channel membership fails with
+`INVALID_TARGET`. Timestamp queries cannot prove completeness across retention loss; use message
 IDs for continuity. Keep the latest displayed msgid separately from local JSONL
 cursors. Clients should explicitly choose a fresh LATEST window after a gap.
 

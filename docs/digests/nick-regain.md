@@ -1,6 +1,6 @@
 # Same-account nick regain
 
-Verification: `b1ba5d00dec6c7dcff1f358e4c12ad341400fdc6` and accompanying changes.
+Verification: `c57c20bcf60b3a32e0d44a4baaea333f529d5f95` and accompanying changes.
 
 [FACT] A nickname that another connection holds is refused with 433. The
 comparison folds nicknames, and the holder's account is consulted only for an
@@ -39,4 +39,4 @@ is taken over is not exercised deterministically. [6](#source-6)
 3. <a id="source-3"></a> [Session close](../../src/server/core.rs#L581-L603) — The `close` path.
 4. <a id="source-4"></a> [Client registration](../../src/client.rs#L52-L58) — `ClientConfig::regain`; `open_connection` capability check, request, post-SASL NICK/REGAIN and FAIL mapping within L309–474 (`NICK_REGAIN` imported at L9).
 5. <a id="source-5"></a> [Closed event](../../src/client.rs#L1145-L1217) — `Ring` and its error observation; the closed event at L1832–1849.
-6. <a id="source-6"></a> [Regain tests](../../tests/collaboration.rs#L1530-L1652) — `regain_peer`, `nick_regain_takes_over_only_the_same_accounts_session`, `regain_client_closes_the_taken_over_jsonl_view`.
+6. <a id="source-6"></a> [Regain tests](../../tests/collaboration.rs#L1567-L1689) — `regain_peer`, `nick_regain_takes_over_only_the_same_accounts_session`, `regain_client_closes_the_taken_over_jsonl_view`.

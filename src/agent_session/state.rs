@@ -867,7 +867,7 @@ impl State {
         }
     }
 
-    pub fn take_lookup(&mut self) -> Option<(LookupKey, Result<Message, String>)> {
+    pub fn take_lookup(&mut self) -> Option<(LookupKey, history::Lookup)> {
         self.channels.as_mut()?.live.history.take_lookup()
     }
 
