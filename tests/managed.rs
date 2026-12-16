@@ -4,8 +4,8 @@
 use airc::{
     client::{self, ClientConfig},
     config::{
-        Account, Artifacts, Channel, ChannelIdentity, Config, Limits, MAX_REMOVED_CHANNELS,
-        token_hash, write_private,
+        Account, Artifacts, Channel, ChannelIdentity, Config, InitialChannelMode, Limits,
+        MAX_REMOVED_CHANNELS, token_hash, write_private,
     },
     protocol::{Message, read_line},
     server,
@@ -78,9 +78,10 @@ fn unix_config(dir: &Path) -> Config {
             .to_vec(),
         channels: vec![Channel {
             name: "#space".into(),
-            members: vec!["alice".into(), "bob".into()],
-            operators: vec![],
+            members: Some(vec!["alice".into(), "bob".into()]),
+            operators: vec!["alice".into()],
             moderated: false,
+            ..Channel::default()
         }],
         artifacts: Some(Artifacts {
             listen: None,
@@ -526,7 +527,11 @@ async fn control_reload_applies_generations_and_revokes_live_identities() {
         "{same}"
     );
     let mut changed = config.clone();
-    changed.channels[0].members.retain(|m| m != "bob");
+    changed.channels[0]
+        .members
+        .as_mut()
+        .unwrap()
+        .retain(|m| m != "bob");
     render(&file, &changed);
     let conflict = control(&socket, r#"{"op":"reload"}"#).await;
     assert_eq!(conflict["code"], "GENERATION_CONFLICT", "{conflict}");
@@ -550,23 +555,25 @@ async fn control_reload_applies_generations_and_revokes_live_identities() {
         "refusals change nothing"
     );
     assert_eq!(status["result"]["config_sha256"], sha256(&bytes));
-    // Generation 2: bob leaves the channel but keeps the account (KICK).
+    // Generation 2: editing a residual roster leaves the durable grant intact.
     changed.membership_generation = Some(2);
     let bytes = render(&file, &changed);
     let applied = control(&socket, r#"{"op":"reload"}"#).await;
     assert_eq!(applied["result"]["applied_generation"], 2, "{applied}");
     assert_eq!(applied["result"]["config_sha256"], sha256(&bytes));
     assert_eq!(applied["result"]["incarnation"], incarnation);
-    assert_eq!(applied["result"]["kicked"][0]["account"], "bob");
-    let kick = command_on(&mut bob, "KICK").await;
-    assert_eq!(
-        (kick.params[0].as_str(), kick.params[1].as_str()),
-        ("#space", "bob")
-    );
+    assert_eq!(applied["result"]["kicked"], serde_json::json!([]));
     bob.outbound
-        .send(vec![Message::new("JOIN", ["#space"])])
+        .send(vec![Message::new(
+            "PRIVMSG",
+            ["#space", "grant survived reload"],
+        )])
         .await
         .unwrap();
+    assert_eq!(
+        command_on(&mut bob, "PRIVMSG").await.params[1],
+        "grant survived reload"
+    );
     // Generation 3: bob's account is removed; its live session is revoked.
     let mut removed = changed.clone();
     removed.accounts.retain(|a| a.name != "bob");
@@ -992,7 +999,7 @@ async fn command_on(connection: &mut client::Connection, command: &str) -> Messa
 }
 
 #[tokio::test]
-async fn reload_adds_channels_and_removes_one_channel_acl_without_revoking_the_account() {
+async fn reload_adds_a_roster_free_channel_and_ignores_a_stale_roster() {
     let dir = tempfile::tempdir().unwrap();
     let mut config = unix_config(dir.path());
     let control_dir = dir.path().join("control");
@@ -1011,9 +1018,11 @@ async fn reload_adds_channels_and_removes_one_channel_acl_without_revoking_the_a
     let mut added = config.clone();
     added.channels.push(Channel {
         name: "#ops".into(),
-        members: vec!["alice".into(), "bob".into()],
-        operators: vec![],
+        initial_mode: InitialChannelMode::Open,
+        founder: Some("alice".into()),
+        operators: vec!["alice".into()],
         moderated: false,
+        ..Channel::default()
     });
     added.membership_generation = Some(2);
     let bytes = render(&file, &added);
@@ -1027,41 +1036,38 @@ async fn reload_adds_channels_and_removes_one_channel_acl_without_revoking_the_a
         .unwrap();
     // The startup JOIN #space may still be queued ahead of it.
     while command_on(&mut bob, "JOIN").await.params[0] != "#ops" {}
-    // Generation 3 removes bob from #ops only: a KICK, not account revocation.
-    let mut removed = added.clone();
-    removed.channels[1].members.retain(|m| m != "bob");
-    removed.membership_generation = Some(3);
-    render(&file, &removed);
+    // A later residual list does not close #ops or revoke Bob's access.
+    let mut stale = added.clone();
+    stale.channels[1].members = Some(vec!["alice".into()]);
+    stale.membership_generation = Some(3);
+    render(&file, &stale);
     let applied = control(&socket, r#"{"op":"reload"}"#).await;
     assert_eq!(
         applied["result"]["disconnected"],
         serde_json::json!([]),
         "{applied}"
     );
-    assert_eq!(
-        applied["result"]["kicked"],
-        serde_json::json!([{"channel": "#ops", "account": "bob"}])
-    );
-    let kick = command_on(&mut bob, "KICK").await;
-    assert_eq!(
-        (kick.params[0].as_str(), kick.params[1].as_str()),
-        ("#ops", "bob")
-    );
+    assert_eq!(applied["result"]["kicked"], serde_json::json!([]));
+    for (command, channel, body) in [
+        ("PRIVMSG", "#space", "still here"),
+        ("PRIVMSG", "#ops", "still open"),
+    ] {
+        bob.outbound
+            .send(vec![Message::new(command, [channel, body])])
+            .await
+            .unwrap();
+        assert_eq!(command_on(&mut bob, command).await.params[1], body);
+    }
     bob.outbound
-        .send(vec![Message::new("PRIVMSG", ["#space", "still here"])])
+        .send(vec![
+            Message::new("PART", ["#ops"]),
+            Message::new("JOIN", ["#ops"]),
+        ])
         .await
         .unwrap();
-    assert_eq!(
-        command_on(&mut bob, "PRIVMSG").await.params[1],
-        "still here"
-    );
-    bob.outbound
-        .send(vec![Message::new("JOIN", ["#ops"])])
-        .await
-        .unwrap();
-    assert_eq!(command_on(&mut bob, "403").await.params[1], "#ops");
+    assert_eq!(command_on(&mut bob, "JOIN").await.params[0], "#ops");
     // A -> A+B -> A+C: removing the applied #ops is refused; nothing changes.
-    let mut replaced = removed.clone();
+    let mut replaced = stale.clone();
     replaced.channels[1].name = "#other".into();
     replaced.membership_generation = Some(4);
     render(&file, &replaced);
@@ -1128,32 +1134,42 @@ async fn read_ids_use_current_channel_access_after_reload() {
 
     config.channels[0]
         .members
+        .as_mut()
+        .unwrap()
         .retain(|account| account != "bob");
     config.membership_generation = Some(2);
     render(&server_path, &config);
     let reloaded = control(&control_path, r#"{"op":"reload"}"#).await;
     assert_eq!(reloaded["result"]["applied_generation"], 2, "{reloaded}");
-    assert_eq!(
-        until(&mut peer, "KICK").await.params[..2],
-        ["#space", "bob"]
-    );
+    assert_eq!(reloaded["result"]["kicked"], serde_json::json!([]));
     peer.get_mut()
         .write_all(b"@+airc.dev/read-id=0000000000000003 CHATHISTORY LATEST #space * 1\r\n")
         .await
         .unwrap();
+    assert_eq!(
+        until(&mut peer, "BATCH").await.tags["airc.dev/read-id"],
+        "0000000000000003"
+    );
+    until(&mut peer, "BATCH").await;
+    peer.get_mut().write_all(b"PART #space\r\n").await.unwrap();
+    until(&mut peer, "PART").await;
+    peer.get_mut()
+        .write_all(b"@+airc.dev/read-id=0000000000000004 CHATHISTORY LATEST #space * 1\r\n")
+        .await
+        .unwrap();
     let denied = until(&mut peer, "FAIL").await;
-    assert_eq!(denied.tags["airc.dev/read-id"], "0000000000000003");
+    assert_eq!(denied.tags["airc.dev/read-id"], "0000000000000004");
     assert_eq!(
         denied.params[..3],
         ["CHATHISTORY", "INVALID_TARGET", "#space"]
     );
     peer.get_mut()
-        .write_all(b"@+airc.dev/read-id=0000000000000004 JOIN #space\r\n")
+        .write_all(b"@+airc.dev/read-id=0000000000000005 JOIN #space\r\n")
         .await
         .unwrap();
     assert_eq!(
-        until(&mut peer, "403").await.tags["airc.dev/read-id"],
-        "0000000000000004"
+        until(&mut peer, "366").await.tags["airc.dev/read-id"],
+        "0000000000000005"
     );
     server.shutdown().await.unwrap();
 }
@@ -1196,9 +1212,10 @@ async fn reload_deletes_a_listed_channel_that_stays_deleted_after_restart() {
     config.membership_generation = Some(1);
     let ops = Channel {
         name: "#ops".into(),
-        members: vec!["alice".into(), "bob".into()],
+        members: Some(vec!["alice".into(), "bob".into()]),
         operators: vec!["bob".into()],
         moderated: false,
+        ..Channel::default()
     };
     config.channels.push(ops.clone());
     let file = dir.path().join("server.toml");
@@ -1323,7 +1340,11 @@ async fn reload_deletes_a_listed_channel_that_stays_deleted_after_restart() {
     // Recreating the name, now unlisted, starts with no history or topic.
     let mut recreated = deleted.clone();
     recreated.removed_channels.clear();
-    recreated.channels.push(ops);
+    recreated.channels.push(Channel {
+        members: None,
+        founder: Some("bob".into()),
+        ..ops
+    });
     recreated.membership_generation = Some(3);
     render(&file, &recreated);
     let applied = control(&socket, r#"{"op":"reload"}"#).await;
@@ -1369,9 +1390,10 @@ async fn channel_archive_restores_the_original_history_and_purges_by_identity() 
     config.artifacts.as_mut().unwrap().per_channel = 1;
     config.channels.push(Channel {
         name: "#ops".into(),
-        members: vec!["alice".into(), "bob".into()],
+        members: Some(vec!["alice".into(), "bob".into()]),
         operators: vec!["bob".into()],
         moderated: false,
+        ..Channel::default()
     });
     let file = dir.path().join("server.toml");
     render(&file, &config);
@@ -1472,8 +1494,9 @@ async fn channel_archive_restores_the_original_history_and_purges_by_identity() 
     assert_eq!(archived["result"]["id"], id);
     let mut restore = config.clone();
     let ops = restore.channels.last_mut().unwrap();
-    ops.members = vec!["alice".into()];
-    ops.operators.clear();
+    ops.members = None;
+    ops.operators = vec!["alice".into()];
+    ops.founder = Some("alice".into());
     restore.membership_generation = Some(3);
     restore.restore_channels = vec![identity.clone()];
     render(&file, &restore);
@@ -1513,7 +1536,7 @@ async fn channel_archive_restores_the_original_history_and_purges_by_identity() 
         .send(vec![Message::new("JOIN", ["#ops"])])
         .await
         .unwrap();
-    assert_eq!(command_on(&mut bob, "403").await.params[1], "#ops");
+    assert_eq!(command_on(&mut bob, "473").await.params[1], "#ops");
     assert!(
         client::download(&bob_config, artifact_id, &dir.path().join("revoked.txt"))
             .await
@@ -1602,6 +1625,9 @@ async fn channel_archive_restores_the_original_history_and_purges_by_identity() 
         "purged"
     );
     config.membership_generation = Some(8);
+    let ops = &mut config.channels[1];
+    ops.members = None;
+    ops.founder = Some("bob".into());
     render(&file, &config);
     assert_eq!(control(&socket, reload).await["ok"], true);
     let recreated = control(&socket, load_status).await;
@@ -1737,9 +1763,10 @@ async fn an_upload_admitted_before_deletion_never_lands_in_a_recreated_channel()
     config.membership_generation = Some(1);
     let ops = Channel {
         name: "#ops".into(),
-        members: vec!["alice".into(), "bob".into()],
-        operators: vec![],
+        members: Some(vec!["alice".into(), "bob".into()]),
+        operators: vec!["alice".into()],
         moderated: false,
+        ..Channel::default()
     };
     config.channels.push(ops.clone());
     let file = dir.path().join("server.toml");
@@ -1778,6 +1805,11 @@ async fn an_upload_admitted_before_deletion_never_lands_in_a_recreated_channel()
         "{applied}"
     );
     let mut recreated = config.clone();
+    let ops = &mut recreated.channels[1];
+    ops.members = None;
+    ops.initial_mode = InitialChannelMode::Open;
+    ops.operators = vec!["alice".into()];
+    ops.founder = Some("alice".into());
     recreated.membership_generation = Some(3);
     render(&file, &recreated);
     assert_eq!(control(&socket, r#"{"op":"reload"}"#).await["ok"], true);
@@ -1803,7 +1835,7 @@ async fn an_upload_admitted_before_deletion_never_lands_in_a_recreated_channel()
 const LOCAL_POST: &str = r#"{"op":"system_publish","version":1,"source":"yoloctl","kind":"yoloctl.activity","severity":"info","text":"box start carol done","to":{"accounts":["carol"]}}"#;
 
 #[tokio::test]
-async fn local_system_targets_follow_reloaded_membership() {
+async fn local_system_targets_use_grants_and_open_channels_after_reload() {
     let dir = tempfile::tempdir().unwrap();
     let mut config = unix_config(dir.path());
     let control_dir = dir.path().join("control");
@@ -1831,18 +1863,30 @@ async fn local_system_targets_follow_reloaded_membership() {
     assert_eq!(refused["code"], "INVALID_TARGET", "{refused}");
     let mut joined = config.clone();
     joined.membership_generation = Some(2);
-    joined.channels[0].members.push("carol".into());
+    joined.channels[0]
+        .members
+        .as_mut()
+        .unwrap()
+        .push("carol".into());
+    joined.channels.push(Channel {
+        name: "#open".into(),
+        initial_mode: InitialChannelMode::Open,
+        founder: Some("alice".into()),
+        operators: vec!["alice".into()],
+        ..Channel::default()
+    });
     render(&file, &joined);
     let applied = control(&socket, r#"{"op":"reload"}"#).await;
     assert_eq!(applied["ok"], true, "{applied}");
     let posted = control(&socket, LOCAL_POST).await;
     assert_eq!(posted["ok"], true, "{posted}");
-    assert_eq!(posted["result"]["records"][0]["channel"], "#space");
+    assert_eq!(posted["result"]["records"][0]["channel"], "#open");
     assert_eq!(posted["result"]["records"].as_array().unwrap().len(), 1);
     let joined_account =
         LOCAL_POST.replace(r#"{"accounts":["carol"]}"#, r#"{"joined_account":"carol"}"#);
     let empty = control(&socket, &joined_account).await;
     assert_eq!(empty["code"], "NO_JOINED_CHANNELS", "{empty}");
+    config = joined;
     config.accounts.retain(|account| account.name != "carol");
     config.membership_generation = Some(3);
     render(&file, &config);
@@ -1934,7 +1978,11 @@ async fn running_aircd_delivers_local_posts_to_opted_in_sessions_only() {
         token_sha256: token_hash(TOKEN),
         system_publish: Vec::new(),
     });
-    config.channels[0].members.push("carol".into());
+    config.channels[0]
+        .members
+        .as_mut()
+        .unwrap()
+        .push("carol".into());
     let file = dir.path().join("server.toml");
     render(&file, &config);
     let mut child = spawn(
@@ -2019,9 +2067,11 @@ async fn local_system_channel_targets_follow_the_applied_catalog_and_acl() {
     config.membership_generation = Some(1);
     config.channels.push(Channel {
         name: "#work".into(),
-        members: vec!["alice".into()],
-        operators: Vec::new(),
+        members: Some(vec!["alice".into()]),
+        operators: vec!["alice".into()],
+        founder: Some("alice".into()),
         moderated: false,
+        ..Channel::default()
     });
     let file = dir.path().join("server.toml");
     render(&file, &config);
@@ -2102,18 +2152,19 @@ async fn local_system_channel_targets_follow_the_applied_catalog_and_acl() {
         "#space,#work"
     );
 
-    let mut revoked = config.clone();
-    revoked.membership_generation = Some(4);
-    revoked.channels[1].members = vec!["bob".into()];
-    render(&file, &revoked);
+    let mut stale = config.clone();
+    stale.membership_generation = Some(4);
+    stale.channels[1].members = Some(vec!["bob".into()]);
+    render(&file, &stale);
     assert_eq!(control(&socket, reload).await["ok"], true);
-    assert_eq!(expect(&mut alice, "KICK").await.params[0], "#work");
     let posted = control(&socket, &request).await;
     assert_eq!(posted["result"]["records"].as_array().unwrap().len(), 2);
     assert_eq!(
         expect(&mut alice, "SYSTEM").await.tags["airc.dev/system-channels"],
-        "#space"
+        "#space,#work"
     );
+    alice.get_mut().write_all(b"PART #work\r\n").await.unwrap();
+    expect(&mut alice, "PART").await;
     let posted = control(&socket, &joined_request).await;
     let records = posted["result"]["records"].as_array().unwrap();
     assert_eq!(records.len(), 1, "{posted}");
@@ -2133,6 +2184,7 @@ async fn local_system_channel_targets_follow_the_applied_catalog_and_acl() {
     assert_eq!(control(&socket, &request).await, unavailable);
 
     config.membership_generation = Some(7);
+    config.channels[1].members = None;
     render(&file, &config);
     assert_eq!(control(&socket, reload).await["ok"], true);
     assert_ne!(control(&socket, status).await["result"]["id"], id);

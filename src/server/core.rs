@@ -8,7 +8,9 @@ use crate::{
         READ_ID_DEPENDENCIES, READ_ID_REPLY, READ_ID_REQUEST, STATE_CHANGE_TAG, fold,
         valid_channel, valid_nick, valid_read_id,
     },
-    store::{Ban, Departure, HistoryVisibility, Store, Trim, timestamp},
+    store::{
+        Ban, ChannelAccess, Departure, FatalAccessState, HistoryVisibility, Store, Trim, timestamp,
+    },
     system as system_protocol,
 };
 use anyhow::{Result, ensure};
@@ -173,16 +175,18 @@ impl Channel {
     }
 }
 
-/// The live configuration; membership reload replaces it for every reader.
+/// The live configuration; reload replaces credentials and limits for HTTP readers.
 pub(super) type SharedConfig = Arc<std::sync::RwLock<Arc<Config>>>;
 
 pub(super) struct State {
     config: Arc<Config>,
     shared: SharedConfig,
     store: Store,
-    fatal_upload_error: Option<anyhow::Error>,
+    fatal_error: Option<anyhow::Error>,
     clients: BTreeMap<u64, Client>,
     channels: BTreeMap<String, Channel>,
+    access: BTreeMap<String, ChannelAccess>,
+    credentials: BTreeMap<String, String>,
     /// Invalidated on a write failure and reloaded before the next comparison.
     provisional_departures: Option<BTreeMap<String, Departure>>,
     last_checkpoint_attempt: Option<Instant>,
@@ -215,19 +219,32 @@ pub(super) fn reloadable_baseline(config: &Config) -> Result<serde_json::Value> 
     Ok(value)
 }
 
+fn account_credentials(config: &Config) -> BTreeMap<String, String> {
+    config
+        .accounts
+        .iter()
+        .map(|account| (account.name.clone(), account.token_sha256.clone()))
+        .collect()
+}
+
 impl State {
     pub fn new(config: Arc<Config>, store: Store) -> Result<Self> {
         let mut channels = BTreeMap::new();
+        let mut access = BTreeMap::new();
         for c in &config.channels {
-            channels.insert(fold(&c.name), Channel::load(c, &store)?);
+            let key = fold(&c.name);
+            access.insert(key.clone(), store.channel_access(&key)?);
+            channels.insert(key, Channel::load(c, &store)?);
         }
         Ok(Self {
             shared: Arc::new(std::sync::RwLock::new(config.clone())),
+            credentials: account_credentials(&config),
             config,
             store,
-            fatal_upload_error: None,
+            fatal_error: None,
             clients: BTreeMap::new(),
             channels,
+            access,
             provisional_departures: Some(BTreeMap::new()),
             last_checkpoint_attempt: None,
             system_rates: system::Rates::new(),
@@ -369,6 +386,20 @@ impl State {
             .filter(|channel| !self.channels.contains_key(&fold(&channel.name)))
             .cloned()
             .collect::<Vec<_>>();
+        for (key, access) in &self.access {
+            let checked = self.store.channel_status(key).and_then(|stored| {
+                FatalAccessState::check_identity(key, &access.incarnation, stored.as_ref())
+            });
+            if let Err(error) = &checked {
+                if error.is::<FatalAccessState>() {
+                    self.fatal_error = Some(anyhow::anyhow!("{error:#}"));
+                }
+                return control_failure(
+                    "STORAGE_ERROR",
+                    &format!("channel changes were not applied: {error:#}"),
+                );
+            }
+        }
         // Purges and additions, with every stored-state load an addition
         // needs, commit together or not at all.
         let prepared =
@@ -379,6 +410,9 @@ impl State {
         let prepared = match prepared {
             Ok(prepared) => prepared,
             Err(error) => {
+                if error.is::<FatalAccessState>() {
+                    self.fatal_error = Some(anyhow::anyhow!("{error:#}"));
+                }
                 return control_failure(
                     "STORAGE_ERROR",
                     &format!("channel changes were not applied: {error:#}"),
@@ -410,7 +444,10 @@ impl State {
             )
             .filter_map(|(key, reason)| self.channels.remove(key).map(|channel| (channel, reason)))
             .collect::<Vec<_>>();
-        self.channels.extend(prepared);
+        self.channels.extend(prepared.added);
+        let previous_access = std::mem::replace(&mut self.access, prepared.access);
+        let previous_credentials =
+            std::mem::replace(&mut self.credentials, account_credentials(&next));
         self.config = next.clone();
         self.system_rates.retain_accounts(&next);
         *self
@@ -434,20 +471,14 @@ impl State {
             }
         }
         // A removed account or a changed token hash ends every session of it.
-        let token = |config: &Config, name: &str| {
-            config
-                .accounts
-                .iter()
-                .find(|a| a.name == name)
-                .map(|a| a.token_sha256.clone())
-        };
         let revoked = self
             .clients
             .iter()
             .filter_map(|(id, c)| {
                 let account = c.account.as_deref()?;
-                let kept =
-                    token(&old, account).is_some() && token(&old, account) == token(&next, account);
+                let kept = self.credentials.get(account).is_some_and(|credential| {
+                    previous_credentials.get(account) == Some(credential)
+                });
                 (!kept).then(|| (*id, account.to_owned()))
             })
             .collect::<Vec<_>>();
@@ -459,14 +490,8 @@ impl State {
         // Channel membership and configured operator roles follow the new ACL.
         let mut kicked = Vec::new();
         let mut kicks = 0usize;
-        for channel in next.channels.clone() {
+        for channel in &next.channels {
             let key = fold(&channel.name);
-            let was_operator = |account: &str| {
-                old.channels
-                    .iter()
-                    .find(|c| fold(&c.name) == key)
-                    .is_some_and(|c| c.operators.iter().any(|a| a == account))
-            };
             let members = self.channels[&key]
                 .members
                 .iter()
@@ -479,47 +504,100 @@ impl State {
                 })
                 .collect::<Vec<_>>();
             for (id, role, account) in members {
-                let name = self.channels[&key].name.clone();
-                let nick = self.clients[&id].nick.clone();
-                let peers = self.channels[&key]
-                    .members
-                    .keys()
-                    .copied()
-                    .collect::<Vec<_>>();
-                if !channel.members.contains(&account) {
-                    let mut kick = Message::new("KICK", [&name, &nick, "Membership revoked"]);
-                    kick.prefix = Some(self.config.server_name.clone());
-                    self.broadcast(peers, kick);
-                    self.channels.get_mut(&key).unwrap().members.remove(&id);
+                if !self.may_read(&account, &key) {
+                    self.evict_channel_member(&key, id);
                     if kicked.len() < MAX_KICK_DETAILS {
-                        kicked.push(serde_json::json!({"channel": name, "account": account}));
+                        kicked
+                            .push(serde_json::json!({"channel": channel.name, "account": account}));
                     }
                     kicks += 1;
                     continue;
                 }
-                let operator = channel.operators.contains(&account);
-                let change = if operator && !was_operator(&account) && !role.op {
-                    Some("+o")
-                } else if !operator && was_operator(&account) && role.op {
-                    Some("-o")
-                } else {
-                    None
-                };
-                if let Some(change) = change {
-                    self.channels
-                        .get_mut(&key)
-                        .unwrap()
-                        .members
-                        .get_mut(&id)
-                        .unwrap()
-                        .op = change == "+o";
-                    let mut mode = Message::new("MODE", [&name, change, &nick]);
+                if role.op && !channel.operators.contains(&account) {
+                    let live = self.channels.get_mut(&key).unwrap();
+                    live.members.get_mut(&id).unwrap().op = false;
+                    let peers = live.members.keys().copied().collect::<Vec<_>>();
+                    let mut mode =
+                        Message::new("MODE", [&live.name, "-o", &self.clients[&id].nick]);
                     mode.prefix = Some(self.config.server_name.clone());
                     self.broadcast(peers, mode);
                 }
             }
         }
+        self.abort_access_batches(|state, client, key| {
+            previous_access.get(key).is_some_and(|old| {
+                !state.access.contains_key(key)
+                    || client.account.as_deref().is_some_and(|account| {
+                        old.permits(account) && !state.may_read(account, key)
+                    })
+            })
+        });
         self.reloaded(disconnected.into_iter().collect(), kicked, kicks, deletions)
+    }
+
+    fn evict_channel_member(&mut self, key: &str, id: u64) {
+        let channel = self.channels.get_mut(key).unwrap();
+        let mut kick = Message::new(
+            "KICK",
+            [&channel.name, &self.clients[&id].nick, "Membership revoked"],
+        );
+        kick.prefix = Some(self.config.server_name.clone());
+        let peers = channel.members.keys().copied().collect::<Vec<_>>();
+        channel.members.remove(&id);
+        self.broadcast(peers, kick);
+    }
+
+    fn abort_access_batches(&mut self, affected: impl Fn(&Self, &Client, &str) -> bool) {
+        let sessions = self
+            .clients
+            .iter()
+            .filter_map(|(&id, client)| {
+                let batch = client.batch.as_ref()?;
+                affected(self, client, &fold(&batch.target)).then_some(id)
+            })
+            .collect::<Vec<_>>();
+        for id in sessions {
+            self.abort_batch(id, &["MULTILINE_INVALID"], "Channel access changed");
+        }
+    }
+
+    #[cfg(test)]
+    fn revoke_channel_grant(&mut self, key: &str, account: &str) -> Result<()> {
+        let channel = self
+            .config
+            .channels
+            .iter()
+            .find(|channel| fold(&channel.name) == key)
+            .ok_or_else(|| anyhow::anyhow!("no active channel"))?;
+        let identity = &self.access[key].incarnation;
+        let result = self.store.revoke_channel_grant(
+            key,
+            identity,
+            account,
+            channel,
+            self.config.control_unix.is_some(),
+        );
+        if let Err(error) = &result
+            && error.is::<FatalAccessState>()
+        {
+            self.fatal_error = Some(anyhow::anyhow!("{error:#}"));
+        }
+        if let Some(updated) = result? {
+            self.access.insert(key.to_owned(), updated);
+            let affected = self.channels[key]
+                .members
+                .keys()
+                .copied()
+                .filter(|id| self.clients[id].account.as_deref() == Some(account))
+                .collect::<Vec<_>>();
+            for id in affected {
+                self.evict_channel_member(key, id);
+            }
+            self.abort_access_batches(|_, client, target| {
+                target == key && client.account.as_deref() == Some(account)
+            });
+        }
+        Ok(())
     }
 
     /// Applied state is always exact. `disconnected` is bounded by the
@@ -571,8 +649,18 @@ impl State {
         }
     }
 
-    pub(super) fn take_fatal_upload_error(&mut self) -> Option<anyhow::Error> {
-        self.fatal_upload_error.take()
+    pub(super) fn take_fatal_error(&mut self) -> Option<anyhow::Error> {
+        self.fatal_error.take()
+    }
+
+    fn stop_on_fatal_state<T>(&mut self, result: &Result<T>) -> bool {
+        if let Err(error) = result
+            && (error.is::<FatalAccessState>() || error.is::<crate::store::FatalUploadState>())
+        {
+            self.fatal_error = Some(anyhow::anyhow!("{error:#}"));
+            return true;
+        }
+        false
     }
 
     pub fn shutdown(&mut self) {
@@ -692,6 +780,9 @@ impl State {
                 reply,
             } => {
                 let result = self.admit_put(&scope, &credential, &key);
+                if self.stop_on_fatal_state(&result) {
+                    return;
+                }
                 let _ = reply.send(result);
             }
             Event::Upload {
@@ -701,31 +792,36 @@ impl State {
                 reply,
             } => {
                 let result = self.handle_upload(scope, &credential, action);
-                if let Some(error) = result
-                    .as_ref()
-                    .err()
-                    .and_then(|error| error.downcast_ref::<crate::store::FatalUploadState>())
-                {
-                    self.fatal_upload_error = Some(anyhow::anyhow!("{error}"));
+                if self.stop_on_fatal_state(&result) {
                     return;
                 }
                 if let Err(error) = self.store.restore_upload_autocommit() {
-                    self.fatal_upload_error = Some(error.context("restore upload database state"));
+                    self.fatal_error = Some(error.context("restore upload database state"));
                     // Dropping the reply breaks an in-flight PUT before headers.
                     return;
                 }
                 let _ = reply.send(result);
             }
-            Event::Download { account, id, reply } => {
-                let result = self
-                    .store
-                    .artifact(&id)
-                    .map(|a| a.filter(|a| self.config.may_read(&account, &a.channel)));
+            Event::Download {
+                account,
+                credential,
+                id,
+                reply,
+            } => {
+                let result = if self.has_credential(&account, &credential) {
+                    self.store
+                        .artifact(&id)
+                        .map(|a| a.filter(|a| self.may_read(&account, &a.channel)))
+                } else {
+                    Ok(None)
+                };
                 let _ = reply.send(result);
             }
             Event::Control { op, reply } => {
                 let result = self.control(op);
-                let _ = reply.send(result);
+                if self.fatal_error.is_none() {
+                    let _ = reply.send(result);
+                }
             }
             _ => {}
         }
@@ -1018,7 +1114,7 @@ impl State {
                 let list = self
                     .channels
                     .values()
-                    .filter(|c| self.config.may_read(&account, &c.name))
+                    .filter(|c| self.may_read(&account, &c.name))
                     .map(|c| (c.name.clone(), c.members.len().to_string(), c.topic.clone()))
                     .collect::<Vec<_>>();
                 self.numeric(id, "321", &["Channel", "Users Name"]);
@@ -1309,8 +1405,13 @@ impl State {
     fn join(&mut self, id: u64, name: &str, read_id: Option<&str>) {
         let key = fold(name);
         let account = self.clients[&id].account.clone().unwrap();
-        if !self.config.may_read(&account, &key) {
-            self.read_numeric(id, "403", &[name, "No accessible channel"], read_id);
+        if !self.may_read(&account, &key) {
+            let (numeric, reason) = if self.access.contains_key(&key) {
+                ("473", "Cannot join channel (+i)")
+            } else {
+                ("403", "No accessible channel")
+            };
+            self.read_numeric(id, numeric, &[name, reason], read_id);
             return;
         }
         let c = &self.channels[&key];
@@ -1321,14 +1422,7 @@ impl State {
             self.read_numeric(id, "474", &[name, "Cannot join channel (+b)"], read_id);
             return;
         }
-        let op = self
-            .config
-            .channels
-            .iter()
-            .find(|c| fold(&c.name) == key)
-            .unwrap()
-            .operators
-            .contains(&account);
+        let op = self.eligible_operator(&account, &key);
         let c = self.channels.get_mut(&key).unwrap();
         c.members.insert(id, Role { op, voice: false });
         let name = c.name.clone();
@@ -1361,16 +1455,44 @@ impl State {
     }
 
     fn read_member(&mut self, id: u64, name: &str, read_id: Option<&str>) -> bool {
-        if self
-            .channels
-            .get(&fold(name))
-            .is_some_and(|c| c.members.contains_key(&id))
-        {
+        if self.joined(id, &fold(name)) {
             true
         } else {
             self.read_numeric(id, "442", &[name, "You are not on that channel"], read_id);
             false
         }
+    }
+
+    fn may_read(&self, account: &str, channel: &str) -> bool {
+        self.credentials.contains_key(account)
+            && self
+                .access
+                .get(&fold(channel))
+                .is_some_and(|access| access.permits(account))
+    }
+
+    fn has_credential(&self, account: &str, credential: &str) -> bool {
+        self.credentials
+            .get(account)
+            .is_some_and(|hash| hash == credential)
+    }
+
+    fn joined(&self, id: u64, key: &str) -> bool {
+        self.channels
+            .get(key)
+            .is_some_and(|channel| channel.members.contains_key(&id))
+            && self.clients[&id]
+                .account
+                .as_deref()
+                .is_some_and(|account| self.may_read(account, key))
+    }
+
+    fn eligible_operator(&self, account: &str, key: &str) -> bool {
+        self.config
+            .channels
+            .iter()
+            .find(|channel| fold(&channel.name) == key)
+            .is_some_and(|channel| channel.operators.iter().any(|entry| entry == account))
     }
 
     fn banned(&self, id: u64, channel: &str) -> bool {
@@ -1382,6 +1504,9 @@ impl State {
     }
 
     fn may_speak(&self, id: u64, channel: &str) -> bool {
+        if !self.joined(id, channel) {
+            return false;
+        }
         let c = &self.channels[channel];
         c.members
             .get(&id)
@@ -1599,7 +1724,7 @@ impl State {
         let refs = attachments::parse_refs(raw)
             .filter(|refs| attachments::valid_positions(&m.params[1], refs))
             .ok_or("invalid")?;
-        if keep.is_none() || !self.config.may_read(&account, key) {
+        if keep.is_none() || !self.may_read(&account, key) {
             return Err("unavailable".into());
         }
         let _ = self.store.sweep_staged(attachments::SWEEP_LIMIT);
@@ -2146,12 +2271,36 @@ impl State {
                         .iter()
                         .find(|(_, c)| fold(&c.nick) == fold(nick))
                         .map(|(id, _)| *id);
-                    let Some(role) = target
-                        .and_then(|id| self.channels.get_mut(&key).unwrap().members.get_mut(&id))
-                    else {
+                    let Some(target) = target.filter(|&target| self.joined(target, &key)) else {
                         self.numeric(id, "441", &[nick, &name, "User not in channel"]);
                         continue;
                     };
+                    if mode == 'o'
+                        && adding
+                        && !self.clients[&target]
+                            .account
+                            .as_deref()
+                            .is_some_and(|account| self.eligible_operator(account, &key))
+                    {
+                        self.numeric(
+                            id,
+                            "696",
+                            &[
+                                &name,
+                                "o",
+                                nick,
+                                "Target account is not eligible for channel operator",
+                            ],
+                        );
+                        continue;
+                    }
+                    let role = self
+                        .channels
+                        .get_mut(&key)
+                        .unwrap()
+                        .members
+                        .get_mut(&target)
+                        .unwrap();
                     if mode == 'o' {
                         role.op = adding;
                     } else {
@@ -2363,11 +2512,7 @@ impl State {
     }
 
     fn who(&mut self, id: u64, name: &str) {
-        if self
-            .channels
-            .get(&fold(name))
-            .is_some_and(|c| c.members.contains_key(&id))
-        {
+        if self.joined(id, &fold(name)) {
             let c = &self.channels[&fold(name)];
             let rows = c
                 .members
@@ -2482,11 +2627,7 @@ impl State {
             return Ok(());
         }
         let channel = fold(&p[1]);
-        if !self
-            .channels
-            .get(&channel)
-            .is_some_and(|c| c.members.contains_key(&id))
-        {
+        if !self.joined(id, &channel) {
             fail(
                 self,
                 "INVALID_TARGET",
@@ -2641,10 +2782,11 @@ impl State {
             return Ok(());
         };
         let mut rows = Vec::new();
-        for c in self.channels.values().filter(|c| {
-            self.config
-                .may_read(self.clients[&id].account.as_deref().unwrap(), &c.name)
-        }) {
+        for c in self
+            .channels
+            .values()
+            .filter(|c| self.may_read(self.clients[&id].account.as_deref().unwrap(), &c.name))
+        {
             if let Some(row) = self
                 .store
                 .latest_history(&fold(&c.name), 1, self.history_visibility(id))?
@@ -2796,9 +2938,10 @@ mod tests {
             }],
             channels: vec![ChannelConfig {
                 name: "#work".into(),
-                members: vec!["alice".into()],
-                operators: vec![],
+                members: Some(vec!["alice".into()]),
+                operators: vec!["alice".into()],
                 moderated: false,
+                ..ChannelConfig::default()
             }],
             artifacts: None,
         });
@@ -2859,9 +3002,10 @@ mod tests {
             }],
             channels: vec![ChannelConfig {
                 name: "#work".into(),
-                members: vec!["alice".into()],
-                operators: vec![],
+                members: Some(vec!["alice".into()]),
+                operators: vec!["alice".into()],
                 moderated: false,
+                ..ChannelConfig::default()
             }],
             artifacts: None,
         }
@@ -3191,9 +3335,11 @@ mod tests {
             accounts: vec![account("alice"), account("bob")],
             channels: vec![ChannelConfig {
                 name: "#space".into(),
-                members: vec!["alice".into(), "bob".into()],
-                operators: vec![],
+                members: Some(vec!["alice".into(), "bob".into()]),
+                operators: vec!["alice".into()],
+                founder: Some("alice".into()),
                 moderated: false,
+                ..ChannelConfig::default()
             }],
             artifacts: None,
         };
@@ -3221,7 +3367,16 @@ mod tests {
                 .members
                 .insert(id, Role::default());
         }
-        config.channels[0].members.retain(|m| m != "bob");
+        // A storage transition staged in the same reload removes Bob's grants.
+        state
+            .store
+            .execute_for_test(
+                "CREATE TRIGGER test_withdraw_grant AFTER UPDATE OF founder ON channels
+             WHEN new.name='#space' BEGIN
+               DELETE FROM channel_invites WHERE channel='#space' AND account='bob';
+             END;",
+            )
+            .unwrap();
         config.membership_generation = Some(2);
         let reply = state.reload(config, "two".into());
         let result = &reply["result"];
@@ -3239,9 +3394,15 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let channel = |name: &str| ChannelConfig {
             name: name.into(),
-            members: vec!["alice".into()],
-            operators: vec![],
+            members: Some(vec!["alice".into()]),
+            operators: vec!["alice".into()],
             moderated: false,
+            ..ChannelConfig::default()
+        };
+        let new_channel = |name: &str| ChannelConfig {
+            name: name.into(),
+            initial_mode: crate::config::InitialChannelMode::Open,
+            ..ChannelConfig::default()
         };
         let mut config = Config {
             server_name: "test.airc".into(),
@@ -3271,16 +3432,16 @@ mod tests {
         let mut state = State::new(Arc::new(config.clone()), store).unwrap();
         state.set_source("one".into(), reloadable_baseline(&config).unwrap());
         // A -> A+B applies the addition with the exact applied spelling kept.
-        config.channels.push(channel("#b"));
+        config.channels.push(new_channel("#b"));
         config.membership_generation = Some(2);
         let reply = state.reload(config.clone(), "two".into());
         assert_eq!(reply["ok"], true, "{reply}");
-        assert!(state.channels.contains_key("#b") && state.config.may_read("alice", "#b"));
+        assert!(state.channels.contains_key("#b") && state.may_read("alice", "#b"));
         assert_eq!(state.channels["#mixed"].topic, "kept topic");
         // A+B -> A+C removes B, and a case rename of A, are both refused
         // against the currently applied catalog rather than the startup one.
         let mut replaced = config.clone();
-        replaced.channels[1] = channel("#c");
+        replaced.channels[1] = new_channel("#c");
         let mut renamed = config.clone();
         renamed.channels[0].name = "#mixed".into();
         for candidate in [replaced, renamed] {
@@ -3295,15 +3456,21 @@ mod tests {
         state
             .store
             .execute_for_test(
-                "INSERT INTO channels(name, moderated, topic) VALUES ('#d', 0, 'bad' || char(10) || 'topic')",
+                "CREATE TRIGGER bad_topic AFTER INSERT ON channels WHEN new.name='#d' BEGIN
+                   UPDATE channels SET topic='bad' || char(10) || 'topic' WHERE name=new.name;
+                 END;",
             )
             .unwrap();
         let mut added = config.clone();
-        added.channels.push(channel("#d"));
+        added.channels.push(new_channel("#d"));
         added.membership_generation = Some(3);
         let reply = state.reload(added.clone(), "three".into());
         assert_eq!(reply["code"], "STORAGE_ERROR", "{reply}");
-        assert!(!state.channels.contains_key("#d") && !state.config.may_read("alice", "#d"));
+        assert!(
+            reply.to_string().contains("invalid stored topic"),
+            "{reply}"
+        );
+        assert!(!state.channels.contains_key("#d") && !state.may_read("alice", "#d"));
         assert_eq!(state.config.membership_generation, Some(2));
         assert_eq!(state.digest.as_deref(), Some("two"));
         assert!(
@@ -3311,12 +3478,14 @@ mod tests {
                 .shared_config()
                 .read()
                 .unwrap()
-                .may_read("alice", "#d")
+                .channels
+                .iter()
+                .any(|channel| channel.name == "#d")
         );
         // Once storage is repaired, the same desired state applies once.
         state
             .store
-            .execute_for_test("UPDATE channels SET topic='' WHERE name='#d'")
+            .execute_for_test("DROP TRIGGER bad_topic")
             .unwrap();
         assert_eq!(state.reload(added.clone(), "three".into())["ok"], true);
         assert!(state.channels.contains_key("#d"));
@@ -3348,9 +3517,10 @@ mod tests {
         };
         let channel = |name: &str| ChannelConfig {
             name: name.into(),
-            members: vec!["alice".into(), "bob".into()],
-            operators: vec![],
+            members: Some(vec!["alice".into(), "bob".into()]),
+            operators: vec!["alice".into()],
             moderated: false,
+            ..ChannelConfig::default()
         };
         let config = Config {
             server_name: "test.airc".into(),
@@ -3424,6 +3594,617 @@ mod tests {
     }
 
     #[test]
+    fn grant_removal_and_channel_closure_discard_batches_owned_by_absent_sessions() {
+        for change in ["revoke", "archive", "delete"] {
+            let (mut state, mut wires, mut config, _directory) = deletion_state();
+            let send = |state: &mut State, id, line: &str| {
+                state.handle(Event::Message(id, Message::parse(line).unwrap()));
+            };
+            for (id, nick, channel) in [(3, "bob-alt", "#gone"), (4, "bob-space", "#space")] {
+                let (out, wire) = mpsc::channel(128);
+                let (kill, _) = watch::channel(false);
+                state.handle(Event::Connect {
+                    id,
+                    out,
+                    queued: Arc::default(),
+                    kill,
+                });
+                for line in [
+                    "CAP REQ :message-tags batch draft/multiline",
+                    "PASS bob:test",
+                    &format!("NICK {nick}"),
+                    "USER bob 0 * :Bob",
+                    "CAP END",
+                    &format!("JOIN {channel}"),
+                ] {
+                    send(&mut state, id, line);
+                }
+                wires.push(wire);
+            }
+            for (id, channel) in [(2, "#gone"), (3, "#gone"), (4, "#space")] {
+                send(
+                    &mut state,
+                    id,
+                    &format!("BATCH +part{id} draft/multiline {channel}"),
+                );
+                send(
+                    &mut state,
+                    id,
+                    &format!("@batch=part{id} PRIVMSG {channel} :before change"),
+                );
+                assert!(state.clients[&id].batch.is_some());
+            }
+            send(&mut state, 1, "KICK #gone bob");
+            assert!(!state.joined(2, "#gone"));
+            assert!(state.joined(3, "#gone") && state.may_read("bob", "#gone"));
+            assert!(state.clients[&2].batch.is_some());
+            for wire in &mut wires {
+                drain(wire);
+            }
+            let history_before = state.store.history("#gone").unwrap().len();
+            if change == "revoke" {
+                state.revoke_channel_grant("#gone", "bob").unwrap();
+            } else {
+                if change == "archive" {
+                    let id = state.access["#gone"].incarnation.clone();
+                    config
+                        .archived_channels
+                        .push(crate::config::ChannelIdentity {
+                            name: "#gone".into(),
+                            id,
+                        });
+                } else {
+                    config.removed_channels.push("#gone".into());
+                }
+                config.channels.retain(|channel| channel.name != "#gone");
+                config.membership_generation = Some(2);
+                let applied = state.reload(config, "two".into());
+                assert_eq!(applied["ok"], true, "{applied}");
+            }
+            let absent = drain(&mut wires[1]);
+            assert!(
+                absent.contains("FAIL BATCH MULTILINE_INVALID"),
+                "{change}: {absent}"
+            );
+            assert!(!absent.contains("KICK"), "{change}: {absent}");
+            let joined = drain(&mut wires[2]);
+            assert_eq!(
+                joined.matches("KICK #gone bob-alt").count(),
+                1,
+                "{change}: {joined}"
+            );
+            assert!(
+                joined.contains("FAIL BATCH MULTILINE_INVALID"),
+                "{change}: {joined}"
+            );
+            assert!(drain(&mut wires[3]).is_empty());
+            assert_eq!(state.clients[&4].batch.as_ref().unwrap().target, "#space");
+            drain(&mut wires[0]);
+            for id in [2, 3] {
+                assert!(state.clients[&id].batch.is_none());
+                assert!(state.clients[&id].discarded.contains(&format!("part{id}")));
+                send(
+                    &mut state,
+                    id,
+                    &format!("@batch=part{id} PRIVMSG #gone :ignored tail"),
+                );
+                send(&mut state, id, &format!("BATCH -part{id}"));
+            }
+            for wire in &mut wires {
+                assert!(drain(wire).is_empty());
+            }
+            let expected = if change == "delete" {
+                0
+            } else {
+                history_before
+            };
+            assert_eq!(state.store.history("#gone").unwrap().len(), expected);
+        }
+    }
+
+    #[test]
+    fn access_identity_disagreement_stops_the_actor_before_the_next_request() {
+        use tokio::sync::oneshot;
+
+        for path in ["begin", "admit", "revoke"] {
+            let (mut state, _wires, _config, _directory) = deletion_state();
+            let (scope, old) = state.test_begin("bob", "#gone", false, b"x").unwrap();
+            assert!(state.joined(2, "#gone"));
+            state.store.execute_for_test(
+                "UPDATE channel_lifecycle SET id='12345678-1234-4234-8234-123456789012' WHERE name='#gone'",
+            ).unwrap();
+            let (tx, rx) = mpsc::channel(4);
+            let (upload_reply, mut upload) = oneshot::channel();
+            let (admit_reply, mut admit) = oneshot::channel();
+            match path {
+                "begin" => tx
+                    .try_send(Event::Upload {
+                        scope,
+                        credential: token_hash("test"),
+                        action: super::super::http::UploadAction::Begin(
+                            crate::upload::Preparation {
+                                upload: uuid::Uuid::new_v4().to_string(),
+                                filename: "fresh.txt".into(),
+                                bytes: 1,
+                                sha256: token_hash("x"),
+                            },
+                            super::super::http::ActiveUploads::default(),
+                        ),
+                        reply: upload_reply,
+                    })
+                    .unwrap(),
+                "admit" => tx
+                    .try_send(Event::AdmitUpload {
+                        scope,
+                        credential: token_hash("test"),
+                        key: old,
+                        reply: admit_reply,
+                    })
+                    .unwrap(),
+                _ => assert!(
+                    state
+                        .revoke_channel_grant("#gone", "bob")
+                        .unwrap_err()
+                        .is::<FatalAccessState>()
+                ),
+            }
+            let (reply, mut status) = oneshot::channel();
+            tx.try_send(Event::Control {
+                op: ControlOp::Status,
+                reply,
+            })
+            .unwrap();
+            drop(tx);
+            let error = super::super::run_actor(state, rx).unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains("channel access identity disagrees with SQLite for #gone"),
+                "{error:#}"
+            );
+            assert!(
+                matches!(status.try_recv(), Err(oneshot::error::TryRecvError::Closed)),
+                "{path}"
+            );
+            if path == "begin" {
+                assert!(matches!(
+                    upload.try_recv(),
+                    Err(oneshot::error::TryRecvError::Closed)
+                ));
+            } else if path == "admit" {
+                assert!(matches!(
+                    admit.try_recv(),
+                    Err(oneshot::error::TryRecvError::Closed)
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn grant_revoke_rechecks_queued_channel_paths_and_rolls_back_on_storage_error() {
+        let (mut state, mut wires, _config, _directory) = deletion_state();
+        let send = |state: &mut State, id, line: &str| {
+            state.handle(Event::Message(id, Message::parse(line).unwrap()));
+        };
+        let bob = state.clients.get_mut(&2).unwrap();
+        bob.caps.extend(
+            [
+                CATCH_UP,
+                crate::pins::CAP,
+                crate::pins::READ_CAP,
+                "echo-message",
+            ]
+            .map(str::to_owned),
+        );
+        let (out, mut second) = mpsc::channel(128);
+        let (kill, _alive) = watch::channel(false);
+        state.handle(Event::Connect {
+            id: 3,
+            out,
+            queued: Arc::default(),
+            kill,
+        });
+        for line in [
+            "PASS bob:test",
+            "NICK another-bob",
+            "USER bob 0 * :Bob",
+            "JOIN #gone",
+        ] {
+            send(&mut state, 3, line);
+        }
+        state
+            .store
+            .record_departure("bob", "2000-01-01T00:00:00.000Z", 0)
+            .unwrap();
+        let owned = state
+            .test_upload("bob", "#gone", false, b"published")
+            .unwrap()
+            .reservation;
+        let staged = state
+            .test_upload("bob", "#gone", true, b"stage")
+            .unwrap()
+            .reservation;
+        let (scope, key) = state.test_begin("bob", "#gone", false, b"late").unwrap();
+        let credential = token_hash("test");
+        state.admit_put(&scope, &credential, &key).unwrap();
+        let active = super::super::http::ActiveUploads::default()
+            .protect(&key.artifact)
+            .unwrap();
+        let (put_reply, mut put_result) = tokio::sync::oneshot::channel();
+        let pending_put = Event::Upload {
+            scope,
+            credential: credential.clone(),
+            action: super::super::http::UploadAction::Put(key.clone(), b"late".to_vec(), active),
+            reply: put_reply,
+        };
+        let download = || {
+            let (reply, result) = tokio::sync::oneshot::channel();
+            (
+                Event::Download {
+                    account: "bob".into(),
+                    credential: credential.clone(),
+                    id: owned.artifact.clone(),
+                    reply,
+                },
+                result,
+            )
+        };
+        let (before, mut before_result) = download();
+        state.handle(before);
+        assert_eq!(
+            before_result.try_recv().unwrap().unwrap().unwrap().data,
+            b"published"
+        );
+        let (pending_download, mut download_result) = download();
+        state.store.execute_for_test(
+            "UPDATE channel_invites SET pending=1,invited_by='Alice' WHERE channel='#gone' AND account='bob';
+             CREATE TRIGGER refuse_stage_removal BEFORE DELETE ON staged
+             WHEN old.channel='#gone' AND old.account='bob' BEGIN SELECT RAISE(ABORT,'stage deletion fault'); END;",
+        ).unwrap();
+        send(
+            &mut state,
+            2,
+            &format!(
+                "@+airc-attach={}@0 BATCH +late draft/multiline #gone",
+                staged.artifact
+            ),
+        );
+        send(&mut state, 2, "@batch=late PRIVMSG #gone :[Image #1]");
+        // Both admitted HTTP work and the open multiline batch wait behind a
+        // grant mutation. An aborted mutation changes neither the mirror nor the batch.
+        for wire in wires.iter_mut().chain([&mut second]) {
+            drain(wire);
+        }
+        let error = state.revoke_channel_grant("#gone", "bob").unwrap_err();
+        assert!(
+            error.to_string().contains("stage deletion fault"),
+            "{error:#}"
+        );
+        assert!(state.joined(2, "#gone") && state.joined(3, "#gone"));
+        assert!(state.store.staged(&staged.artifact).unwrap().is_some());
+        assert_eq!(
+            state.store.invite_for_test("#gone", "bob").unwrap(),
+            Some((true, Some("Alice".into())))
+        );
+        assert!(matches!(
+            state
+                .store
+                .upload_row("bob", &key)
+                .unwrap()
+                .unwrap()
+                .location,
+            crate::store::Location::Open
+        ));
+        assert!(state.clients[&2].batch.is_some());
+        assert!(drain(&mut wires[1]).is_empty());
+        state
+            .store
+            .execute_for_test("DROP TRIGGER refuse_stage_removal;")
+            .unwrap();
+        state.revoke_channel_grant("#gone", "bob").unwrap();
+        assert!(state.credentials.contains_key("bob") && state.joined(2, "#space"));
+        assert!(state.clients[&2].batch.is_none());
+        assert!(
+            !state
+                .store
+                .channel_access("#gone")
+                .unwrap()
+                .grants
+                .contains("bob")
+        );
+        assert!(state.store.staged(&staged.artifact).unwrap().is_none());
+        assert!(
+            state
+                .store
+                .invite_for_test("#gone", "bob")
+                .unwrap()
+                .is_none()
+        );
+        assert!(state.store.upload_row("bob", &key).unwrap().is_none());
+        assert!(matches!(
+            state
+                .store
+                .upload_row("bob", &owned)
+                .unwrap()
+                .unwrap()
+                .location,
+            crate::store::Location::Published { .. }
+        ));
+        assert_eq!(
+            state.store.artifact(&owned.artifact).unwrap().unwrap().data,
+            b"published"
+        );
+        let initial = drain(&mut wires[1]);
+        assert_eq!(initial.matches("KICK #gone").count(), 1, "{initial}");
+        assert!(initial.contains("KICK #gone bob"));
+        assert!(drain(&mut second).contains("KICK #gone another-bob"));
+        state.handle(pending_put);
+        let put_error = put_result.try_recv().unwrap().unwrap_err();
+        assert_eq!(
+            put_error.downcast_ref::<UploadRefusal>().unwrap().code,
+            "not-found"
+        );
+        state.handle(pending_download);
+        assert!(download_result.try_recv().unwrap().unwrap().is_none());
+        assert!(
+            state
+                .admit_put(
+                    &crate::upload::Scope {
+                        account: "bob".into(),
+                        channel: "#gone".into(),
+                        staged: false,
+                    },
+                    &credential,
+                    &owned
+                )
+                .is_err()
+        );
+        assert!(state.test_begin("bob", "#gone", false, b"new").is_err());
+        let history = |state: &State| {
+            state
+                .store
+                .history("#gone")
+                .unwrap()
+                .into_iter()
+                .map(|row| row.id)
+                .collect::<Vec<_>>()
+        };
+        let before_history = history(&state);
+        drain(&mut wires[0]);
+        {
+            let mut command = |line: &str| {
+                send(&mut state, 2, line);
+                drain(&mut wires[1])
+            };
+            for silent in [
+                "@batch=late PRIVMSG #gone :ignored",
+                "BATCH -late",
+                "NOTICE #gone :silent",
+            ] {
+                assert_eq!(command(silent), "", "unexpected reply to {silent}");
+            }
+            for line in [
+                "PRIVMSG #gone :late chat",
+                "@+typing=active TAGMSG #gone",
+                &format!(
+                    "@+airc-attach={}@0 PRIVMSG #gone :[Image #1]",
+                    staged.artifact
+                ),
+            ] {
+                let output = command(line);
+                assert!(output.contains("404 bob #gone"), "{line}: {output}");
+                assert_eq!(output.lines().count(), 1, "{line}: {output}");
+            }
+            for (line, rejected, forbidden) in [
+                ("NAMES #gone", "442 bob #gone", "353 bob"),
+                ("WHO #gone", "315 bob #gone", "352 bob"),
+                ("TOPIC #gone", "442 bob #gone", "332 bob"),
+                ("MODE #gone", "442 bob #gone", "324 bob"),
+                ("JOIN #gone", "473 bob #gone", "JOIN :#gone"),
+                (
+                    "CHATHISTORY LATEST #gone * 2",
+                    "FAIL CHATHISTORY INVALID_TARGET #gone",
+                    "BATCH",
+                ),
+                (
+                    "PINS READ #gone * 1",
+                    "FAIL PINS INVALID_TARGET READ #gone",
+                    "BATCH",
+                ),
+                (
+                    "PINS LIST #gone * 1",
+                    "FAIL PINS INVALID_TARGET LIST #gone",
+                    "BATCH",
+                ),
+            ] {
+                let output = command(line);
+                assert!(
+                    output.contains(rejected) && !output.contains(forbidden),
+                    "{line}: {output}"
+                );
+                assert_eq!(output.lines().count(), 1, "{line}: {output}");
+            }
+            for (line, result, excluded) in [
+                ("LIST", "322 bob #space", "322 bob #gone"),
+                ("CATCHUP", "CATCHUP CHANNEL #space", "CATCHUP CHANNEL #gone"),
+                (
+                    "CHATHISTORY TARGETS timestamp=1970-01-01T00:00:00.000Z timestamp=2100-01-01T00:00:00.000Z 10",
+                    "CHATHISTORY TARGETS #space",
+                    "CHATHISTORY TARGETS #gone",
+                ),
+            ] {
+                let output = command(line);
+                assert!(
+                    output.contains(result) && !output.contains(excluded),
+                    "{line}: {output}"
+                );
+            }
+        }
+        assert!(drain(&mut wires[0]).is_empty());
+        assert!(drain(&mut second).is_empty());
+        assert_eq!(history(&state), before_history);
+        for id in [1, 2, 3] {
+            state.clients.get_mut(&id).unwrap().caps.extend(
+                [
+                    "message-tags",
+                    "server-time",
+                    "batch",
+                    system_protocol::CAP,
+                    system_protocol::CHANNELS,
+                ]
+                .map(str::to_owned),
+            );
+        }
+        let post = |state: &mut State, to| {
+            state.local_system_publish(super::super::LocalPublish {
+                source: "yoloctl".into(),
+                envelope: crate::system::Envelope::new(
+                    "yoloctl.activity",
+                    "info",
+                    "selection",
+                    None,
+                )
+                .unwrap(),
+                to,
+            })
+        };
+        for to in [
+            super::super::LocalTarget::Accounts(vec!["bob".into()]),
+            super::super::LocalTarget::JoinedAccount("bob".into()),
+        ] {
+            let posted = post(&mut state, to);
+            let rows = posted["result"]["records"].as_array().unwrap();
+            assert_eq!(rows.len(), 1, "{posted}");
+            assert_eq!(rows[0]["channel"], "#space");
+        }
+        for wire in wires.iter_mut().chain([&mut second]) {
+            drain(wire);
+        }
+        let posted = post(
+            &mut state,
+            super::super::LocalTarget::Channels(vec!["#gone".into(), "#space".into()]),
+        );
+        assert_eq!(posted["result"]["records"].as_array().unwrap().len(), 2);
+        for (wire, visible) in wires.iter_mut().zip(["#gone,#space", "#space"]) {
+            let output = drain(wire);
+            let frames = output
+                .lines()
+                .map(|line| Message::parse(line).unwrap())
+                .collect::<Vec<_>>();
+            assert_eq!(frames.len(), 1, "{output}");
+            assert_eq!(frames[0].command, "SYSTEM");
+            assert_eq!(frames[0].tags[system_protocol::CHANNELS], visible);
+        }
+        assert!(drain(&mut second).is_empty());
+    }
+
+    #[test]
+    fn a_download_admitted_before_rotation_requires_the_current_credential() {
+        let (mut state, _wires, mut config, _directory) = deletion_state();
+        let id = state
+            .test_upload("bob", "#space", false, b"owned download")
+            .unwrap()
+            .reservation
+            .artifact;
+        let event = |credential| {
+            let (reply, result) = tokio::sync::oneshot::channel();
+            (
+                Event::Download {
+                    account: "bob".into(),
+                    credential,
+                    id: id.clone(),
+                    reply,
+                },
+                result,
+            )
+        };
+        let (pending, mut stale_reply) = event(token_hash("test"));
+        let rotated = token_hash("rotated");
+        config.accounts[1].token_sha256 = rotated.clone();
+        config.membership_generation = Some(2);
+        assert_eq!(state.reload(config, "two".into())["ok"], true);
+        assert!(state.may_read("bob", "#space"));
+        state.handle(pending);
+        assert!(stale_reply.try_recv().unwrap().unwrap().is_none());
+        let (current, mut current_reply) = event(rotated);
+        state.handle(current);
+        assert_eq!(
+            current_reply.try_recv().unwrap().unwrap().unwrap().data,
+            b"owned download"
+        );
+    }
+
+    #[test]
+    fn operator_eligibility_changes_revoke_roles_without_granting_or_removing_access() {
+        let (mut state, mut outputs, mut config, _directory) = deletion_state();
+        let mode = |state: &mut State| {
+            state.handle(Event::Message(
+                1,
+                Message::parse("MODE #gone +o bob").unwrap(),
+            ));
+        };
+        for wire in &mut outputs {
+            drain(wire);
+        }
+        mode(&mut state);
+        assert!(drain(&mut outputs[0]).contains("696 alice #gone o bob"));
+        assert!(!state.channels["#gone"].members[&2].op);
+        config.channels[1].operators.push("bob".into());
+        config.membership_generation = Some(2);
+        assert_eq!(state.reload(config.clone(), "two".into())["ok"], true);
+        assert!(!state.channels["#gone"].members[&2].op);
+        mode(&mut state);
+        assert!(state.channels["#gone"].members[&2].op);
+        config.channels[1].operators.pop();
+        config.membership_generation = Some(3);
+        assert_eq!(state.reload(config.clone(), "three".into())["ok"], true);
+        assert!(!state.channels["#gone"].members[&2].op);
+        assert!(state.joined(2, "#gone"));
+        let output = drain(&mut outputs[1]);
+        assert!(
+            output
+                .lines()
+                .filter_map(|line| Message::parse(line).ok())
+                .any(
+                    |message| message.command == "MODE" && message.params == ["#gone", "-o", "bob"]
+                ),
+            "{output}"
+        );
+        config.channels[1].operators.clear();
+        config.membership_generation = Some(4);
+        let failed = state.reload(config.clone(), "four".into());
+        assert_eq!(failed["code"], "STORAGE_ERROR", "{failed}");
+        assert!(state.channels["#gone"].members[&1].op);
+        assert!(state.joined(2, "#gone"));
+        let identity = state.store.channel_status("#gone").unwrap();
+        drop(state);
+        let error = Store::open(&config).err().unwrap();
+        assert!(
+            error
+                .to_string()
+                .contains("eligible operator for restricted channel #gone"),
+            "{error:#}"
+        );
+        let mut removed = config.clone();
+        removed.accounts.retain(|account| account.name != "alice");
+        removed.channels[0].operators = vec!["bob".into()];
+        let error = Store::open(&removed).err().unwrap();
+        assert!(
+            error
+                .to_string()
+                .contains("eligible operator for restricted channel #gone"),
+            "{error:#}"
+        );
+        config.channels[1].operators = vec!["bob".into()];
+        let store = Store::open(&config).unwrap();
+        assert_eq!(store.channel_status("#gone").unwrap(), identity);
+        assert_eq!(
+            store.channel_access("#gone").unwrap().grants,
+            BTreeSet::from(["alice".into(), "bob".into()])
+        );
+    }
+
+    #[test]
     fn upload_reconciles_a_late_commit_error_before_broadcast_and_pin_invalidation() {
         let (mut state, mut outputs, _config, _directory) = deletion_state();
         let original = state.store.history("#space").unwrap()[0].id.clone();
@@ -3460,7 +4241,7 @@ mod tests {
                 1
             );
         }
-        assert!(state.take_fatal_upload_error().is_none());
+        assert!(state.take_fatal_error().is_none());
     }
 
     #[tokio::test]
@@ -3549,7 +4330,7 @@ mod tests {
 
     #[test]
     fn upload_lookup_distinguishes_revoked_access_and_a_verified_replacement() {
-        let (mut state, _outputs, mut config, _directory) = deletion_state();
+        let (mut state, _outputs, config, _directory) = deletion_state();
         let credential = config
             .accounts
             .iter()
@@ -3557,21 +4338,13 @@ mod tests {
             .unwrap()
             .token_sha256
             .clone();
-        let requests = [false, true].map(|staged| {
-            state
-                .test_begin("bob", "#gone", staged, b"still open")
-                .unwrap()
-        });
-        config.membership_generation = Some(2);
-        let channel = config
-            .channels
-            .iter_mut()
-            .find(|channel| channel.name == "#gone")
+        let (scope, key) = state
+            .test_begin("bob", "#gone", false, b"published")
             .unwrap();
-        channel.members.retain(|member| member != "bob");
-        channel.operators.retain(|operator| operator != "bob");
-        let applied = state.reload(config, "two".into());
-        assert_eq!(applied["ok"], true, "{applied}");
+        state
+            .put_upload(scope.clone(), key.clone(), b"published")
+            .unwrap();
+        state.revoke_channel_grant("#gone", "bob").unwrap();
         let resolve =
             |state: &mut State, scope: crate::upload::Scope, key: crate::upload::Reservation| {
                 let (reply, mut rx) = tokio::sync::oneshot::channel();
@@ -3585,23 +4358,21 @@ mod tests {
                 let refusal = error.downcast_ref::<UploadRefusal>().unwrap();
                 (refusal.status, refusal.code, refusal.reason)
             };
-        for (scope, key) in &requests {
-            assert_eq!(
-                resolve(&mut state, scope.clone(), key.clone()),
-                (404, "not-found", "No such channel")
-            );
-        }
-        // Normal purge removes the key. Exercise the verified replacement
-        // branch with an owned record and a persistent lifecycle mismatch.
+        assert_eq!(
+            resolve(&mut state, scope.clone(), key.clone()),
+            (404, "not-found", "No such channel")
+        );
+        // A retained owned receipt verifies the original lifecycle identity.
         state.store.execute_for_test(
             "UPDATE channel_lifecycle SET id='12345678-1234-4234-8234-123456789012' WHERE name='#gone'",
         ).unwrap();
-        for (scope, key) in requests {
-            assert_eq!(
-                resolve(&mut state, scope, key),
-                (404, "channel-replaced", crate::upload::REPLACED)
-            );
-        }
+        state.access.get_mut("#gone").unwrap().incarnation =
+            "12345678-1234-4234-8234-123456789012".into();
+        assert_eq!(
+            resolve(&mut state, scope, key),
+            (404, "channel-replaced", crate::upload::REPLACED)
+        );
+        assert!(state.take_fatal_error().is_none());
     }
 
     #[test]
@@ -3615,13 +4386,7 @@ mod tests {
             assert_eq!(state.config.membership_generation, Some(1));
             assert_eq!(state.digest.as_deref(), Some("one"));
             assert_eq!(state.channels["#gone"].members.len(), 2);
-            assert!(
-                state
-                    .shared_config()
-                    .read()
-                    .unwrap()
-                    .may_read("bob", "#gone")
-            );
+            assert!(state.may_read("bob", "#gone"));
         };
         // Omission alone is no deletion intent.
         let mut omitted = config.clone();
@@ -3646,18 +4411,25 @@ mod tests {
         let mut mixed = deleted.clone();
         mixed.channels.push(ChannelConfig {
             name: "#new".into(),
-            members: vec!["alice".into()],
+            initial_mode: crate::config::InitialChannelMode::Open,
             operators: vec![],
             moderated: false,
+            ..ChannelConfig::default()
         });
         state
             .store
             .execute_for_test(
-                "INSERT INTO channels(name, moderated, topic) VALUES ('#new', 0, 'bad' || char(10) || 'topic')",
+                "CREATE TRIGGER bad_topic AFTER INSERT ON channels WHEN new.name='#new' BEGIN
+                   UPDATE channels SET topic='bad' || char(10) || 'topic' WHERE name=new.name;
+                 END;",
             )
             .unwrap();
         let reply = state.reload(mixed.clone(), "two".into());
         assert_eq!(reply["code"], "STORAGE_ERROR", "{reply}");
+        assert!(
+            reply.to_string().contains("invalid stored topic"),
+            "{reply}"
+        );
         unchanged(&state);
         assert!(!state.channels.contains_key("#new"));
         // Before the deletion applies, alice opens a multiline batch for #gone.
@@ -3675,7 +4447,7 @@ mod tests {
         // Repaired storage: the purge and the addition commit together.
         state
             .store
-            .execute_for_test("UPDATE channels SET topic='' WHERE name='#new'")
+            .execute_for_test("DROP TRIGGER bad_topic")
             .unwrap();
         let reply = state.reload(mixed.clone(), "two".into());
         let result = &reply["result"];
@@ -3686,13 +4458,7 @@ mod tests {
         assert_eq!(state.store.rows_for_test("#space"), space);
         assert!(!state.channels.contains_key("#gone") && state.channels.contains_key("#new"));
         assert_eq!(state.channels["#space"].members.len(), 2);
-        assert!(
-            !state
-                .shared_config()
-                .read()
-                .unwrap()
-                .may_read("bob", "#gone")
-        );
+        assert!(!state.may_read("bob", "#gone"));
         for (output, nick) in outputs.iter_mut().zip(["alice", "bob"]) {
             let sent = drain(output);
             assert!(
@@ -3734,7 +4500,10 @@ mod tests {
         // A same-name channel created later starts empty.
         let mut recreated = again;
         recreated.removed_channels.clear();
-        recreated.channels.push(config.channels[1].clone());
+        let mut channel = config.channels[1].clone();
+        channel.members = None;
+        channel.initial_mode = crate::config::InitialChannelMode::Open;
+        recreated.channels.push(channel);
         recreated.membership_generation = Some(4);
         assert_eq!(state.reload(recreated, "four".into())["ok"], true);
         let gone = &state.channels["#gone"];
@@ -3743,8 +4512,7 @@ mod tests {
         state.handle(Event::Message(2, Message::parse("JOIN #gone").unwrap()));
         assert!(drain(&mut outputs[1]).contains("331 bob #gone"));
         // alice's batch, opened before the deletion, cannot post into the
-        // successor: her rejoin, like any other command, aborts it first and
-        // its remaining lines are discarded.
+        // successor. The deletion already aborted it and discarded its reference.
         for line in [
             "JOIN #gone",
             "@batch=late PRIVMSG #gone :after recreation",
@@ -3753,10 +4521,7 @@ mod tests {
             state.handle(Event::Message(1, Message::parse(line).unwrap()));
         }
         let sent = drain(&mut outputs[0]);
-        assert!(
-            sent.contains("FAIL BATCH MULTILINE_INVALID :Batch interrupted by another command"),
-            "{sent}"
-        );
+        assert!(!sent.contains("queued before deletion"), "{sent}");
         assert!(state.clients[&1].batch.is_none());
         assert!(state.store.history("#gone").unwrap().is_empty());
         let relayed = drain(&mut outputs[1]);

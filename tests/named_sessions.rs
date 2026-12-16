@@ -131,9 +131,10 @@ impl Fixture {
                 .to_vec(),
             channels: vec![Channel {
                 name: "#work".into(),
-                members: vec!["alice".into(), "human".into()],
+                members: Some(vec!["alice".into(), "human".into()]),
                 operators: vec!["human".into()],
                 moderated: false,
+                ..Channel::default()
             }],
         };
         Self { dir, config, root }
@@ -2053,9 +2054,10 @@ fn enable_system_control(f: &mut Fixture) -> PathBuf {
 fn add_system_test_channel(f: &mut Fixture) {
     f.config.channels.push(Channel {
         name: "#extra".into(),
-        members: vec!["alice".into(), "human".into()],
-        operators: Vec::new(),
+        members: Some(vec!["alice".into(), "human".into()]),
+        operators: vec!["human".into()],
         moderated: false,
+        ..Channel::default()
     });
 }
 
@@ -3065,15 +3067,17 @@ fn channel_fixture() -> Fixture {
     let mut f = Fixture::new();
     f.config.channels.push(Channel {
         name: "#extra".into(),
-        members: vec!["alice".into(), "human".into()],
+        members: Some(vec!["alice".into(), "human".into()]),
         operators: vec!["alice".into(), "human".into()],
         moderated: false,
+        ..Channel::default()
     });
     f.config.channels.push(Channel {
         name: "#private".into(),
-        members: vec!["human".into()],
-        operators: vec![],
+        members: Some(vec!["human".into()]),
+        operators: vec!["human".into()],
         moderated: false,
+        ..Channel::default()
     });
     f
 }
@@ -3190,7 +3194,7 @@ async fn named_channel_controls_confirm_once_and_are_idempotent_from_live_member
     // Server refusals are never success, and restore the previous preference.
     let denied = f.cli(&["join", "trial", "#private"]).await;
     assert!(
-        !denied.status.success() && stdout(&denied).contains("refused by server 403"),
+        !denied.status.success() && stdout(&denied).contains("refused by server 473"),
         "{}",
         stdout(&denied)
     );
@@ -3220,7 +3224,7 @@ async fn named_channel_controls_confirm_once_and_are_idempotent_from_live_member
     let status = f.ok(&["status", "trial"]).await;
     assert!(
         status.contains("channel #work: followed; joined; setup complete")
-            && status.contains("channel #private: not followed; absent; refused 403")
+            && status.contains("channel #private: not followed; absent; refused 473")
             && !status.contains("channel #extra"),
         "{status}"
     );
@@ -3343,7 +3347,7 @@ async fn named_startup_keeps_accessible_channels_when_followed_channels_are_refu
     f.connect(&server).await;
     let events = f.ok_in("read initial refusal", &["read", "trial"]).await;
     assert!(
-        events.contains("#private: JOIN refused by server 403"),
+        events.contains("#private: JOIN refused by server 473"),
         "{events}"
     );
     assert!(
@@ -3353,7 +3357,7 @@ async fn named_startup_keeps_accessible_channels_when_followed_channels_are_refu
     );
     let status = f.ok(&["status", "trial"]).await;
     assert!(
-        status.contains("channel #private: followed; absent; refused 403")
+        status.contains("channel #private: followed; absent; refused 473")
             && status.contains("channel #work: followed; joined"),
         "{status}"
     );
@@ -3368,7 +3372,7 @@ async fn named_startup_keeps_accessible_channels_when_followed_channels_are_refu
     let status = f.ok(&["status", "trial"]).await;
     assert!(
         status.starts_with("connected")
-            && status.contains("channel #private: followed; absent; refused 403")
+            && status.contains("channel #private: followed; absent; refused 473")
             && !status.contains("channel #work"),
         "{status}"
     );
@@ -3609,9 +3613,10 @@ async fn named_startup_accepts_128_channels_with_operator_snapshots() {
     f.config.channels = (0..128)
         .map(|index| Channel {
             name: format!("#room-{index:03}"),
-            members: vec!["alice".into()],
+            members: Some(vec!["alice".into()]),
             operators: vec!["alice".into()],
             moderated: false,
+            ..Channel::default()
         })
         .collect();
     let server = f.start().await;
@@ -4012,7 +4017,11 @@ async fn two_clients_name_the_same_messages_with_the_same_shared_references() {
         token_sha256: token_hash(TOKEN),
         system_publish: Vec::new(),
     });
-    f.config.channels[0].members.push("bob".into());
+    f.config.channels[0]
+        .members
+        .as_mut()
+        .unwrap()
+        .push("bob".into());
     let server = f.start().await;
     let mut human = client::connect(&f.client(&server, "human")).await.unwrap();
     let one = send(&mut human, "one").await;

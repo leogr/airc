@@ -1,6 +1,6 @@
 # Managed transport and membership control
 
-Verification: `971c96434c06bad59455781f7a33b9883499fe19`.
+Verification: `6382886d29d110fcdb96e27811d96ce5a5854c2c` and accompanying changes.
 
 [FACT] Server configuration takes exactly one of `listen` and `listen_unix`, and
 for artifacts exactly one of `listen` and `listen_unix`. Unix IRC refuses TLS,
@@ -37,19 +37,22 @@ A changed baseline or unlisted live channel removal returns `RESTART_REQUIRED`.
 Lower generations fail, and the same generation requires the same digest.
 One store transaction applies deletions, archives, restores and purges, then
 loads additions and restored channels with their topics and bans. Storage
-failure prevents any ACL or lifecycle change. After commit the actor applies
-its catalog, digest and shared HTTP ACL before accepting more channel traffic.
+failure before commit leaves ACL and lifecycle unchanged. After commit the
+actor applies the catalog, digest, persisted access snapshot and shared HTTP
+credentials before accepting more channel traffic.
 Startup applies the same lifecycle intent. [5](#source-5) [10](#source-10)
 
 [FACT] After applying, sessions whose account is absent or whose token hash
 changed lose authority. The actor queues QUIT to peers and `ERROR :Membership
 revoked` plus a close sentinel to the session; queue/socket failure or the write
 deadline can prevent notification delivery.
-Members no longer listed for a channel are KICKed by the server; configured
-operator additions/removals change `+o`, leaving dynamic grants. Sessions in a
-deleted or archived channel get a server KICK naming its closure. The
-reply lists active deletions in `deleted`. Another command, including a
-rejoin, aborts an open batch for a closed channel. An upload intent binds
+Persisted grants determine access at reload. Startup and reload refuse an
+active invite-only channel that lacks an eligible granted operator. A lost
+channel grant evicts joined sessions from the invite-only channel and aborts
+affected channel batches, including batches held by already absent sessions.
+A role eligibility edit strips `+o` from ineligible sessions. Joined sessions
+in a deleted or archived channel get a server KICK naming its closure. The
+closure aborts all open batches targeting the closed channel. The reply lists deletions in `deleted`. An upload intent binds
 the database and persistent channel ID. The actor rechecks access and the
 original ID before storing bytes. Archive closes open intents. Restore keeps
 the channel ID and a held PUT for a closed intent receives 409.
@@ -82,8 +85,8 @@ the feature probe from both binaries; and control status, idempotent/conflicting
 stale/restart-required reloads, KICK, account revocation and token rotation.
 Revoked sessions reach EOF within a ten-second test guard and any ERROR names
 the revocation reason. Tests also check old token refusal over IRC and HTTP,
-a channel addition and one-channel ACL removal that KICKs without revoking
-the account (a rejoin gets 403), and a refused later replacement;
+an open channel addition, continued access after stale roster edits,
+and a refused later replacement;
 `removed_channels` validation; a
 deletion that persists across restart and allows a clean same-name channel;
 and held uploads refused across delete/recreate/rejoin while another
@@ -103,17 +106,17 @@ artifact access, durable purge, and a new identity on recreation.
 
 ## Sources
 
-1. <a id="source-1"></a> [src/config.rs](../../src/config.rs#L14-L48) — `MAX_REMOVED_CHANNELS`, `Config` fields; `load_with_digest` at L157–186, `validate` (Unix/control and `removed_channels` rules) at L188–413, `unix_path` at L440–451.
-2. <a id="source-2"></a> [src/server/mod.rs](../../src/server/mod.rs#L67-L244) — `ControlOp`, `Listener`, `OwnedSocket` and locked no-replace `bind_unix`. `start_file` and `start_inner` are at L259–433. `session` is at L452–526, with graceful-close and socket-lock tests at L534–634.
+1. <a id="source-1"></a> [src/config.rs](../../src/config.rs#L14-L48) — `MAX_REMOVED_CHANNELS`, `Config` fields; `load_with_digest` at L185–214, `validate` (Unix/control and `removed_channels` rules) at L216–443, and `unix_path` at L464–475.
+2. <a id="source-2"></a> [src/server/mod.rs](../../src/server/mod.rs#L70-L296) — `ControlOp`, `Listener`, `OwnedSocket` and locked Unix path reservation and no-replace publication. `start_file` and `start_inner` are at L311–499. `session` is at L519–593, with graceful-close and socket-lock tests at L601–701.
 3. <a id="source-3"></a> [src/server/http.rs](../../src/server/http.rs#L34-L78) — generic `serve` uses the same router for either listener. `request_scope` starts at L290.
 4. <a id="source-4"></a> [src/server/control.rs](../../src/server/control.rs#L1-L178) — bounded control listener, request handling, reply cap and the reload re-read in `operation`.
-5. <a id="source-5"></a> [src/server/core.rs](../../src/server/core.rs#L126-L573) — `reloadable_baseline`, `status`, `reload`, `reloaded` and `close`.
+5. <a id="source-5"></a> [src/server/core.rs](../../src/server/core.rs#L128-L651) — `reloadable_baseline`, `status`, `reload`, `reloaded` and `close`.
 6. <a id="source-6"></a> [src/client.rs](../../src/client.rs#L26-L138) — Unix endpoint fields, absolute-base loading and `validate`. `artifact_origin` and `http_client` are at L1959–1987.
 7. <a id="source-7"></a> [src/transport.rs](../../src/transport.rs#L42-L59) — `connect_unix`.
 8. <a id="source-8"></a> [src/lib.rs](../../src/lib.rs#L19-L64) — `FEATURES` and `feature_probe`. Both binary entry points implement the `features` command.
-9. <a id="source-9"></a> [tests/managed.rs](../../tests/managed.rs#L126-L1347) — Transport, sockets, configuration, probe, control, channel addition, ACL removal and deletion tests. Stale-socket replacement and refusal are at L265–302.
-10. <a id="source-10"></a> [src/store.rs](../../src/store.rs#L126-L253) — `open`, `channel_status` and `change_channels`. `src/store/channel_lifecycle.rs` implements the persisted lifecycle.
-11. <a id="source-11"></a> [tests/managed.rs](../../tests/managed.rs#L1360-L1610) — `channel_archive_restores_the_original_history_and_purges_by_identity`. `an_upload_admitted_before_deletion_never_lands_in_a_recreated_channel` is at L1730–1801.
-12. <a id="source-12"></a> [src/server/core/system.rs](../../src/server/core/system.rs#L201-L312) — `local_system_publish` resolves channel targets and commits the publication. `tests/managed.rs:1993–2188` exercises the applied catalog and ACL around reloads.
-13. <a id="source-13"></a> [src/server/core/uploads.rs](../../src/server/core/uploads.rs#L59-L219) — PUT admission, incarnation and closed-intent checks. Archive clears intents in `src/store/channel_lifecycle.rs:62–85`.
+9. <a id="source-9"></a> [tests/managed.rs](../../tests/managed.rs#L127-L1368) — Transport, sockets, configuration, probe, control, roster-free addition and deletion tests. Stale-socket replacement and refusal are at L265–302.
+10. <a id="source-10"></a> [src/store.rs](../../src/store.rs#L172-L457) — `open`, `channel_status`, `change_channels` and `initialize_database`. `src/store/channel_lifecycle.rs` implements the persisted lifecycle.
+11. <a id="source-11"></a> [tests/managed.rs](../../tests/managed.rs#L1381-L1636) — `channel_archive_restores_the_original_history_and_purges_by_identity`. `an_upload_admitted_before_deletion_never_lands_in_a_recreated_channel` is at L1756–1834.
+12. <a id="source-12"></a> [src/server/core/system.rs](../../src/server/core/system.rs#L201-L302) — `local_system_publish` resolves channel targets and commits the publication. `tests/managed.rs:2041–2240` exercises the applied catalog and ACL around reloads.
+13. <a id="source-13"></a> [src/server/core/uploads.rs](../../src/server/core/uploads.rs#L54-L219) — PUT admission, incarnation and closed-intent checks. Archive clears intents in `src/store/channel_lifecycle.rs:63–87`.
 14. <a id="source-14"></a> [src/client/uploads/http.rs](../../src/client/uploads/http.rs#L115-L135) — `post_client` establishes the Unix metadata path. `put_stream` opens the Unix socket directly at L270–307.

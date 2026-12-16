@@ -131,7 +131,7 @@ impl ActiveUploads {
             .clone()
     }
 
-    fn protect(&self, id: &str) -> Option<ActiveUpload> {
+    pub(super) fn protect(&self, id: &str) -> Option<ActiveUpload> {
         self.0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -294,7 +294,8 @@ fn request_scope(
     route: &str,
 ) -> Result<(Scope, String, usize), Box<Response>> {
     let config = api.config();
-    let account = authenticate(&config, headers).ok_or_else(|| Box::new(unauthorized()))?;
+    let (account, credential) =
+        verified_identity(&config, headers).ok_or_else(|| Box::new(unauthorized()))?;
     let staged = match route {
         "artifacts" => false,
         "staged" => true,
@@ -307,13 +308,6 @@ fn request_scope(
             "No such channel",
         )));
     }
-    let credential = config
-        .accounts
-        .iter()
-        .find(|a| a.name == account)
-        .unwrap()
-        .token_sha256
-        .clone();
     let cap = config.artifacts.as_ref().unwrap().max_bytes;
     Ok((
         Scope {
@@ -324,6 +318,20 @@ fn request_scope(
         credential,
         cap,
     ))
+}
+
+fn verified_identity(
+    config: &crate::config::Config,
+    headers: &HeaderMap,
+) -> Option<(String, String)> {
+    let account = authenticate(config, headers)?;
+    let credential = config
+        .accounts
+        .iter()
+        .find(|entry| entry.name == account)?
+        .token_sha256
+        .clone();
+    Some((account, credential))
 }
 
 fn request_key(upload: String, artifact: String, headers: &HeaderMap) -> Option<Reservation> {
@@ -434,8 +442,8 @@ fn actor_failure(error: &anyhow::Error) -> Response {
 }
 
 async fn download(State(api): State<Api>, Path(id): Path<String>, headers: HeaderMap) -> Response {
-    let account = match authenticate(&api.config(), &headers) {
-        Some(account) => account,
+    let (account, credential) = match verified_identity(&api.config(), &headers) {
+        Some(identity) => identity,
         None => return unauthorized(),
     };
     if uuid::Uuid::parse_str(&id).is_err() {
@@ -447,7 +455,12 @@ async fn download(State(api): State<Api>, Path(id): Path<String>, headers: Heade
     let (reply, rx) = oneshot::channel();
     if api
         .tx
-        .send(Event::Download { account, id, reply })
+        .send(Event::Download {
+            account,
+            credential,
+            id,
+            reply,
+        })
         .await
         .is_err()
     {

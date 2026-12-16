@@ -4,6 +4,8 @@ mod control;
 mod core;
 mod http;
 
+pub use crate::store::{RemapStatus, channel_remap_status, remap_channel_grants};
+
 use crate::{
     config::Config,
     protocol::{MAX_LINE, Message, read_line},
@@ -21,7 +23,7 @@ use std::{
 };
 use tokio::{
     io::{AsyncWriteExt, BufReader},
-    net::TcpListener,
+    net::{TcpListener, TcpSocket},
     sync::{Semaphore, mpsc, oneshot, watch},
     task::{JoinHandle, JoinSet},
 };
@@ -54,6 +56,7 @@ enum Event {
     },
     Download {
         account: String,
+        credential: String,
         id: String,
         reply: oneshot::Sender<Result<Option<crate::store::Artifact>>>,
     },
@@ -129,18 +132,45 @@ enum Listener {
     Unix(tokio::net::UnixListener, OwnedSocket),
 }
 
-impl Listener {
-    async fn bind(tcp: Option<SocketAddr>, unix: Option<&Path>) -> Result<Self> {
+enum ListenerReservation {
+    Tcp(TcpSocket),
+    #[cfg(unix)]
+    Unix(UnixReservation),
+}
+
+impl ListenerReservation {
+    fn reserve(tcp: Option<SocketAddr>, unix: Option<&Path>) -> Result<Self> {
         match (tcp, unix) {
-            (Some(address), None) => Ok(Self::Tcp(TcpListener::bind(address).await?)),
-            #[cfg(unix)]
-            (None, Some(path)) => {
-                let (listener, owned) = bind_unix(path)?;
-                Ok(Self::Unix(listener, owned))
+            (Some(address), None) => {
+                let socket = if address.is_ipv4() {
+                    TcpSocket::new_v4()?
+                } else {
+                    TcpSocket::new_v6()?
+                };
+                #[cfg(unix)]
+                socket.set_reuseaddr(true)?;
+                socket.bind(address)?;
+                Ok(Self::Tcp(socket))
             }
+            #[cfg(unix)]
+            (None, Some(path)) => Ok(Self::Unix(reserve_unix(path)?)),
             _ => anyhow::bail!("listener requires one TCP address or Unix path"),
         }
     }
+
+    fn listen(self) -> Result<Listener> {
+        match self {
+            Self::Tcp(socket) => Ok(Listener::Tcp(socket.listen(1024)?)),
+            #[cfg(unix)]
+            Self::Unix(reservation) => {
+                let (listener, owned) = reservation.publish()?;
+                Ok(Listener::Unix(listener, owned))
+            }
+        }
+    }
+}
+
+impl Listener {
     fn tcp(&self) -> Option<SocketAddr> {
         match self {
             Self::Tcp(listener) => listener.local_addr().ok(),
@@ -177,13 +207,17 @@ impl Drop for OwnedSocket {
     }
 }
 
-/// Bind a 0600 socket. A stable lock beside the socket serializes servers that
-/// share the path. An existing path is removed only if it is a socket refusing
-/// connections; publication is a no-replace hard link, so a live server, file
-/// or symlink appearing concurrently is never replaced.
 #[cfg(unix)]
-pub(super) fn bind_unix(path: &Path) -> Result<(tokio::net::UnixListener, OwnedSocket)> {
-    use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+struct UnixReservation {
+    path: PathBuf,
+    lock: std::fs::File,
+    stale: Option<(u64, u64)>,
+}
+
+/// Hold the stable path lock without binding or publishing a listener.
+#[cfg(unix)]
+fn reserve_unix(path: &Path) -> Result<UnixReservation> {
+    use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
     let name = path
         .file_name()
         .context("socket path has no file name")?
@@ -203,7 +237,7 @@ pub(super) fn bind_unix(path: &Path) -> Result<(tokio::net::UnixListener, OwnedS
         .open(&lock_path)?;
     lock.try_lock()
         .with_context(|| format!("another server owns {}", path.display()))?;
-    match std::fs::symlink_metadata(path) {
+    let stale = match std::fs::symlink_metadata(path) {
         Ok(meta) => {
             anyhow::ensure!(
                 meta.file_type().is_socket(),
@@ -213,34 +247,52 @@ pub(super) fn bind_unix(path: &Path) -> Result<(tokio::net::UnixListener, OwnedS
             match std::os::unix::net::UnixStream::connect(path) {
                 Ok(_) => anyhow::bail!("another server is listening on {}", path.display()),
                 Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => {
-                    std::fs::remove_file(path)?;
+                    Some((meta.dev(), meta.ino()))
                 }
                 Err(e) => return Err(e.into()),
             }
         }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => return Err(e.into()),
-    }
-    // Bind privately under a temporary name, then publish without replacement.
-    let temporary = path.with_file_name(format!(".{}.tmp", uuid::Uuid::new_v4().simple()));
-    let listener = std::os::unix::net::UnixListener::bind(&temporary)?;
-    let published = (|| {
-        std::fs::set_permissions(&temporary, std::fs::Permissions::from_mode(0o600))?;
-        let meta = std::fs::symlink_metadata(&temporary)?;
-        std::fs::hard_link(&temporary, path)?;
-        Ok::<_, std::io::Error>((meta.dev(), meta.ino()))
-    })();
-    let _ = std::fs::remove_file(&temporary);
-    let identity = published.with_context(|| format!("publish {}", path.display()))?;
-    listener.set_nonblocking(true)?;
-    Ok((
-        tokio::net::UnixListener::from_std(listener)?,
-        OwnedSocket {
-            path: path.to_owned(),
+    };
+    Ok(UnixReservation {
+        path: path.to_owned(),
+        lock,
+        stale,
+    })
+}
+
+#[cfg(unix)]
+impl UnixReservation {
+    /// Remove only the preflighted stale socket and publish a private listener
+    /// with a no-replace hard link.
+    fn publish(self) -> Result<(tokio::net::UnixListener, OwnedSocket)> {
+        use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
+        let Self { path, lock, stale } = self;
+        if let Some(identity) = stale
+            && std::fs::symlink_metadata(&path)
+                .is_ok_and(|m| m.file_type().is_socket() && (m.dev(), m.ino()) == identity)
+        {
+            std::fs::remove_file(&path)?;
+        }
+        let temporary = path.with_file_name(format!(".{}.tmp", uuid::Uuid::new_v4().simple()));
+        let listener = std::os::unix::net::UnixListener::bind(&temporary)?;
+        let published = (|| {
+            std::fs::set_permissions(&temporary, std::fs::Permissions::from_mode(0o600))?;
+            let meta = std::fs::symlink_metadata(&temporary)?;
+            std::fs::hard_link(&temporary, &path)?;
+            Ok::<_, std::io::Error>((meta.dev(), meta.ino()))
+        })();
+        let _ = std::fs::remove_file(&temporary);
+        let identity = published.with_context(|| format!("publish {}", path.display()))?;
+        let owned = OwnedSocket {
+            path,
             identity,
             _lock: lock,
-        },
-    ))
+        };
+        listener.set_nonblocking(true)?;
+        Ok((tokio::net::UnixListener::from_std(listener)?, owned))
+    }
 }
 
 pub async fn start(config: Config) -> Result<RunningServer> {
@@ -279,17 +331,33 @@ async fn start_inner(
     config.validate()?;
     let baseline = core::reloadable_baseline(&config)?;
     #[cfg(unix)]
-    let control = config.control_unix.as_deref().map(bind_unix).transpose()?;
+    let control = config
+        .control_unix
+        .as_deref()
+        .map(reserve_unix)
+        .transpose()?;
     #[cfg(not(unix))]
     anyhow::ensure!(
         config.control_unix.is_none(),
         "control_unix requires a Unix host"
     );
     let tls = config.tls.as_ref().map(transport::acceptor).transpose()?;
-    let listener = Listener::bind(config.listen, config.listen_unix.as_deref()).await?;
+    let listener = ListenerReservation::reserve(config.listen, config.listen_unix.as_deref())?;
+    let http_listener = config
+        .artifacts
+        .as_ref()
+        .map(|a| ListenerReservation::reserve(a.listen, a.listen_unix.as_deref()))
+        .transpose()?;
+    let store_config = config.clone();
+    let store =
+        tokio::task::spawn_blocking(move || crate::store::Store::open(&store_config)).await??;
+    let listener = listener.listen()?;
+    #[cfg(unix)]
+    let control = control.map(UnixReservation::publish).transpose()?;
     let (address, unix) = (listener.tcp(), listener.unix());
-    let http_listener = if let Some(a) = &mut config.artifacts {
-        let listener = Listener::bind(a.listen, a.listen_unix.as_deref()).await?;
+    let http_listener = if let Some((reservation, a)) = http_listener.zip(config.artifacts.as_mut())
+    {
+        let listener = reservation.listen()?;
         if let (Some(requested), Some(bound)) = (a.listen, listener.tcp())
             && requested.port() == 0
         {
@@ -301,7 +369,6 @@ async fn start_inner(
     };
     let artifact_address = http_listener.as_ref().and_then(Listener::tcp);
     let artifact_unix = http_listener.as_ref().and_then(Listener::unix);
-    let store = crate::store::Store::open(&config)?;
     #[cfg(test)]
     let store = {
         let mut store = store;
@@ -310,7 +377,7 @@ async fn start_inner(
         store
     };
     let config = Arc::new(config);
-    let (tx, mut rx) = mpsc::channel(256);
+    let (tx, rx) = mpsc::channel(256);
     let (stop, mut stopping) = watch::channel(false);
     let mut state = core::State::new(config.clone(), store)?;
     let source_path = source.as_ref().map(|(path, _)| path.clone());
@@ -330,19 +397,7 @@ async fn start_inner(
     });
     #[cfg(not(unix))]
     let _ = source_path;
-    let mut actor = tokio::task::spawn_blocking(move || {
-        while let Some(event) = rx.blocking_recv() {
-            if matches!(event, Event::Shutdown) {
-                break;
-            }
-            state.handle(event);
-            if let Some(error) = state.take_fatal_upload_error() {
-                return Err(error);
-            }
-        }
-        state.shutdown();
-        Ok::<(), anyhow::Error>(())
-    });
+    let mut actor = tokio::task::spawn_blocking(move || run_actor(state, rx));
     let http_task = http_listener.map(|listener| {
         let (config, tx, stopping) = (shared.clone(), tx.clone(), stopping.clone());
         tokio::spawn(async move {
@@ -430,6 +485,23 @@ async fn start_inner(
         stop,
         task: Some(task),
     })
+}
+
+fn run_actor(mut state: core::State, mut rx: mpsc::Receiver<Event>) -> Result<()> {
+    if let Some(error) = state.take_fatal_error() {
+        return Err(error);
+    }
+    while let Some(event) = rx.blocking_recv() {
+        if matches!(event, Event::Shutdown) {
+            break;
+        }
+        state.handle(event);
+        if let Some(error) = state.take_fatal_error() {
+            return Err(error);
+        }
+    }
+    state.shutdown();
+    Ok(())
 }
 
 enum Accepted {
@@ -620,16 +692,16 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("irc.sock");
         let _guard = crate::TEST_PROCESS_SPAWN.lock().await;
-        let first = bind_unix(&path).unwrap();
+        let first = reserve_unix(&path).unwrap().publish().unwrap();
         // A second starter cannot even inspect or replace the path meanwhile.
-        let error = bind_unix(&path).err().expect("second owner refused");
+        let error = reserve_unix(&path).err().expect("second owner refused");
         assert!(
             error.to_string().contains("another server owns"),
             "{error:#}"
         );
         drop(first);
         assert!(!path.exists(), "owned socket removed");
-        let again = bind_unix(&path).unwrap();
+        let again = reserve_unix(&path).unwrap().publish().unwrap();
         drop(again);
     }
 }

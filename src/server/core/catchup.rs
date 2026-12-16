@@ -179,9 +179,7 @@ impl State {
         if let Some(departure) = departure {
             let visibility = self.history_visibility(id);
             for (key, channel) in &self.channels {
-                if !channel.members.contains_key(&id)
-                    || !self.config.may_read(account, &channel.name)
-                {
+                if !channel.members.contains_key(&id) || !self.may_read(account, &channel.name) {
                     continue;
                 }
                 let result = self.store.channel_catchup(

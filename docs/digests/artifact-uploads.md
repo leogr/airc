@@ -1,6 +1,6 @@
 # Artifact upload IDs and receipts
 
-Verification: `971c96434c06bad59455781f7a33b9883499fe19`.
+Verification: `6382886d29d110fcdb96e27811d96ce5a5854c2c` and accompanying changes.
 
 [FACT] Schema 11 gives the database a stable UUID, adds bounded open intents
 and adds receipt fields to staged and published files. The migration leaves
@@ -15,14 +15,16 @@ The effect transaction consumes the intent, commits file bytes and receipt
 fields, and commits the direct announcement. Publication copies staged
 receipt fields with the publishing msgid. The actor queues the announcement
 after commit. The v1 POST routes return marked 409. The v1 download route
-continues to require configured channel access. [2](#source-2) [4](#source-4)
-[5](#source-5)
+rechecks the verified credential and current channel access at the actor. [2](#source-2) [4](#source-4)
+[5](#source-5) [10](#source-10)
 
 [FACT] Resolve looks up the caller's exact pair across open, staged and
 published rows before applying visibility. It returns an authorized active
 receipt, or closes an open intent or removes an expired file and returns a
-bound negative. An empty key gives the same negative. An inconsistent store
-or scope cannot give a negative result. [1](#source-1) [4](#source-4)
+bound negative. An empty key gives the same negative. An inconsistent store or scope blocks lookup. A detected disagreement between
+the actor's active channel identity and SQLite stops the actor. A verified old
+receipt for a replaced channel still receives its typed 404 when the actor
+and SQLite agree on the replacement. [1](#source-1) [4](#source-4) [10](#source-10) [11](#source-11)
 
 [FACT] The client allows 120 seconds each for begin and resolve. A separate
 PUT reply deadline starts at transport flush after the entire request is
@@ -40,11 +42,13 @@ leaves the direct upload binding available for a later lookup. [6](#source-6)
 ## Sources
 
 1. <a id="source-1"></a> [src/store/uploads.rs](../../src/store/uploads.rs#L11-L285) — `migrate`, `reserve_upload`, `resolve_upload` and owner-bound `lookup`.
-2. <a id="source-2"></a> [src/store.rs](../../src/store.rs#L126-L208) — `open` migration and UUID load; `commit` and stage effects at L348–570.
-3. <a id="source-3"></a> [src/store/channel_lifecycle.rs](../../src/store/channel_lifecycle.rs#L62-L132) — archive and purge; `purge` in `src/store.rs`.
+2. <a id="source-2"></a> [src/store.rs](../../src/store.rs#L172-L200) — `open` migration and UUID load; `commit` and stage effects at L527–746.
+3. <a id="source-3"></a> [src/store/channel_lifecycle.rs](../../src/store/channel_lifecycle.rs#L63-L153) — archive and purge; `purge` in `src/store.rs`.
 4. <a id="source-4"></a> [src/server/core/uploads.rs](../../src/server/core/uploads.rs#L26-L324) — credential, scope, speaker and receipt decisions in the actor.
-5. <a id="source-5"></a> [src/server/http.rs](../../src/server/http.rs#L32-L471) — route dispatch, intake, refusal markers and authenticated download.
+5. <a id="source-5"></a> [src/server/http.rs](../../src/server/http.rs#L32-L484) — route dispatch, intake, refusal markers and authenticated download.
 6. <a id="source-6"></a> [src/client/uploads/http.rs](../../src/client/uploads/http.rs#L44-L405) — bounded POSTs, dedicated PUT and write/flush tracking.
 7. <a id="source-7"></a> [src/client/uploads.rs](../../src/client/uploads.rs#L265-L732) — `submit_upload`, receipt validation and `resolve_upload`. Marker validation is at L810–856.
 8. <a id="source-8"></a> [src/client/uploads/state.rs](../../src/client/uploads/state.rs#L10-L232) — Private namespace, owner locks, sync and retirement.
-9. <a id="source-9"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L3932-L4212) — Contradictory HTTP success responses and recovery from the preserved direct binding.
+9. <a id="source-9"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L3945-L4225) — Contradictory HTTP success responses and recovery from the preserved direct binding.
+10. <a id="source-10"></a> [src/server/core.rs](../../src/server/core.rs#L776-L826) — actor admission, upload and download events.
+11. <a id="source-11"></a> [src/server/mod.rs](../../src/server/mod.rs#L490-L505) — `run_actor` exits after a fatal consistency error.

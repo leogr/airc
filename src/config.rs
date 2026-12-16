@@ -109,15 +109,43 @@ pub struct Account {
     pub system_publish: Vec<String>,
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Channel {
     pub name: String,
-    pub members: Vec<String>,
+    /// The last applied roster is import input for stores older than schema 12.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub members: Option<Vec<String>>,
     #[serde(default)]
     pub operators: Vec<String>,
     #[serde(default)]
     pub moderated: bool,
+    /// Used when a channel identity is created. Existing mode lives in SQLite.
+    #[serde(default, skip_serializing_if = "InitialChannelMode::is_closed")]
+    pub initial_mode: InitialChannelMode,
+    /// Account designated to hold the founding grant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub founder: Option<String>,
+}
+
+impl Channel {
+    pub(crate) fn legacy_members(&self) -> &[String] {
+        self.members.as_deref().unwrap_or_default()
+    }
+}
+
+#[derive(Clone, Copy, Default, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum InitialChannelMode {
+    Open,
+    #[default]
+    Closed,
+}
+
+impl InitialChannelMode {
+    pub(crate) fn is_closed(&self) -> bool {
+        matches!(self, Self::Closed)
+    }
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -294,15 +322,17 @@ impl Config {
                 "invalid or duplicate channel"
             );
             ensure!(
-                !channel.members.is_empty() && channel.members.iter().all(|a| accounts.contains(a)),
-                "unknown or empty channel membership"
+                channel.operators.iter().all(|a| accounts.contains(a)),
+                "operators must be configured accounts for {}",
+                channel.name
             );
             ensure!(
                 channel
-                    .operators
-                    .iter()
-                    .all(|a| channel.members.contains(a)),
-                "operators must be channel members"
+                    .founder
+                    .as_ref()
+                    .is_none_or(|founder| channel.operators.contains(founder)),
+                "founder must be an eligible operator for {}",
+                channel.name
             );
         }
         ensure!(
@@ -422,12 +452,6 @@ impl Config {
             .map(|a| a.name.clone())
     }
 
-    pub fn may_read(&self, account: &str, channel: &str) -> bool {
-        self.channels
-            .iter()
-            .any(|c| fold(&c.name) == fold(channel) && c.members.iter().any(|a| a == account))
-    }
-
     pub(crate) fn system_publish_grant(&self, account: &str) -> &[String] {
         self.accounts
             .iter()
@@ -478,4 +502,27 @@ pub fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
     file.write_all(bytes)?;
     file.sync_all()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn channel_decoding_distinguishes_absent_and_empty_legacy_rosters() {
+        let without_members: Channel = toml::from_str("name = '#work'").unwrap();
+        assert!(without_members.members.is_none());
+        assert!(without_members.initial_mode.is_closed());
+        let with_empty: Channel =
+            toml::from_str("name = '#work'\nmembers = []\ninitial_mode = 'open'").unwrap();
+        assert_eq!(with_empty.members, Some(Vec::new()));
+        assert!(!with_empty.initial_mode.is_closed());
+        for invalid in [
+            "members = 'alice'",
+            "initial_mode = 'private'",
+            "member = []",
+        ] {
+            assert!(toml::from_str::<Channel>(&format!("name = '#work'\n{invalid}")).is_err());
+        }
+    }
 }

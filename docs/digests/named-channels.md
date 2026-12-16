@@ -1,6 +1,6 @@
 # Named channel controls
 
-Verification: `971c96434c06bad59455781f7a33b9883499fe19`.
+Verification: `6382886d29d110fcdb96e27811d96ce5a5854c2c` and accompanying changes.
 
 [FACT] Saved state version 2 adds a required `channels` object: followed
 display names sorted by IRC fold, current-epoch membership, refusals,
@@ -72,4 +72,4 @@ an unconfirmed PART and a delayed setup with a newer topic. [9](#source-9)
 8. <a id="source-8"></a> [src/agent_session/history.rs](../../src/agent_session/history.rs#L15-L899) — Bounds, `Page`, `DiscardedBatches`, `JoinHistory`, cancellation and replacement.
 9. <a id="source-9"></a> [src/agent_session/channels.rs](../../src/agent_session/channels.rs#L1382-L1929) — Channel state, legacy drains, scoped errors and control unit tests.
 10. <a id="source-10"></a> [src/agent_session/history.rs](../../src/agent_session/history.rs#L1870-L2649) — `JoinHistory`, membership, buffer limits, recovery and fallback regressions.
-11. <a id="source-11"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L3115-L3758) — Channel controls, delayed snapshots, 128 operator JOINs and history limits. PART-timeout and delayed setup faults are in `fault_proxy`.
+11. <a id="source-11"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L3119-L3763) — Channel controls, delayed snapshots, 128 operator JOINs and history limits. PART-timeout and delayed setup faults are in `fault_proxy`.

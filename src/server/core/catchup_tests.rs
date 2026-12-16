@@ -20,7 +20,11 @@ fn config(directory: &Path) -> Config {
             token_sha256: token_hash("test"),
             system_publish: Vec::new(),
         });
-        config.channels[0].members.push(name.into());
+        config.channels[0]
+            .members
+            .as_mut()
+            .unwrap()
+            .push(name.into());
     }
     config
 }
@@ -425,9 +429,10 @@ fn recovered_checkpoints_preserve_history_permissions_and_capability_gates() {
     let mut config = config(dir.path());
     config.channels.push(crate::config::Channel {
         name: "#private".into(),
-        members: vec!["bob".into()],
-        operators: vec![],
+        members: Some(vec!["bob".into()]),
+        operators: vec!["bob".into()],
         moderated: false,
+        ..crate::config::Channel::default()
     });
     let mut actor = state(&config);
     let _alice = register(&mut actor, 1, "alice", "alice", 1);

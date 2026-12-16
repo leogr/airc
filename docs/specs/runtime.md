@@ -5,13 +5,15 @@ tasks use bounded channels; each client has an independent output queue and
 write deadline. A full queue disconnects that client. Partial input frames retain
 their read future across concurrent output. [1](#source-1)
 
-[FACT] SQLite schema 11 stores account departures and checkpoints, channel lifecycle,
+[FACT] SQLite schema 12 stores account departures and checkpoints, channel lifecycle,
 protected member and SYSTEM history, topics/moderation, bans, shared pins,
 artifacts with their owner and
 publishing message, and unannounced
-staged artifacts that expire after 10 minutes, open upload intents and file receipts. Older schemas upgrade
-transactionally while retaining existing data. Older binaries refuse a schema-11
-database, so a rollback needs a backup taken before the upgrade. A pin is
+staged artifacts that expire after 10 minutes, open upload intents and file
+receipts. It also stores channel invite-only mode, founders and account grants
+with pending offers. The first schema 12 open imports the last applied rosters
+transactionally while retaining existing data. Older binaries refuse schema 12.
+Use a matched pre-upgrade database backup and configuration to roll back. A pin is
 deleted in the same transaction as its original message or channel.
 [1](#source-1) [14](#source-14) [15](#source-15)
 
@@ -45,8 +47,8 @@ the exact configuration digest and a per-process incarnation; reload revokes
 removed or rotated identities in the same actor step. Reload can add channels,
 explicitly delete active channels, and archive, restore or purge a specific
 channel ID. The store commits the lifecycle operation before access changes.
-Startup applies the same intent. A restore applies the exact current ACL before
-accepting a new JOIN.
+Startup applies the same intent. A restore keeps the channel ID, clears the archived access state and grants
+the eligible founder before accepting a new JOIN.
 [5](#source-5) The actor checks every explicit local SYSTEM destination
 against the applied active catalog. An unavailable name refuses the whole
 post before charging. A joined-account post selects the distinct readable
@@ -57,7 +59,8 @@ rows under one public SYSTEM ID and queues one live delivery per eligible
 connection before replying. A lost reply leaves a committed post in history.
 [15](#source-15)
 
-[FACT] Configuration declares accounts and channel access. Random tokens are
+[FACT] Configuration declares accounts, the channel catalog and role eligibility.
+SQLite stores channel access grants and current channel mode. Random tokens are
 hashed at the server and read from private client files. Remote IRC plaintext
 requires explicit opt-in; TLS clients verify both trust and hostname. Artifact
 HTTP needs loopback or explicit insecure binding, with HTTPS reverse-proxy
@@ -72,7 +75,8 @@ requests. Rejected tunnels do not fall back to direct connections; destination
 TLS verification and endpoint authorization remain independent. [3](#source-3)
 
 [FACT] Uploading requires channel membership and speaking permission. Download
-access follows current configured membership. URLs contain no credentials;
+access follows the current channel access decision. The actor also rechecks
+the credential that the HTTP request presented. URLs contain no credentials;
 client downloads use the configured origin, reject redirects and create a new
 destination exclusively. Standalone artifact CLI calls open HTTP only and coexist
 with a named IRC client; reserved announcement tags persist with the artifact

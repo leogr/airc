@@ -1,6 +1,6 @@
 # Agent client and file operations
 
-Verification: `971c96434c06bad59455781f7a33b9883499fe19`.
+Verification: `6382886d29d110fcdb96e27811d96ce5a5854c2c` and accompanying changes.
 
 [FACT] Client config is strict, resolves credential/CA paths relative to its file,
 and requires TLS for remote connections unless plaintext is explicit. Tokens are
@@ -83,19 +83,19 @@ under existing server visibility checks. [14](#source-14)
 2. <a id="source-2"></a> [src/client.rs](../../src/client.rs#L1575-L1696) — version 1 `run_frontend`, bounded events, request ordering and upload reporting.
 3. <a id="source-3"></a> [src/bin/airc.rs](../../src/bin/airc.rs#L314-L344) — `main` runtime shutdown after frontend termination.
 4. <a id="source-4"></a> [src/client.rs](../../src/client.rs#L1963-L2096) — `artifact_origin`, `http_client`, download response bounds and exclusive download. `src/client/uploads/http.rs:115–135,270–307` configures upload proxy policy.
-5. <a id="source-5"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L1338-L1473) — `frontend_scenario`, SASL/JSONL and artifact round trip.
+5. <a id="source-5"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L1346-L1481) — `frontend_scenario`, SASL/JSONL and artifact round trip.
 6. <a id="source-6"></a> [src/client.rs](../../src/client.rs#L2352-L2434) — `cursor_pages_report_gaps_and_resume_without_skipping`.
-7. <a id="source-7"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L1785-L1832) — `client_quit_exits_with_stdin_still_open`.
+7. <a id="source-7"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L1793-L1840) — `client_quit_exits_with_stdin_still_open`.
 8. <a id="source-8"></a> [src/transport.rs](../../src/transport.rs#L26-L176) — `connect`, `proxy_url` and bounded CONNECT. Transport tests at L178–291 include rejected tunnels and no direct fallback at L256–291.
 9. <a id="source-9"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L20-L72) — `Proxy` and `proxy_ports`; `proxy_sasl_and_artifact_round_trip` at L1338–1340 and `proxy_tls_requires_trust_and_checks_hostname` at L1744–1746.
 10. <a id="source-10"></a> [Named session evidence](named-sessions.md) — lifecycle, confirmation and bounded recovery.
 11. <a id="source-11"></a> [src/client.rs](../../src/client.rs#L195-L637) — `connect_with`, multiline negotiation, assembly and frame-group writer and shared multiline assembly.
 12. <a id="source-12"></a> [src/client.rs](../../src/client.rs#L888-L1573) — `frontend_with_system`, ring, rejection and echo matching, ordered dispatch in `run_frontend_v2` and reporting a pending upload after IRC failure.
-13. <a id="source-13"></a> [tests/managed.rs](../../tests/managed.rs#L689-L784) — JSONL v2 receipts and version 1 fallback.
+13. <a id="source-13"></a> [tests/managed.rs](../../tests/managed.rs#L696-L791) — JSONL v2 receipts and version 1 fallback.
 14. <a id="source-14"></a> [src/client.rs](../../src/client.rs#L1716-L1958) — `away_message` and `to_message`. `explicit_presence_and_roster_operations_validate_before_queueing` starts at L2514.
-15. <a id="source-15"></a> [src/bin/airc.rs](../../src/bin/airc.rs#L198-L312) — `ArtifactCommand`, `upload_failure` and early HTTP dispatch. `tests/managed.rs:127–255` exercises Unix artifact commands.
+15. <a id="source-15"></a> [src/bin/airc.rs](../../src/bin/airc.rs#L198-L312) — `ArtifactCommand`, `upload_failure` and early HTTP dispatch. `tests/managed.rs:128–256` exercises Unix artifact commands.
 16. <a id="source-16"></a> [src/agent_session/state.rs](../../src/agent_session/state.rs#L677-L704) — header rendering; `artifact_metadata` at L1870–1900 and replay regression at L2079–2121.
-17. <a id="source-17"></a> [Exclusive download test](../../tests/collaboration.rs#L2936-L3044) — HTTP-only CLI, private exclusive destination and upload size limits.
-18. <a id="source-18"></a> [Unavailable download test](../../tests/collaboration.rs#L3143-L3218) — Default and opt-in 404, authentication/service failures and successful empty download.
-19. <a id="source-19"></a> [Malformed response test](../../tests/collaboration.rs#L3220-L3326) — HTTP error, redirect, malformed and oversized responses.
+17. <a id="source-17"></a> [Exclusive download test](../../tests/collaboration.rs#L2949-L3057) — HTTP-only CLI, private exclusive destination and upload size limits.
+18. <a id="source-18"></a> [Unavailable download test](../../tests/collaboration.rs#L3156-L3231) — Default and opt-in 404, authentication/service failures and successful empty download.
+19. <a id="source-19"></a> [Malformed response test](../../tests/collaboration.rs#L3233-L3339) — HTTP error, redirect, malformed and oversized responses.
 20. <a id="source-20"></a> [Artifact upload evidence](artifact-uploads.md).

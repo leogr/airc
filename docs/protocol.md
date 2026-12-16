@@ -176,12 +176,21 @@ for capable clients. Input pacing still admits 100 lines per second, so a full
 1024-line batch takes about ten seconds to arrive.
 
 Channels always enforce `+n` (members only) and `+t` (operator-only topics).
-Operators can toggle `+m`, grant/remove `+o` and `+v`, manage `+b`, edit topics, and KICK.
+Operators can toggle `+m`, manage `+b`, edit topics and KICK. They can grant
+or remove voice with `+v` and `-v`. Granting `+o` requires an account eligible
+under the channel's operator policy. For an ineligible target, the requester
+receives numeric 696.
 Moderated channels accept member messages and typing only from operators or
-voiced members. Configured operator accounts regain operator status on each JOIN.
-Dynamic roles last until PART/disconnect; topics, `+m` and ban lists persist in SQLite.
-Configuration's `moderated` field supplies the initial value for a new channel.
-KICK removes a session; it does not revoke its account's configured access.
+voiced members. Eligible accounts receive operator status on each confirmed JOIN.
+Eligibility loss during reload strips `+o`. PART and disconnect end session roles.
+Topics, `+m` and ban lists persist in SQLite. Configuration's `moderated` field
+supplies the initial value for a new channel. KICK removes a session and keeps
+its account's access grant.
+
+An active open channel is accessible to every authenticated room account.
+An invite-only channel requires a durable grant for the authenticated account.
+JOIN returns 473 for an invite-only channel without a grant, 403 for an unavailable
+channel and 474 when a ban blocks an otherwise permitted JOIN.
 
 ### Channel bans
 
@@ -205,7 +214,8 @@ Existing members remain joined, but cannot speak unless voiced or an operator.
 This applies to PRIVMSG, NOTICE, TAGMSG and artifact uploads. PRIVMSG/TAGMSG
 denials return 404; NOTICE denial stays silent. KICK explicitly removes a member.
 Bans do not revoke account access: existing members still receive messages and
-history, and authenticated artifact downloads still follow configured membership.
+history, and authenticated artifact downloads still follow the account grant or
+open channel access.
 No ban exceptions, invite exceptions, extended bans or CIDR matching are implemented.
 
 These restrictions follow the ban-list and speaking semantics in
@@ -412,7 +422,7 @@ cursors. Clients should explicitly choose a fresh LATEST window after a gap.
 
 Artifacts use authenticated HTTP Basic or Bearer `account:token`. Begin and
 PUT require a joined session with speaking permission. GET
-`/v1/artifacts/UUID` requires current configured channel access and serves
+`/v1/artifacts/UUID` requires current credentials and channel access and serves
 attachments with `nosniff` and no caching. URLs contain no credentials.
 An expired file returns 404. Count retention can remove a file while its
 announcement remains.

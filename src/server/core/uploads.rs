@@ -45,12 +45,7 @@ impl State {
     }
 
     fn upload_credential(&self, scope: &Scope, credential: &str) -> Result<()> {
-        if !self
-            .config
-            .accounts
-            .iter()
-            .any(|a| a.name == scope.account && a.token_sha256 == credential)
-        {
+        if !self.has_credential(&scope.account, credential) {
             return Err(refusal(401, "unauthorized", "Authentication required"));
         }
         Ok(())
@@ -100,6 +95,13 @@ impl State {
         // Only a previously verified owned row supplies an incarnation here.
         // Missing configuration and archive can both be reversible.
         let lifecycle = self.store.channel_status(&scope.channel)?;
+        if let Some(access) = self.access.get(&scope.channel) {
+            crate::store::FatalAccessState::check_identity(
+                &scope.channel,
+                &access.incarnation,
+                lifecycle.as_ref(),
+            )?;
+        }
         if let Some(expected) = incarnation
             && lifecycle
                 .as_ref()
@@ -107,14 +109,12 @@ impl State {
         {
             return Err(refusal(404, replaced_code, REPLACED));
         }
-        if !self.config.may_read(&scope.account, &scope.channel)
+        if !self.may_read(&scope.account, &scope.channel)
             || !self.channels.contains_key(&scope.channel)
         {
             return Err(refusal(404, "not-found", "No such channel"));
         }
-        let (id, state) = lifecycle.context("missing channel lifecycle")?;
-        ensure!(state == "active", "inconsistent channel lifecycle");
-        Ok(id)
+        Ok(self.access[&scope.channel].incarnation.clone())
     }
 
     fn upload_speaker(&self, scope: &Scope) -> Result<u64> {

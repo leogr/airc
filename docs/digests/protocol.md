@@ -1,6 +1,6 @@
 # Protocol and permissions
 
-Verification: `971c96434c06bad59455781f7a33b9883499fe19`.
+Verification: `6382886d29d110fcdb96e27811d96ce5a5854c2c` and accompanying changes.
 
 [FACT] The parser accepts UTF-8, bounds the non-tag IRC message to 512 bytes,
 limits parameters to 15, decodes tag escapes, and rejects embedded CR/LF/NUL.
@@ -24,7 +24,13 @@ with `*`/`?`; omitted components become wildcards. Masks are at most 200 ASCII
 bytes and lists at most 100 entries, advertised as `MAXLIST=b:100`. Metadata
 stores the setter prefix and Unix timestamp. Matching JOINs receive 474; existing
 members remain joined but need voice/operator status to speak. Bans do not revoke
-configured account reads. [3](#source-3) [9](#source-9) [10](#source-10)
+the durable account grant. [3](#source-3) [9](#source-9) [10](#source-10)
+
+[FACT] The actor permits a configured account to read an active channel when
+it is open or that account has a stored grant. JOIN returns 473 for a known
+invite-only channel without a grant. A joined operator can give `+o` to an
+eligible account. Eligibility loss strips the live operator role. Explicit
+KICK removes the target session and keeps its grant. [3](#source-3)
 
 [FACT] Chat checks membership/moderation/bans and the private-message switch before
 relaying. Ordinary NOTICE denial is silent; TAGMSG requires negotiated tags. Client-only
@@ -35,7 +41,7 @@ messages receive server msgids. Recipient capabilities filter outgoing tags.
 [FACT] CHATHISTORY supports all six documented subcommands, joins/ACL checks,
 bounded limits, msgid/timestamp selection and batch replies. Missing msgids return
 HISTORY_LOST, rather than silently establishing a continuous catch-up. TARGETS
-filters configured channel access. Live-only direct messages and ephemeral state
+filters current channel access. Live-only direct messages and ephemeral state
 events are not persisted. [6](#source-6) [4](#source-4)
 
 [FACT] Integration tests cover account/tag spoofing, private-message and NOTICE
@@ -100,29 +106,29 @@ normal batch tags. Existing permission checks precede reply selection.
 ## Sources
 
 1. <a id="source-1"></a> [src/protocol.rs](../../src/protocol.rs#L20-L243) — `Message`, `fold`, name validation and `read_line`.
-2. <a id="source-2"></a> [src/server/core.rs](../../src/server/core.rs#L897-L1297) — `command`, `register`, `cap` and `sasl` for registration and capabilities.
-3. <a id="source-3"></a> [src/server/core.rs](../../src/server/core.rs#L1298-L1364) — `join` and membership/operator admission. `mode`, `topic` and `kick` are at L1990–2252.
-4. <a id="source-4"></a> [src/server/core.rs](../../src/server/core.rs#L1447-L1594) — `chat` dispatch and shared `relay`.
-5. <a id="source-5"></a> [src/server/core.rs](../../src/server/core.rs#L773-L810) — `send_frames` capability filtering and queue failure.
-6. <a id="source-6"></a> [src/server/core.rs](../../src/server/core.rs#L2450-L2669) — `history`, page rendering and `history_targets`. Indexed selection is in `src/store/history.rs`.
-7. <a id="source-7"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L684-L795) — moderation/DM/ACL and restart/history integration oracles.
-8. <a id="source-8"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L1470-L1512) — authentication failures, CAP atomicity and malformed-frame handling.
+2. <a id="source-2"></a> [src/server/core.rs](../../src/server/core.rs#L993-L1393) — `command`, `register`, `cap` and `sasl` for registration and capabilities.
+3. <a id="source-3"></a> [src/server/core.rs](../../src/server/core.rs#L1405-L1519) — `join`, read and operator admission. `reload` is at L335–536. `mode`, `topic` and `kick` are at L2154–2417.
+4. <a id="source-4"></a> [src/server/core.rs](../../src/server/core.rs#L1572-L1719) — `chat` dispatch and shared `relay`.
+5. <a id="source-5"></a> [src/server/core.rs](../../src/server/core.rs#L869-L906) — `send_frames` capability filtering and queue failure.
+6. <a id="source-6"></a> [src/server/core.rs](../../src/server/core.rs#L2595-L2811) — `history`, page rendering and `history_targets`. Indexed selection is in `src/store/history.rs`.
+7. <a id="source-7"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L686-L797) — moderation/DM/ACL and restart/history integration oracles.
+8. <a id="source-8"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L1478-L1520) — authentication failures, CAP atomicity and malformed-frame handling.
 9. <a id="source-9"></a> [src/server/ban.rs](../../src/server/ban.rs#L1-L96) — bounded mask normalization, wildcard matching and boundary tests.
-10. <a id="source-10"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L1831-L2007) — ban listing, authorization, enforcement, exemptions, artifact access and persistence.
+10. <a id="source-10"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L1839-L2019) — ban listing, authorization, enforcement, exemptions, artifact access and persistence.
 
-11. <a id="source-11"></a> [src/server/core.rs](../../src/server/core.rs#L2413-L2435) — `userhost` response.
-12. <a id="source-12"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L653-L681) — USERHOST identity, limits, unknown users and registration.
+11. <a id="source-11"></a> [src/server/core.rs](../../src/server/core.rs#L2558-L2580) — `userhost` response.
+12. <a id="source-12"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L655-L683) — USERHOST identity, limits, unknown users and registration.
 13. <a id="source-13"></a> [Modern IRC client protocol](https://modern.ircdocs.horse/#userhost-message) — USERHOST and numeric 302 wire semantics; checked 2026-10-13.
-14. <a id="source-14"></a> [src/server/core.rs](../../src/server/core.rs#L908-L942) — `command` dispatch and batch interruption. `cap` is at L1146–1235.
-15. <a id="source-15"></a> [src/server/core.rs](../../src/server/core.rs#L1750-L2027) — Batch failures, discard, timeout, dispatch, lines and close.
-16. <a id="source-16"></a> [src/server/core.rs](../../src/server/core.rs#L1451-L1742) — `relay`, `deny` and `chat_frames`. `split_lines` is at L2703–2739.
-17. <a id="source-17"></a> [src/server/core.rs](../../src/server/core.rs#L2450-L2609) — History page rendering and trimming. `page_window` follows `split_lines`.
-18. <a id="source-18"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L2091-L2473) — multiline delivery, fallback, history, restart, rejection and paging tests.
+14. <a id="source-14"></a> [src/server/core.rs](../../src/server/core.rs#L1004-L1038) — `command` dispatch and batch interruption. `cap` is at L1146–1235.
+15. <a id="source-15"></a> [src/server/core.rs](../../src/server/core.rs#L1875-L2152) — Batch failures, discard, timeout, dispatch, lines and close.
+16. <a id="source-16"></a> [src/server/core.rs](../../src/server/core.rs#L1576-L1867) — `relay`, `deny` and `chat_frames`. `split_lines` is at L2703–2739.
+17. <a id="source-17"></a> [src/server/core.rs](../../src/server/core.rs#L2595-L2750) — History page rendering and trimming. `page_window` follows `split_lines`.
+18. <a id="source-18"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L2103-L2485) — multiline delivery, fallback, history, restart, rejection and paging tests.
 19. <a id="source-19"></a> [IRCv3 multiline draft](https://github.com/ircv3/ircv3-specifications/blob/0efc8474e5997a00d452e227c3db0423c9081b20/extensions/multiline.md) — batch, fallback and FAIL semantics; client-batch framing in `extensions/client-batch.md` at the same revision.
 
-20. <a id="source-20"></a> [src/server/core.rs](../../src/server/core.rs#L2265-L2459) — Explicit away state, peer notice and roster. JOIN calls `notify_away` and `relay` sends permitted-DM 301.
-21. <a id="source-21"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L2476-L2657) — away, roster, visibility, reset, registration and denied DM/NOTICE.
+20. <a id="source-20"></a> [src/server/core.rs](../../src/server/core.rs#L2414-L2604) — Explicit away state, peer notice and roster. JOIN calls `notify_away` and `relay` sends permitted-DM 301.
+21. <a id="source-21"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L2488-L2670) — away, roster, visibility, reset, registration and denied DM/NOTICE.
 22. <a id="source-22"></a> [IRCv3 away-notify](https://ircv3.net/specs/extensions/away-notify) — checked 2026-10-19.
 23. <a id="source-23"></a> [AWAY profile](https://modern.ircdocs.horse/#away-message) — checked 2026-10-19.
-24. <a id="source-24"></a> [src/server/core.rs](../../src/server/core.rs#L741-L1020) — `input`, direct reply helpers, `requested_read_id`, capability filtering and command dispatch.
-25. <a id="source-25"></a> [src/server/core.rs](../../src/server/core.rs#L2450-L2619) — `history`, errors and `begin_read_batch`. The regression at `tests/collaboration.rs:310–384` checks reply scope and CAP atomicity.
+24. <a id="source-24"></a> [src/server/core.rs](../../src/server/core.rs#L837-L1116) — `input`, direct reply helpers, `requested_read_id`, capability filtering and command dispatch.
+25. <a id="source-25"></a> [src/server/core.rs](../../src/server/core.rs#L2595-L2760) — `history`, errors and `begin_read_batch`. The regression at `tests/collaboration.rs:311–385` checks reply scope and CAP atomicity.

@@ -1,4 +1,4 @@
-use super::{BTreeMap, BTreeSet, Config, Duration, Instant, Message, State, control_failure, fold};
+use super::{BTreeMap, BTreeSet, Config, Duration, Instant, Message, State, control_failure};
 use crate::{
     server::{LocalPublish, LocalTarget},
     system::{self, Envelope, MAX_TARGETS},
@@ -227,20 +227,10 @@ impl State {
                 {
                     return control_failure("INVALID_TARGET", "unknown account");
                 }
-                let accounts = accounts.iter().map(String::as_str).collect::<BTreeSet<_>>();
-                self.config
-                    .channels
-                    .iter()
-                    .filter(|channel| {
-                        channel
-                            .members
-                            .iter()
-                            .any(|member| accounts.contains(member.as_str()))
-                    })
-                    .map(|channel| fold(&channel.name))
-                    .filter(|key| self.channels.contains_key(key))
-                    .collect::<BTreeSet<_>>()
-                    .into_iter()
+                self.channels
+                    .keys()
+                    .filter(|key| accounts.iter().any(|account| self.may_read(account, key)))
+                    .cloned()
                     .collect()
             }
             LocalTarget::JoinedAccount(account) => {
@@ -256,7 +246,7 @@ impl State {
                     .channels
                     .iter()
                     .filter(|(key, channel)| {
-                        self.config.may_read(&account, key)
+                        self.may_read(&account, key)
                             && channel.members.keys().any(|id| {
                                 self.clients.get(id).is_some_and(|client| {
                                     client.registered
@@ -339,7 +329,7 @@ impl State {
                     && client
                         .account
                         .as_deref()
-                        .is_some_and(|account| self.config.may_read(account, target))
+                        .is_some_and(|account| self.may_read(account, target))
                 {
                     visible
                         .entry(peer)
@@ -431,9 +421,10 @@ mod tests {
                 .iter()
                 .map(|(name, members)| Channel {
                     name: (*name).into(),
-                    members: members.iter().map(|m| (*m).into()).collect(),
-                    operators: Vec::new(),
+                    members: Some(members.iter().map(|m| (*m).into()).collect()),
+                    operators: vec![members[0].into()],
                     moderated: false,
+                    ..Channel::default()
                 })
                 .collect(),
             artifacts: None,

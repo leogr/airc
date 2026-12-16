@@ -1,10 +1,11 @@
-use super::purge;
+use super::{channel_access, purge};
 use crate::{
     config::{ChannelIdentity, Config},
     protocol::fold,
 };
 use anyhow::{Result, ensure};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use std::collections::BTreeSet;
 
 pub(super) fn migrate(tx: &Transaction<'_>) -> Result<()> {
     tx.execute_batch(
@@ -78,6 +79,7 @@ fn archive(tx: &Transaction<'_>, name: &str, cutoff: &str) -> Result<()> {
     }
     tx.execute("DELETE FROM staged WHERE channel=?1", [name])?;
     tx.execute("DELETE FROM upload_intents WHERE channel=?1", [name])?;
+    channel_access::archive(tx, name)?;
     tx.execute(
         "UPDATE channel_lifecycle SET state='archived' WHERE name=?1",
         [name],
@@ -85,7 +87,24 @@ fn archive(tx: &Transaction<'_>, name: &str, cutoff: &str) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn apply(tx: &Transaction<'_>, config: &Config, cutoff: &str) -> Result<()> {
+pub(super) fn apply(
+    tx: &Transaction<'_>,
+    config: &Config,
+    cutoff: &str,
+    import_legacy: bool,
+) -> Result<bool> {
+    let mut created = BTreeSet::new();
+    for channel in &config.channels {
+        let key = fold(&channel.name);
+        if status(tx, &key)?.is_none_or(|(_, state)| state == "purged") {
+            ensure!(
+                import_legacy || channel.members.is_none(),
+                "Remove members from the configuration for new channel {}. After creation, grant access with INVITE or MODE +I.",
+                channel.name
+            );
+            created.insert(key);
+        }
+    }
     for name in &config.removed_channels {
         let current = status(tx, name)?;
         ensure!(
@@ -102,6 +121,7 @@ pub(super) fn apply(tx: &Transaction<'_>, config: &Config, cutoff: &str) -> Resu
             _ => anyhow::bail!("channel {} cannot be archived", entry.name),
         }
     }
+    let mut restored = BTreeSet::new();
     for entry in &config.restore_channels {
         match state_of(tx, entry)?.as_str() {
             "archived" => {
@@ -109,6 +129,7 @@ pub(super) fn apply(tx: &Transaction<'_>, config: &Config, cutoff: &str) -> Resu
                     "UPDATE channel_lifecycle SET state='active' WHERE name=?1",
                     [&entry.name],
                 )?;
+                restored.insert(entry.name.as_str());
             }
             "active" => {}
             _ => anyhow::bail!("channel {} cannot be restored", entry.name),
@@ -132,7 +153,7 @@ pub(super) fn apply(tx: &Transaction<'_>, config: &Config, cutoff: &str) -> Resu
         .archived_channels
         .iter()
         .map(|entry| entry.name.as_str())
-        .collect::<std::collections::BTreeSet<_>>();
+        .collect::<BTreeSet<_>>();
     let mut query = tx.prepare("SELECT name FROM channel_lifecycle WHERE state='archived'")?;
     for name in query.query_map([], |row| row.get::<_, String>(0))? {
         let name = name?;
@@ -146,8 +167,20 @@ pub(super) fn apply(tx: &Transaction<'_>, config: &Config, cutoff: &str) -> Resu
         create(tx, &key)?;
         tx.execute(
             "INSERT OR IGNORE INTO channels(name,moderated) VALUES (?1,?2)",
-            params![key, channel.moderated],
+            params![&key, channel.moderated],
         )?;
+        if !import_legacy {
+            let restoring = restored.contains(key.as_str());
+            if created.contains(&key) || restoring {
+                channel_access::initialize(tx, config, channel, &key, restoring)?;
+            } else {
+                channel_access::reconcile_founder(tx, config, channel, &key)?;
+            }
+        }
     }
-    Ok(())
+    Ok(!import_legacy
+        && config
+            .channels
+            .iter()
+            .any(|channel| channel.members.is_some()))
 }

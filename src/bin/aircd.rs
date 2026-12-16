@@ -1,6 +1,6 @@
 use airc::{
     client::ClientConfig,
-    config::{self, Account, Artifacts, Channel, Config, Limits},
+    config::{self, Account, Artifacts, Channel, Config, InitialChannelMode, Limits},
 };
 use anyhow::{Result, ensure};
 use clap::{Parser, Subcommand};
@@ -21,6 +21,18 @@ enum Command {
         #[arg(long)]
         config: PathBuf,
     },
+    /// Remap grants in a stopped database copy before starting it in another room.
+    RemapGrants {
+        #[arg(long)]
+        config: PathBuf,
+        #[arg(long)]
+        mapping: PathBuf,
+    },
+    /// Read the schema and recorded destination of a stopped database copy.
+    RemapStatus {
+        #[arg(long)]
+        config: PathBuf,
+    },
     /// Print the machine-readable supported-feature probe as JSON.
     Features,
     /// Run until SIGINT or SIGTERM.
@@ -36,8 +48,25 @@ async fn main() -> Result<()> {
         Command::Init { directory } => init(directory)?,
         Command::Features => println!("{}", airc::feature_probe()),
         Command::Check { config } => {
-            Config::load(&config)?;
+            let config = Config::load(&config)?;
             println!("Configuration valid");
+            if config
+                .channels
+                .iter()
+                .any(|channel| channel.members.is_some())
+            {
+                println!(
+                    "Legacy members are required for an existing pre-12 database upgrade. On schema 12, remove members from the configuration."
+                );
+            }
+        }
+        Command::RemapGrants { config, mapping } => {
+            airc::server::remap_channel_grants(&Config::load(&config)?, &mapping)?;
+            println!("Channel grants remapped. Pending invitations cleared.");
+        }
+        Command::RemapStatus { config } => {
+            let status = airc::server::channel_remap_status(&Config::load(&config)?)?;
+            println!("{}", serde_json::to_string(&status)?);
         }
         Command::Serve { config } => {
             let mut server = airc::server::start_file(&config).await?;
@@ -126,9 +155,11 @@ fn init(directory: PathBuf) -> Result<()> {
         accounts,
         channels: vec![Channel {
             name: "#work".into(),
-            members: vec!["human".into(), "agent-a".into(), "agent-b".into()],
+            members: None,
             operators: vec!["human".into()],
             moderated: false,
+            initial_mode: InitialChannelMode::Open,
+            founder: Some("human".into()),
         }],
         artifacts: Some(Artifacts {
             listen: Some("127.0.0.1:8080".parse()?),

@@ -10,9 +10,9 @@ tokens, TLS keys and SQLite state. Newly created files use mode 0600 on Unix;
 initialization directories use 0700. Existing file permissions are not repaired.
 
 Accounts have a canonical name and SHA-256 hash of a randomly generated token.
-Channel members/operators refer to those account names. To add an account, create
-a fresh random token, keep it in that participant's token file, add its hash and
-membership to server config, and restart, or use a
+Channel operators and durable grants refer to those account names. To add an
+account, create a fresh random token, keep it in that participant's token file,
+add its hash to server config, and restart or use a
 [control reload](#managed-deployment-interfaces). Never substitute a memorable
 password for a random token. There is no public registration.
 
@@ -79,6 +79,70 @@ posts through the control socket instead, with no account, token or grant
 (`system_publish` below). Unprotected SYSTEM records use
 the same age limit and a separate count limit of up to 1,000 per channel.
 Archive protects retained records of both types.
+
+### Schema 12 channel access cutover
+
+Before upgrading an existing database, keep a matched backup of its SQLite
+state and last applied server configuration. The first schema 12 open requires
+that configuration with the full legacy `members` lists, including `#space`
+where present. It applies the channel lifecycle and imports each active
+channel's distinct member accounts as durable grants in one transaction.
+Imported channels are invite-only and the import creates no pending offers.
+After a successful open, remove `members` from existing channel definitions.
+The store ignores residual lists and emits one warning per applied load.
+The managed renderer identifies the protected human as `founder` at cutover.
+On an imported channel, that account must already have an eligible grant.
+Configuration checks validate syntax without opening the database.
+
+New channel definitions on schema 12 omit `members`. Set `initial_mode =
+"open"` for a channel intended to start open. Omit it for invite-only mode.
+This field is used only when an identity is created. Set `founder` to a
+configured eligible operator for managed or initially closed channels. A
+managed founder transfer requires an eligible account with a grant already.
+Each active invite-only channel must keep at least one eligible granted
+operator. If a standalone legacy roster has no eligible operator, designate
+one of its members in `operators` before upgrading.
+Archive clears the grants and pending offers and retains the protected data.
+Restore retains the channel ID, starts closed and grants the founder access.
+
+Use the matched pre-upgrade backup and config if you need to open the store
+with an older binary. Keep post-upgrade data intact when rolling back.
+
+#### Remap grants for an independent room import
+
+On the stopped schema 12 copy, before starting it with the destination
+accounts, run `aircd remap-grants --config DESTINATION.toml --mapping MAP.toml`.
+The destination config points to the copied database. On Unix, the mapping
+must be a regular file owned by the operator with no group or other access.
+It contains distinct canonical room UUIDs and the verified enrollment mapping
+from every stored grantee and founder to a configured destination account.
+Format native 32-digit room IDs as 8-4-4-4-12 without changing the digits. For
+example, `c34fdc13922743dd9dd7c25894090746` becomes
+`c34fdc13-9227-43dd-9dd7-c25894090746`.
+
+```toml
+source_room = "64acedc9-16bf-4345-a9a0-c22967eee328"
+destination_room = "c34fdc13-9227-43dd-9dd7-c25894090746"
+
+[accounts]
+old_agent_account = "new_agent_account"
+old_human_account = "new_human_account"
+```
+
+Use the importer's verified member ledger to produce the map. Destination
+accounts must be distinct. The remap preserves the channel IDs and existing
+stored data, clears pending invitations and records the destination room in
+the same transaction. An incomplete mapping or an already applied destination
+is refused.
+
+Under the import lock, run `aircd remap-status --config DESTINATION.toml` to
+read the existing stopped copy without activating it. It reports one JSON line
+with `schema` and `room`, for example `{"schema":12,"room":"c34fdc13-9227-43dd-9dd7-c25894090746"}`.
+A committed destination matching the verified pending import proves that the
+importer can retire the map after an interrupted run. On schema 12, an unset
+marker (`"room":null`) or the verified source marker allows the pending remap.
+A different marker or failed query stops activation. A supported older version
+reports `"room":null` and uses the legacy import path.
 
 ## Managed deployment interfaces
 
@@ -180,7 +244,7 @@ one line capped at 1 MiB and then closed, with a ten-second connection deadline:
   | Selector | Destinations |
   | --- | --- |
   | `{"all":true}` | Every active channel, including channels with no joined sessions. |
-  | `{"accounts":[…]}` | Every active channel whose configured members include a listed account, including offline accounts. List distinct canonical configured accounts, with at least one entry and within the request size. |
+  | `{"accounts":[…]}` | Every active channel readable by any listed account, including open channels and offline accounts. List distinct canonical configured accounts, with at least one entry and within the request size. |
   | `{"joined_account":"alice"}` | Each readable active channel joined by a registered session authenticated as the named canonical account. A channel counts once across all of the account's sessions. |
   | `{"channels":[…]}` | Exactly the 1–128 distinct active channels named in the list. Use `#` followed by 1–47 characters from `[a-z0-9_-]`. An active channel with no joined sessions qualifies. |
 
@@ -262,12 +326,13 @@ failure or the write deadline can prevent delivery. A member removed from a
 channel is KICKed by the server and cannot rejoin. Every joined session of a
 deleted channel receives `KICK <channel> <nick> :Channel deleted`; later JOIN,
 messages, history, topic, staging, uploads and downloads for it are refused,
-and nothing it held remains to replay. A multiline batch still open for it
-cannot reach a same-name successor: any other command, the rejoin included,
-aborts it first. An upload intent is bound to the original persistent channel
+and nothing it held remains to replay. Closure aborts open batches for that
+channel, including batches held by sessions that already left. An upload
+intent is bound to the original persistent channel
 incarnation. Deletion or archive closes outstanding intents, preventing a
-previously admitted upload from writing to a later incarnation. Configured operators added or removed by the
-reload gain or lose `+o`; dynamic roles granted by operators are kept. Reload
+previously admitted upload from writing to a later incarnation. Reload strips
+`+o` from any session whose account loses operator eligibility. Newly eligible
+accounts receive `+o` on a successful JOIN. Reload
 requires a server started from a file (`aircd serve`); deleting a token file is
 not revocation. Prove an apply by matching generation, `config_sha256` and
 `incarnation`, and a later status that no longer lists revoked accounts.
@@ -334,7 +399,7 @@ requires explicit `allow_insecure`. No forwarding header is trusted for identity
 
 Use HTTPS for tokens and files over untrusted networks. Artifact URLs contain no
 tokens; ordinary browsers can authenticate with HTTP Basic (account plus token).
-Downloads are attachment-only. Only explicitly configured members can retrieve
+Downloads are attachment-only. Accounts with current read access can retrieve
 files, even when a URL is copied outside the channel.
 
 ## Proxy-confined clients
@@ -398,8 +463,8 @@ unconfirmed PART, delayed JOIN setup with a newer topic, and a labelled TOPIC
 query while NAMES is still in flight. History unit cases exercise replacement
 after a partially received page, legacy drain, exact byte limits and flat
 and nested fallback with more than 4,096 frames. Channel tests also cover
-sequential reload additions with removal refusal, injected staging failure and per-channel ACL
-removal without account revocation. These are local fixtures, not VM checks.
+sequential reload additions, stale roster edits and injected staging failure.
+Actor checks exercise single-grant removal while the account remains active. These are local fixtures, not VM checks.
 USERHOST tests cover authenticated identities, registration, case folding and
 the five-name bound.
 

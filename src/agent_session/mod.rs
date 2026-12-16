@@ -2125,19 +2125,19 @@ mod tests {
         let store = Storage::open(root.path(), "trial").unwrap();
         let token = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
         let server_config: crate::config::Config = toml::from_str(&format!(
-            r##"
-server_name = "test.airc"
+            r##"server_name = "test.airc"
 listen = "127.0.0.1:0"
 database = {}
-[[accounts]]
-name = "alice"
-token_sha256 = "{}"
+accounts = [{{ name = "alice", token_sha256 = "{token_hash}" }},
+    {{ name = "fixture-op", token_sha256 = "{token_hash}" }}
+]
 [[channels]]
 name = "#work"
-members = ["alice"]
+members = ["alice", "fixture-op"]
+operators = ["fixture-op"]
 "##,
             serde_json::to_string(&root.path().join("irc.db")).unwrap(),
-            crate::config::token_hash(token),
+            token_hash = crate::config::token_hash(token),
         ))
         .unwrap();
         let server = crate::server::start(server_config).await.unwrap();

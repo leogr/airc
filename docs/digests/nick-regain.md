@@ -1,6 +1,6 @@
 # Same-account nick regain
 
-Verification: `971c96434c06bad59455781f7a33b9883499fe19`.
+Verification: `6382886d29d110fcdb96e27811d96ce5a5854c2c` and accompanying changes.
 
 [FACT] A nickname that another connection holds is refused with 433. The
 comparison folds nicknames, and the holder's account is consulted only for an
@@ -34,9 +34,9 @@ is taken over is not exercised deterministically. [6](#source-6)
 
 ## Sources
 
-1. <a id="source-1"></a> [Server nick rule](../../src/server/core.rs#L1045-L1088) — `nick`. NICK and REGAIN dispatch is in `command`, and `CAPS` is at L40–57.
+1. <a id="source-1"></a> [Server nick rule](../../src/server/core.rs#L1141-L1184) — `nick`. NICK and REGAIN dispatch is in `command`, and `CAPS` is at L40–57.
 2. <a id="source-2"></a> [Capability name](../../src/protocol.rs#L22-L27) — `NICK_REGAIN`; feature `nick-regain` in `src/lib.rs` `FEATURES`.
-3. <a id="source-3"></a> [Session close](../../src/server/core.rs#L550-L572) — The `close` path.
+3. <a id="source-3"></a> [Session close](../../src/server/core.rs#L628-L650) — The `close` path.
 4. <a id="source-4"></a> [Client registration](../../src/client.rs#L47-L53) — `ClientConfig::regain`; `open_connection` capability check, request, post-SASL NICK/REGAIN and FAIL mapping within L279–439 (`NICK_REGAIN` imported at L6).
 5. <a id="source-5"></a> [Closed event](../../src/client.rs#L1048-L1120) — `Ring` and its error observation; the closed event at L1559–1571.
-6. <a id="source-6"></a> [Regain tests](../../tests/collaboration.rs#L1516-L1638) — `regain_peer`, `nick_regain_takes_over_only_the_same_accounts_session`, `regain_client_closes_the_taken_over_jsonl_view`.
+6. <a id="source-6"></a> [Regain tests](../../tests/collaboration.rs#L1524-L1646) — `regain_peer`, `nick_regain_takes_over_only_the_same_accounts_session`, `regain_client_closes_the_taken_over_jsonl_view`.

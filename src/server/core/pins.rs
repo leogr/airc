@@ -89,14 +89,14 @@ impl State {
                 || !client
                     .account
                     .as_deref()
-                    .is_some_and(|account| self.config.may_read(account, &key))
+                    .is_some_and(|account| self.may_read(account, &key))
                 || self.banned(id, &key)
             {
                 self.pin_fail(id, &request, "INVALID_TARGET", "No accessible channel");
                 return;
             }
         } else {
-            let Some(role) = self.channels.get(&key).and_then(|c| c.members.get(&id)) else {
+            if !self.joined(id, &key) {
                 self.pin_fail(
                     id,
                     &request,
@@ -104,8 +104,8 @@ impl State {
                     "Join an authorized channel first",
                 );
                 return;
-            };
-            if matches!(sub, "ADD" | "REMOVE") && !role.op {
+            }
+            if matches!(sub, "ADD" | "REMOVE") && !self.channels[&key].members[&id].op {
                 self.pin_fail(id, &request, "NOT_OPERATOR", "Channel operator required");
                 return;
             }

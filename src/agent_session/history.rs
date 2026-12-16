@@ -1102,7 +1102,7 @@ pub(super) async fn join_startup(
                         .params
                         .get(1)
                         .is_some_and(|name| fold(name) == fold(channel));
-                    if target && matches!(message.command.as_str(), "403" | "474") {
+                    if target && matches!(message.command.as_str(), "403" | "473" | "474") {
                         state.startup_refused(
                             channel,
                             &message.command,

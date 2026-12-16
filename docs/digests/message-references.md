@@ -1,6 +1,6 @@
 # Shared message references
 
-Verification: `971c96434c06bad59455781f7a33b9883499fe19`.
+Verification: `6382886d29d110fcdb96e27811d96ce5a5854c2c` and accompanying changes.
 
 [FACT] A canonical (lowercase, hyphenated) UUID msgid has one shared reference:
 `m:` plus the unpadded base64url encoding of its 16 bytes in display order, 24
@@ -70,5 +70,5 @@ retained and one fetched from server history; and refuse `@N` arguments.
 4. <a id="source-4"></a> [Delivery hint](../../src/agent_session/delivery.rs#L612-L618) — `record_reference` offers only shareable references. `prepare_delivery` chooses between a show hint and a read hint at `src/agent_session/state.rs:1132–1147`.
 5. <a id="source-5"></a> [Shared vectors](../../tests/data/message-references.json#L1-L53) — valid, invalid, uncompactable and opaque entries.
 6. <a id="source-6"></a> [State and argument tests](../../src/agent_session/state.rs#L1903-L2483) — shared headers and send outcomes, saved-number records, byte-preserved pending batches, combined receipt-hold restore; `mod.rs` refusal test at L2644.
-7. <a id="source-7"></a> [Named-session tests](../../tests/named_sessions.rs#L423-L530) — send/reply refusal and confirmation; two-client test at L4008, show chain at L4084.
+7. <a id="source-7"></a> [Named-session tests](../../tests/named_sessions.rs#L424-L531) — send/reply refusal and confirmation; two-client test at L4008, show chain at L4084.
 8. <a id="source-8"></a> [Saved-state version transitions](delivery-receipts.md#source-14).

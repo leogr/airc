@@ -16,11 +16,13 @@ attention, independent of voice or membership. Address matching uses explicit
 mentions or bounded first-line/group vocatives, independent of sender roles. [1](#source-1) [2](#source-2)
 [3](#source-3)
 
-[FACT] Accounts own configured channel access. Nicknames identify sessions and
-do not grant account rights. Operator and voice are channel roles; moderation
-controls speaking. Bans block matching joins and unprivileged speaking, persist
-across restart and can match the authenticated account independently of nickname.
-A kick removes a session; neither kicks nor bans revoke configured read access.
+[FACT] Channel access follows the authenticated account. Any configured account
+can read an active open channel. An invite-only channel checks the account's
+stored grant. Nicknames identify sessions. Only an eligible account can hold
+channel operator status, and voice is independent of operator eligibility.
+Moderation controls speaking. Bans block matching joins and unprivileged
+speaking and persist across restart. A kick removes a session and preserves
+its account's grant.
 Private-message policy is enforced across PRIVMSG, NOTICE, TAGMSG and their CTCP
 payloads. [1](#source-1)
 
@@ -63,8 +65,8 @@ publisher and the publication's shared msgid. A live record wakes messages
 listeners once and addressed mentions listeners once. [7](#source-7)
 
 [FACT] The server's private control socket authorizes local SYSTEM posting.
-A local post can select all active channels, channels by configured account
-membership, the readable channels currently joined by one account, or an
+A local post can select all active channels, channels readable by any
+listed account, the readable channels currently joined by one account, or an
 explicit list of 1–128 distinct active channels. The actor resolves the
 selection against its applied state before accepting the post. The server
 stamps the local origin and returns a receipt with one entry per channel.

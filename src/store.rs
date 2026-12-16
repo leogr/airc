@@ -1,8 +1,10 @@
 use crate::{config::Config, protocol::Message};
 use anyhow::{Result, ensure};
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OpenFlags, Transaction, params};
+use std::{collections::BTreeMap, path::Path};
 
 mod catchup;
+mod channel_access;
 mod channel_lifecycle;
 mod history;
 mod pins;
@@ -11,6 +13,8 @@ mod uploads;
 
 use crate::upload::{Reservation, Scope};
 pub(crate) use catchup::Departure;
+pub(crate) use channel_access::ChannelAccess;
+pub use channel_access::{RemapStatus, channel_remap_status, remap_channel_grants};
 pub(crate) use history::{HistoryVisibility, Trim, timestamp};
 pub(crate) use pins::PinChange;
 pub(crate) use uploads::Location;
@@ -37,6 +41,48 @@ pub struct Store {
     #[cfg(test)]
     pub(crate) upload_commit_fault: Option<UploadCommitFault>,
 }
+
+#[derive(Debug)]
+pub(crate) struct ChannelReload<T> {
+    pub(crate) added: Vec<T>,
+    pub(crate) access: BTreeMap<String, ChannelAccess>,
+}
+
+#[derive(Debug)]
+pub(crate) enum FatalAccessState {
+    Commit(rusqlite::Error),
+    Identity(String),
+}
+
+impl FatalAccessState {
+    pub(crate) fn check_identity(
+        key: &str,
+        expected: &str,
+        stored: Option<&(String, String)>,
+    ) -> Result<()> {
+        if !stored.is_some_and(|(id, state)| id == expected && state == "active") {
+            return Err(Self::Identity(key.to_owned()).into());
+        }
+        Ok(())
+    }
+}
+
+impl std::fmt::Display for FatalAccessState {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Commit(error) => write!(
+                out,
+                "could not confirm the channel access transaction: {error}"
+            ),
+            Self::Identity(channel) => write!(
+                out,
+                "channel access identity disagrees with SQLite for {channel}"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for FatalAccessState {}
 
 /// History index row: selection never decodes message bodies.
 #[derive(Clone)]
@@ -124,69 +170,15 @@ pub fn now() -> String {
 
 impl Store {
     pub fn open(config: &Config) -> Result<Self> {
-        if let Ok(meta) = std::fs::symlink_metadata(&config.database) {
-            ensure!(
-                meta.is_file() && !meta.file_type().is_symlink(),
-                "database must be a regular file"
-            );
-        } else {
-            crate::config::write_private(&config.database, b"")?;
-        }
-        let mut db = Connection::open(&config.database)?;
-        db.busy_timeout(std::time::Duration::from_secs(2))?;
-        let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        // Version 3 adds no columns: it marks rows that may hold multiline text,
-        // which older binaries cannot replay, so they refuse the database.
-        // Version 4 adds staged artifacts and artifact owner/message columns.
-        ensure!(version <= 11, "database schema is newer than this binary");
-        db.execute_batch("PRAGMA locking_mode=EXCLUSIVE; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;")?;
-        let tx = db.transaction()?;
-        tx.execute_batch("CREATE TABLE IF NOT EXISTS messages (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, channel TEXT NOT NULL, time TEXT NOT NULL, message TEXT NOT NULL);
-            CREATE INDEX IF NOT EXISTS messages_channel ON messages(channel, seq);
-            CREATE TABLE IF NOT EXISTS channels (name TEXT PRIMARY KEY, moderated INTEGER NOT NULL, topic TEXT NOT NULL DEFAULT '');
-            CREATE TABLE IF NOT EXISTS artifacts (id TEXT PRIMARY KEY, channel TEXT NOT NULL, filename TEXT NOT NULL, data BLOB NOT NULL, time TEXT NOT NULL);
-            CREATE INDEX IF NOT EXISTS artifacts_channel ON artifacts(channel, time);
-            CREATE TABLE IF NOT EXISTS bans (channel TEXT NOT NULL REFERENCES channels(name), mask TEXT NOT NULL, set_by TEXT NOT NULL, set_at INTEGER NOT NULL, PRIMARY KEY(channel, mask));
-            CREATE TABLE IF NOT EXISTS staged (id TEXT PRIMARY KEY, account TEXT NOT NULL, channel TEXT NOT NULL, filename TEXT NOT NULL, sha256 TEXT NOT NULL, bytes INTEGER NOT NULL, data BLOB NOT NULL, expires TEXT NOT NULL);
-            CREATE INDEX IF NOT EXISTS staged_account ON staged(account, expires);")?;
-        if version < 4 {
-            tx.execute_batch(
-                "ALTER TABLE artifacts ADD COLUMN account TEXT;
-                ALTER TABLE artifacts ADD COLUMN msgid TEXT;",
-            )?;
-        }
-        // Version 5 adds shared pins with foreign keys to the originals.
-        pins::install(&tx)?;
-        if version < 6 {
-            channel_lifecycle::migrate(&tx)?;
-        }
-        history::install(&tx)?;
-        if version < 7 {
-            system::migrate(&tx)?;
-        }
-        if version < 8 {
-            catchup::migrate(&tx)?;
-        }
-        if version < 9 {
-            catchup::install_checkpoints(&tx)?;
-        }
-        if version < 10 {
-            system::migrate_shared_id(&tx)?;
-        }
-        catchup::recover_checkpoints(&tx)?;
-        if version < 11 {
-            uploads::migrate(&tx)?;
-        }
-        let upload_store = uploads::identity(&tx)?;
-        tx.execute_batch("PRAGMA user_version=11;")?;
-        // Expired staged rows never become visible; drop them with their bytes.
-        tx.execute("DELETE FROM staged WHERE expires < ?1", [now()])?;
-        // Startup honors the same explicit deletion intent as reload, so a
-        // crash before or after a reload commit converges; repeating it is
-        // harmless. Configured channels are never listed (validated).
-        channel_lifecycle::apply(&tx, config, &history_cutoff(config.limits.history_days))?;
-        pins::take_removals(&tx)?;
+        let mut db = open_database(&config.database, true)?;
+        check_schema(&db)?;
+        configure_database(&db)?;
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Exclusive)?;
+        let (upload_store, legacy_warning) = initialize_database(&tx, config)?;
         tx.commit()?;
+        if legacy_warning {
+            eprintln!("{}", channel_access::LEGACY_WARNING);
+        }
         let latest_message_seq = db.query_row(
             "SELECT COALESCE((SELECT seq FROM sqlite_sequence WHERE name='messages'),0)",
             [],
@@ -213,21 +205,35 @@ impl Store {
         channel_lifecycle::status(&self.db, name)
     }
 
-    /// Prepare one reload's catalog change in a single transaction: purge the
-    /// explicitly removed channels, add the new ones (existing rows keep their
-    /// topic, moderation, bans and history) and load each addition's stored
-    /// state through `load`. Any error, `load`'s included, commits nothing, so
-    /// a purge never outlives a failed addition.
-    pub fn change_channels<T>(
+    pub(crate) fn channel_access(&self, key: &str) -> Result<ChannelAccess> {
+        channel_access::load(&self.db, key)
+    }
+
+    /// Apply lifecycle, reconcile account state and prepare live additions in
+    /// the same transaction. The caller publishes the additions after commit.
+    pub(crate) fn change_channels<T>(
         &mut self,
         config: &Config,
         added: &[crate::config::Channel],
         ban_limit: usize,
         mut load: impl FnMut(&crate::config::Channel, (bool, String), Vec<Ban>) -> Result<T>,
-    ) -> Result<Vec<T>> {
+    ) -> Result<ChannelReload<T>> {
         let cutoff = self.cutoff();
         let tx = self.db.transaction()?;
-        channel_lifecycle::apply(&tx, config, &cutoff)?;
+        channel_access::validate(&tx)?;
+        let legacy_warning = channel_lifecycle::apply(&tx, config, &cutoff, false)?;
+        channel_access::validate(&tx)?;
+        channel_access::prune_accounts(&tx, config)?;
+        let access = config
+            .channels
+            .iter()
+            .map(|channel| {
+                let key = crate::protocol::fold(&channel.name);
+                let access = channel_access::load(&tx, &key)?;
+                access.require_eligible_grantee(channel)?;
+                Ok((key, access))
+            })
+            .collect::<Result<BTreeMap<_, _>>>()?;
         // Closing channels cease to exist in the actor. Their cascade
         // signals do not belong to a future live incarnation.
         pins::take_removals(&tx)?;
@@ -240,15 +246,213 @@ impl Store {
                 bans(&tx, &key, ban_limit)?,
             )?);
         }
-        tx.commit()?;
-        Ok(loaded)
+        tx.commit().map_err(FatalAccessState::Commit)?;
+        if legacy_warning {
+            eprintln!("{}", channel_access::LEGACY_WARNING);
+        }
+        Ok(ChannelReload {
+            added: loaded,
+            access,
+        })
     }
 
+    // S2 exercises the real actor transition without exposing a wire command.
+    #[cfg(test)]
+    pub(crate) fn revoke_channel_grant(
+        &mut self,
+        key: &str,
+        incarnation: &str,
+        account: &str,
+        channel: &crate::config::Channel,
+        managed: bool,
+    ) -> Result<Option<ChannelAccess>> {
+        let tx = self.db.transaction()?;
+        FatalAccessState::check_identity(
+            key,
+            incarnation,
+            channel_lifecycle::status(&tx, key)?.as_ref(),
+        )?;
+        let current = channel_access::load(&tx, key)?;
+        if !current.grants.contains(account) {
+            return Ok(None);
+        }
+        let founder: Option<String> =
+            tx.query_row("SELECT founder FROM channels WHERE name=?1", [key], |r| {
+                r.get(0)
+            })?;
+        ensure!(
+            !managed || founder.as_deref() != Some(account),
+            "the managed founder must retain a grant"
+        );
+        tx.execute(
+            "DELETE FROM channel_invites WHERE channel=?1 AND account=?2",
+            params![key, account],
+        )?;
+        let updated = channel_access::load(&tx, key)?;
+        updated.require_eligible_grantee(channel)?;
+        tx.execute(
+            "DELETE FROM upload_intents WHERE channel=?1 AND account=?2",
+            params![key, account],
+        )?;
+        tx.execute(
+            "DELETE FROM staged WHERE channel=?1 AND account=?2",
+            params![key, account],
+        )?;
+        tx.commit().map_err(FatalAccessState::Commit)?;
+        Ok(Some(updated))
+    }
+}
+
+fn open_database(path: &Path, create: bool) -> Result<Connection> {
+    match require_database_file(path) {
+        Ok(()) => {}
+        Err(error)
+            if create
+                && error
+                    .downcast_ref::<std::io::Error>()
+                    .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound) =>
+        {
+            crate::config::write_private(path, b"")?;
+        }
+        Err(error) => return Err(error),
+    }
+    let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    db.busy_timeout(std::time::Duration::from_secs(2))?;
+    Ok(db)
+}
+
+fn require_database_file(path: &Path) -> Result<()> {
+    ensure!(
+        std::fs::symlink_metadata(path)?.is_file(),
+        "database must be a regular file"
+    );
+    Ok(())
+}
+
+fn check_schema(db: &Connection) -> Result<i64> {
+    let version = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
+    ensure!(
+        version <= channel_access::VERSION,
+        "database schema is newer than this binary"
+    );
+    ensure!(version >= 0, "database schema version is invalid");
+    Ok(version)
+}
+
+fn configure_database(db: &Connection) -> Result<()> {
+    db.execute_batch("PRAGMA locking_mode=EXCLUSIVE; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;")?;
+    Ok(())
+}
+
+fn database_is_empty(db: &Connection) -> Result<bool> {
+    Ok(db.query_row(
+        "SELECT NOT EXISTS(SELECT 1 FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*')",
+        [],
+        |row| row.get(0),
+    )?)
+}
+
+fn initialize_database(tx: &Transaction<'_>, config: &Config) -> Result<(String, bool)> {
+    let version = check_schema(tx)?;
+    let fresh = version == 0 && database_is_empty(tx)?;
+    let import_legacy = version < channel_access::VERSION
+        && (!fresh
+            || config
+                .channels
+                .iter()
+                .any(|channel| channel.members.is_some()));
+    // Version 3 adds no columns: it marks rows that may hold multiline text,
+    // which older binaries cannot replay, so they refuse the database.
+    // Version 4 adds staged artifacts and artifact owner/message columns.
+    tx.execute_batch("CREATE TABLE IF NOT EXISTS messages (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, channel TEXT NOT NULL, time TEXT NOT NULL, message TEXT NOT NULL);
+            CREATE INDEX IF NOT EXISTS messages_channel ON messages(channel, seq);
+            CREATE TABLE IF NOT EXISTS channels (name TEXT PRIMARY KEY, moderated INTEGER NOT NULL, topic TEXT NOT NULL DEFAULT '');
+            CREATE TABLE IF NOT EXISTS artifacts (id TEXT PRIMARY KEY, channel TEXT NOT NULL, filename TEXT NOT NULL, data BLOB NOT NULL, time TEXT NOT NULL);
+            CREATE INDEX IF NOT EXISTS artifacts_channel ON artifacts(channel, time);
+            CREATE TABLE IF NOT EXISTS bans (channel TEXT NOT NULL REFERENCES channels(name), mask TEXT NOT NULL, set_by TEXT NOT NULL, set_at INTEGER NOT NULL, PRIMARY KEY(channel, mask));
+            CREATE TABLE IF NOT EXISTS staged (id TEXT PRIMARY KEY, account TEXT NOT NULL, channel TEXT NOT NULL, filename TEXT NOT NULL, sha256 TEXT NOT NULL, bytes INTEGER NOT NULL, data BLOB NOT NULL, expires TEXT NOT NULL);
+            CREATE INDEX IF NOT EXISTS staged_account ON staged(account, expires);")?;
+    if version < 4 {
+        tx.execute_batch(
+            "ALTER TABLE artifacts ADD COLUMN account TEXT;
+                ALTER TABLE artifacts ADD COLUMN msgid TEXT;",
+        )?;
+    }
+    // Version 5 adds shared pins with foreign keys to the originals.
+    pins::install(tx)?;
+    if version < 6 {
+        channel_lifecycle::migrate(tx)?;
+    }
+    history::install(tx)?;
+    if version < 7 {
+        system::migrate(tx)?;
+    }
+    if version < 8 {
+        catchup::migrate(tx)?;
+    }
+    if version < 9 {
+        catchup::install_checkpoints(tx)?;
+    }
+    if version < 10 {
+        system::migrate_shared_id(tx)?;
+    }
+    catchup::recover_checkpoints(tx)?;
+    if version < 11 {
+        uploads::migrate(tx)?;
+    }
+    if version < channel_access::VERSION {
+        channel_access::migrate(tx)?;
+    }
+    channel_access::validate(tx)?;
+    let upload_store = uploads::identity(tx)?;
+    // Expired staged rows never become visible; drop them with their bytes.
+    tx.execute("DELETE FROM staged WHERE expires < ?1", [now()])?;
+    // Startup honors the same explicit deletion intent as reload, so a
+    // crash before or after a reload commit converges; repeating it is
+    // harmless. Configured channels are never listed (validated).
+    let legacy_warning = channel_lifecycle::apply(
+        tx,
+        config,
+        &history_cutoff(config.limits.history_days),
+        import_legacy,
+    )?;
+    if import_legacy {
+        channel_access::import_legacy(tx, config)?;
+    }
+    channel_access::validate(tx)?;
+    channel_access::prune_accounts(tx, config)?;
+    for channel in &config.channels {
+        channel_access::load(tx, &crate::protocol::fold(&channel.name))?
+            .require_eligible_grantee(channel)?;
+    }
+    pins::take_removals(tx)?;
+    tx.pragma_update(None, "user_version", channel_access::VERSION)?;
+    Ok((upload_store, legacy_warning))
+}
+
+impl Store {
     /// Execute fixture SQL and inject store failures in tests.
     #[cfg(test)]
     pub(crate) fn execute_for_test(&self, sql: &str) -> Result<()> {
         self.db.execute_batch(sql)?;
         Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn invite_for_test(
+        &self,
+        key: &str,
+        account: &str,
+    ) -> Result<Option<(bool, Option<String>)>> {
+        use rusqlite::OptionalExtension;
+        Ok(self
+            .db
+            .query_row(
+                "SELECT pending,invited_by FROM channel_invites WHERE channel=?1 AND account=?2",
+                params![key, account],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?)
     }
 
     /// Stored messages, artifacts, staged artifacts, bans and channel rows of
@@ -755,9 +959,10 @@ mod tests {
         config.channels = ["#space", "#work"]
             .map(|name| Channel {
                 name: name.into(),
-                members: vec!["alice".into()],
-                operators: vec![],
+                members: Some(vec!["alice".into()]),
+                operators: vec!["alice".into()],
                 moderated: false,
+                ..crate::config::Channel::default()
             })
             .to_vec();
         let mut store = Store::open(&config).unwrap();
@@ -791,7 +996,7 @@ mod tests {
         let changes = store
             .change_channels(&config, &[], 10, |_, _, _| Ok(()))
             .unwrap();
-        assert!(changes.is_empty());
+        assert!(changes.added.is_empty());
         drop(store);
 
         let reopened = Store::open(&config).unwrap();
@@ -984,7 +1189,7 @@ mod tests {
         assert_eq!(trim, Trim::Forward);
     }
 
-    fn config(dir: &std::path::Path) -> Config {
+    pub(super) fn config(dir: &std::path::Path) -> Config {
         Config {
             server_name: "test.airc".into(),
             listen: Some("127.0.0.1:0".parse().unwrap()),
@@ -1024,7 +1229,21 @@ mod tests {
             .unwrap();
     }
 
-    fn schema_ten(store: &Store) {
+    pub(super) fn schema_eleven(store: &Store) {
+        store
+            .db
+            .execute_batch(
+                "DROP TABLE channel_invite_room;
+             DROP TABLE channel_invites;
+             ALTER TABLE channels DROP COLUMN founder;
+             ALTER TABLE channels DROP COLUMN invite_only;
+             PRAGMA user_version=11;",
+            )
+            .unwrap();
+    }
+
+    pub(super) fn schema_ten(store: &Store) {
+        schema_eleven(store);
         store
             .db
             .execute_batch(
@@ -1117,7 +1336,7 @@ mod tests {
                 .db
                 .query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
                 .unwrap(),
-            11
+            channel_access::VERSION
         );
     }
 
@@ -1531,9 +1750,10 @@ mod tests {
             .into_iter()
             .map(|name| crate::config::Channel {
                 name: name.into(),
-                members: vec!["alice".into()],
-                operators: vec![],
+                members: Some(vec!["alice".into()]),
+                operators: vec!["alice".into()],
                 moderated: false,
+                ..crate::config::Channel::default()
             })
             .collect();
         let mut store = Store::open(&config).unwrap();
@@ -1582,9 +1802,11 @@ mod tests {
             .into_iter()
             .map(|name| crate::config::Channel {
                 name: name.into(),
-                members: vec!["alice".into()],
+                members: Some(vec!["alice".into()]),
                 operators: vec!["alice".into()],
+                founder: Some("alice".into()),
                 moderated: false,
+                ..crate::config::Channel::default()
             })
             .collect();
         let mut store = Store::open(&config).unwrap();
@@ -1750,7 +1972,7 @@ mod tests {
             .db
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 11);
+        assert_eq!(version, channel_access::VERSION);
     }
 
     #[test]
@@ -1759,9 +1981,10 @@ mod tests {
         let mut config = config(dir.path());
         config.channels.push(crate::config::Channel {
             name: "#work".into(),
-            members: vec!["alice".into()],
+            members: Some(vec!["alice".into()]),
             operators: vec!["alice".into()],
             moderated: false,
+            ..crate::config::Channel::default()
         });
         let mut store = Store::open(&config).unwrap();
         let ids = [(); 3].map(|_| {
@@ -1887,9 +2110,10 @@ mod tests {
                 .iter()
                 .map(|name| crate::config::Channel {
                     name: (*name).into(),
-                    members: vec!["alice".into()],
-                    operators: vec![],
+                    members: Some(vec!["alice".into()]),
+                    operators: vec!["alice".into()],
                     moderated: false,
+                    ..crate::config::Channel::default()
                 })
                 .collect(),
             removed_channels: removed.iter().map(|name| (*name).into()).collect(),
@@ -1925,7 +2149,10 @@ mod tests {
             assert_eq!(store.rows_for_test("#a"), seeded);
         }
         // A later channel with the same name starts from fresh defaults.
-        let store = Store::open(&catalog(&["#a", "#b"], &[])).unwrap();
+        let mut recreated = catalog(&["#a", "#b"], &[]);
+        recreated.channels[1].members = None;
+        recreated.channels[1].initial_mode = crate::config::InitialChannelMode::Open;
+        let store = Store::open(&recreated).unwrap();
         assert_eq!(store.channel("#b").unwrap(), (false, String::new()));
         assert!(store.bans("#b", 10).unwrap().is_empty());
         assert!(store.history("#b").unwrap().is_empty());
@@ -1938,9 +2165,10 @@ mod tests {
         let mut config = config(dir.path());
         config.channels.push(crate::config::Channel {
             name: "#work".into(),
-            members: vec!["alice".into()],
-            operators: vec![],
+            members: Some(vec!["alice".into()]),
+            operators: vec!["alice".into()],
             moderated: false,
+            ..crate::config::Channel::default()
         });
         config.limits.history_per_channel = 2;
         let store = Store::open(&config).unwrap();
@@ -1982,9 +2210,10 @@ mod tests {
         let mut config = config(dir.path());
         config.channels.push(crate::config::Channel {
             name: "#work".into(),
-            members: vec!["alice".into()],
-            operators: vec![],
+            members: Some(vec!["alice".into()]),
+            operators: vec!["alice".into()],
             moderated: false,
+            ..crate::config::Channel::default()
         });
         config.limits.history_per_channel = 2;
         let mut store = Store::open(&config).unwrap();
@@ -2082,9 +2311,10 @@ mod tests {
         let mut config = config(dir.path());
         config.channels.push(crate::config::Channel {
             name: "#work".into(),
-            members: vec!["alice".into()],
-            operators: vec![],
+            members: Some(vec!["alice".into()]),
+            operators: vec!["alice".into()],
             moderated: false,
+            ..crate::config::Channel::default()
         });
         let mut store = Store::open(&config).unwrap();
         let mut payload = message("alice");
@@ -2124,7 +2354,7 @@ mod tests {
             .db
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 11);
+        assert_eq!(version, channel_access::VERSION);
         drop(store);
         // Opening the migrated database again leaves the schema intact.
         let store = open(dir.path());

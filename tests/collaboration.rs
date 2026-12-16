@@ -105,9 +105,10 @@ impl Fixture {
                 .to_vec(),
             channels: vec![Channel {
                 name: "#work".into(),
-                members: vec!["human".into(), "alice".into(), "bob".into()],
+                members: Some(vec!["human".into(), "alice".into(), "bob".into()]),
                 operators: vec!["human".into()],
                 moderated: false,
+                ..Channel::default()
             }],
             artifacts: Some(Artifacts {
                 listen: Some("127.0.0.1:0".parse().unwrap()),
@@ -568,9 +569,10 @@ async fn system_jsonl_publish_correlates_committed_fanout_and_types_the_visible_
     fixture.config.accounts[0].system_publish = vec!["*".into()];
     fixture.config.channels.push(Channel {
         name: "#other".into(),
-        members: vec!["bob".into()],
-        operators: Vec::new(),
+        members: Some(vec!["bob".into()]),
+        operators: vec!["bob".into()],
         moderated: false,
+        ..Channel::default()
     });
     let server = fixture.start().await;
     let (mut input, requests) = tokio::io::duplex(65_536);
@@ -733,7 +735,7 @@ async fn humans_agents_moderation_and_private_message_policy() {
     alice.until("482").await;
     let mut outsider = Peer::login(&server, "outsider", true).await;
     outsider.send("JOIN #work").await;
-    outsider.until("403").await;
+    outsider.until("473").await;
     outsider.send("CHATHISTORY LATEST #work * 10").await;
     assert_eq!(outsider.until("FAIL").await.params[1], "INVALID_TARGET");
     server.shutdown().await.unwrap();
@@ -1232,9 +1234,13 @@ async fn upload_resolution_tracks_file_retention_and_restored_read_access() {
     );
     server.shutdown().await.unwrap();
 
-    fixture.config.channels[0]
-        .members
-        .retain(|account| account != "alice");
+    // S2 has no wire grant mutations, so update this fixture while stopped.
+    let change_grant = |sql| {
+        let db = rusqlite::Connection::open(&fixture.config.database).unwrap();
+        db.pragma_update(None, "foreign_keys", "ON").unwrap();
+        assert_eq!(db.execute(sql, []).unwrap(), 1);
+    };
+    change_grant("DELETE FROM channel_invites WHERE channel='#work' AND account='alice'");
     let server = fixture.start().await;
     let (key, receipt) = &receipts[2];
     let lost = key
@@ -1246,7 +1252,9 @@ async fn upload_resolution_tracks_file_retention_and_restored_read_access() {
     assert_eq!(lost.headers()["x-airc-refusal"], "not-found");
     server.shutdown().await.unwrap();
 
-    fixture.config.channels[0].members.push("alice".into());
+    change_grant(
+        "INSERT INTO channel_invites(channel,account,set_by,set_at) VALUES('#work','alice','human',1)",
+    );
     let server = fixture.start().await;
     let restored = key
         .request(&http, &url(&server), "alice", true)
@@ -1902,12 +1910,16 @@ async fn ban_lists_are_member_readable_operator_mutable_and_bounded() {
 
 #[tokio::test]
 async fn bans_enforce_join_speech_and_upload_without_revoking_account_reads() {
-    let fixture = Fixture::new();
+    let mut fixture = Fixture::new();
+    fixture.config.channels[0].operators.push("alice".into());
     let server = fixture.start().await;
     let mut human = Peer::login(&server, "human", true).await;
     human.join().await;
     let mut alice = Peer::login(&server, "alice", true).await;
     alice.join().await;
+    human.send("MODE #work -o alice").await;
+    while human.until("MODE").await.params[1] != "-o" {}
+    while alice.until("MODE").await.params[1] != "-o" {}
     let http = reqwest::Client::new();
     let endpoint = format!(
         "http://{}/v2/channels/%23work/artifacts",
@@ -2061,9 +2073,9 @@ async fn schema_one_migrates_without_losing_state_and_newer_versions_are_refused
         assert_eq!(
             db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
                 .unwrap(),
-            11
+            12
         );
-        db.execute_batch("PRAGMA user_version=12;").unwrap();
+        db.execute_batch("PRAGMA user_version=13;").unwrap();
     }
     let error = server::start(fixture.config.clone())
         .await
@@ -2074,7 +2086,7 @@ async fn schema_one_migrates_without_losing_state_and_newer_versions_are_refused
     assert_eq!(
         db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
             .unwrap(),
-        12
+        13
     );
     assert_eq!(
         db.query_row("SELECT COUNT(*) FROM messages", [], |r| r.get::<_, i64>(0))
@@ -2478,9 +2490,10 @@ async fn explicit_away_notifies_shared_capable_peers_and_supplies_roster_facts()
     f.config.allow_private_messages = true;
     f.config.channels.push(Channel {
         name: "#second".into(),
-        members: vec!["human".into(), "alice".into()],
+        members: Some(vec!["human".into(), "alice".into()]),
         operators: vec!["human".into()],
         moderated: false,
+        ..Channel::default()
     });
     let server = f.start().await;
     let mut human = Peer::login_caps(&server, "human", Some("away-notify")).await;
@@ -4318,9 +4331,10 @@ async fn latest_and_targets_use_retained_sequence_order_and_channel_access() {
     let mut fixture = Fixture::new();
     fixture.config.channels.push(Channel {
         name: "#secret".into(),
-        members: vec!["bob".into()],
-        operators: vec![],
+        members: Some(vec!["bob".into()]),
+        operators: vec!["bob".into()],
         moderated: false,
+        ..Channel::default()
     });
     fixture.start().await.shutdown().await.unwrap();
 
@@ -4514,9 +4528,10 @@ async fn channel_pin_reads_check_access_on_each_page_without_joining() {
     ] {
         fixture.config.channels.push(Channel {
             name: name.into(),
-            members,
+            members: Some(members),
             operators: vec!["human".into()],
             moderated: false,
+            ..Channel::default()
         });
     }
     let server = fixture.start().await;
@@ -4590,9 +4605,10 @@ async fn channel_pins_page_retained_originals_and_invalidate_on_pruning() {
     fixture.config.limits.history_per_channel = 2;
     fixture.config.channels.push(Channel {
         name: "#other".into(),
-        members: vec!["human".into()],
+        members: Some(vec!["human".into()]),
         operators: vec!["human".into()],
         moderated: false,
+        ..Channel::default()
     });
     let server = fixture.start().await;
     let mut human = Peer::login_caps(&server, "human", Some(PINS_CAPS)).await;
@@ -4907,7 +4923,7 @@ async fn channel_pins_migrate_a_schema_four_store_with_retained_messages() {
     let version: i64 = db
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 11);
+    assert_eq!(version, 12);
     let actor: String = db
         .query_row(
             "SELECT actor FROM pins WHERE msgid = 'before-upgrade'",
@@ -4951,9 +4967,10 @@ mod system_local {
     fn channel(name: &str, members: &[&str]) -> Channel {
         Channel {
             name: name.into(),
-            members: members.iter().map(|m| (*m).into()).collect(),
-            operators: Vec::new(),
+            members: Some(members.iter().map(|m| (*m).into()).collect()),
+            operators: vec![members[0].into()],
             moderated: false,
+            ..Channel::default()
         }
     }
 
@@ -5547,9 +5564,11 @@ mod system_local {
             visible.remove(index);
         }
         fixture.config.server_name = format!("{}.airc", "a".repeat(58));
+        // Alice supplies the eligible operator on each channel. Human's
+        // startup keeps the original frame count for limit testing.
         fixture.config.channels = names
             .iter()
-            .map(|name| channel(name, &["human", "alice"]))
+            .map(|name| channel(name, &["alice", "human"]))
             .collect();
         let server = fixture.start().await;
         const ROUTE: &str = "airc.dev/system-channels";
