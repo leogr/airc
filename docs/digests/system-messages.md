@@ -1,6 +1,6 @@
 # SYSTEM messages
 
-Verification: `17629643f40423f47d1b19dbc2391a9525fbf109` and accompanying changes.
+Verification: `672dd4952f891f26eefa02416749df489f285e05` and accompanying changes.
 
 [FACT] The SYSTEM CAP requires message tags, server time and batch.
 The routing CAP also requires SYSTEM. Account posts check their grant at
@@ -94,18 +94,18 @@ frame or stored row at any destination. [23](#source-23) [24](#source-24)
 6. <a id="source-6"></a> [src/store/system.rs](../../src/store/system.rs#L9-L98) — migrations, shared ID probe, `prune_kind` and `commit_system`.
 7. <a id="source-7"></a> [src/store/history.rs](../../src/store/history.rs#L49-L361) — visibility-sensitive lookup, range and sparse-page projection.
 8. <a id="source-8"></a> [src/store/catchup.rs](../../src/store/catchup.rs#L143-L208) — `channel_catchup` counts rows and resolves member reply ownership.
-9. <a id="source-9"></a> [src/client.rs](../../src/client.rs#L646-L747) — `SystemInput::observe` validates routing. `open_connection` filters named self JOIN before tracking the joined set. `frontend_with_system` starts at L895.
-10. <a id="source-10"></a> [src/agent_session/history.rs](../../src/agent_session/history.rs#L1036-L1677) — Initial frame classification, bounded recovery and `replay_live`. `DiscardedBatches::observe` at L404 checks known history routes.
-11. <a id="source-11"></a> [src/agent_session/state.rs](../../src/agent_session/state.rs#L742-L839) — checkpoint, rendering and classification methods; `render_system` at L1782–1808.
+9. <a id="source-9"></a> [src/client.rs](../../src/client.rs#L672-L773) — `SystemInput::observe` validates routing. `open_connection` filters named self JOIN before tracking the joined set. `frontend_with_system` starts at L921.
+10. <a id="source-10"></a> [src/agent_session/history.rs](../../src/agent_session/history.rs#L1037-L1744) — Initial frame classification, bounded recovery and `replay_live`. `DiscardedBatches::observe` at L405 checks known history routes.
+11. <a id="source-11"></a> [src/agent_session/state.rs](../../src/agent_session/state.rs#L745-L842) — checkpoint, rendering and classification methods; `render_system` at L1953–1979.
 12. <a id="source-12"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L5149-L5686) — `system_single_delivery_follows_each_connection_and_current_joins`, `explicit_system_channels_scope_live_delivery_and_restarted_history`, `compact_channel_post`. SYSTEM CAP requirements are tested at L387–418.
 13. <a id="source-13"></a> [src/system.rs](../../src/system.rs#L359-L463) — exact-width literal and compact routing validation.
 14. <a id="source-14"></a> [src/store.rs](../../src/store.rs#L1615-L1852) — SYSTEM migration rollback, legacy ID survival, indexed lookup and twice-restarted high water.
 15. <a id="source-15"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L2095-L2369) — `system_local_named_wakes_like_any_system_record_and_never_on_replay` and `system_mixed_rejoin_page_keeps_both_durable_channel_checkpoints`.
 16. <a id="source-16"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L5050-L5146) — `local_posts_fan_out_to_every_or_member_channels_with_a_local_origin` covers legacy primary delivery and secondary channel history under the same ID.
-17. <a id="source-17"></a> [src/agent_session/history.rs](../../src/agent_session/history.rs#L1825-L1869) — Duplicate SYSTEM checkpoint progress after ring eviction.
+17. <a id="source-17"></a> [src/agent_session/history.rs](../../src/agent_session/history.rs#L1892-L1936) — Duplicate SYSTEM checkpoint progress after ring eviction.
 18. <a id="source-18"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L2371-L2650) — quiet save, prefix failure and `system_recovery_delivery` for startup overlap, fallback and pending restart.
-19. <a id="source-19"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L1499-L1556) — The named worker stops on a routing GAP. `finish_worker` at L1381–1395 preserves the stopping reason and the last durable state.
-20. <a id="source-20"></a> [src/client.rs](../../src/client.rs#L1017-L1062) — `PendingSystem::observe` correlates the server and label before settling the publish result.
+19. <a id="source-19"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L1547-L1609) — The named worker stops on a routing GAP. `finish_worker` at L1388–1402 preserves the stopping reason and the last durable state.
+20. <a id="source-20"></a> [src/client.rs](../../src/client.rs#L1091-L1136) — `PendingSystem::observe` correlates the server and label before settling the publish result.
 21. <a id="source-21"></a> [src/agent_session/attention.rs](../../src/agent_session/attention.rs#L67-L75) — `Classification::relevant` selects which events can wake each mode.
 22. <a id="source-22"></a> [src/lib.rs](../../src/lib.rs#L19-L65) — `FEATURES` and `feature_probe`. Live `status` at `src/server/core.rs:314–323`.
 23. <a id="source-23"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L5707-L5904) — `refused_local_posts_store_and_relay_nothing`, lost reply and rollback tests.

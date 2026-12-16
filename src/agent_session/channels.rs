@@ -6,7 +6,11 @@
 //! for explicit reconnect; membership is evidence from this connection alone.
 use super::history::{JoinHistory, Notice};
 use crate::{
-    client::{ReadIds, optional_text, own_prefix, server_numeric, topic_message},
+    client::{
+        ReadIds,
+        invites::{self, JOIN_REFUSALS, Join, Offer, Offers},
+        optional_text, own_prefix, server_numeric, topic_message,
+    },
     protocol::{Message, READ_ID_REPLY, fold, valid_channel, valid_inviter},
 };
 use anyhow::{Result, ensure};
@@ -26,8 +30,6 @@ const MAX_DETAIL: usize = 512;
 const MAX_TOPIC: usize = 200;
 /// Automatic JOIN setup (initial topic and NAMES) must end within this bound.
 pub(super) const SETUP_TIMEOUT: Duration = Duration::from_secs(10);
-/// Server replies that refuse a JOIN of the named channel.
-const JOIN_REFUSALS: &[&str] = &["403", "405", "471", "473", "474", "475", "476", "477"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -191,11 +193,17 @@ pub(super) struct Live {
     legacy_names_denial: BTreeSet<String>,
     legacy_topics: BTreeSet<String>,
     control_read: Option<String>,
+    control_id: Option<String>,
     control_topic_revision: Option<u64>,
     topic_revisions: BTreeMap<String, u64>,
     pub reads: ReadIds,
     pub page_limit: Option<usize>,
     pub history: JoinHistory,
+    pub invites: Option<Offers>,
+    pub invite_join: Option<Join>,
+    pub startup_join: Option<String>,
+    pub startup_dirty: bool,
+    refused_invites: BTreeSet<String>,
     /// Quiet membership/topic changes that still need saving.
     pub dirty: bool,
 }
@@ -206,6 +214,8 @@ pub(super) struct Request {
     pub kind: Kind,
     pub channel: String,
     pub topic: Option<String>,
+    /// An accepted PART waiting for the automatic JOIN to settle.
+    pub after_invited_join: bool,
 }
 
 impl Request {
@@ -357,10 +367,6 @@ impl Channels {
             );
         }
         ensure!(
-            keys.len() <= MAX_CHANNELS,
-            "more than {MAX_CHANNELS} tracked channels"
-        );
-        ensure!(
             self.receipts.len() <= MAX_CONTROLS,
             "too many channel control receipts"
         );
@@ -389,7 +395,34 @@ impl Channels {
             },
             "pending control does not match its receipt"
         );
+        if let Some(channel) = self.reserved_membership() {
+            keys.insert(fold(channel));
+        }
+        ensure!(
+            keys.len() <= MAX_CHANNELS,
+            "more than {MAX_CHANNELS} tracked channels"
+        );
         Ok(())
+    }
+
+    fn reserved_membership(&self) -> Option<&str> {
+        self.pending_receipt()
+            .filter(|receipt| matches!(receipt.kind, Kind::Join | Kind::Part))
+            .map(|receipt| receipt.channel.as_str())
+    }
+
+    pub fn durable_copy(&self) -> Self {
+        Self {
+            followed: self.followed.clone(),
+            invited_by: self.invited_by.clone(),
+            membership: self.membership.clone(),
+            refusals: self.refusals.clone(),
+            quarantine: self.quarantine.clone(),
+            topics: self.topics.clone(),
+            pending: self.pending.clone(),
+            receipts: self.receipts.clone(),
+            live: Live::default(),
+        }
     }
 
     fn keys(&self) -> BTreeSet<String> {
@@ -400,15 +433,70 @@ impl Channels {
             .chain(self.refusals.keys().cloned())
             .chain(self.quarantine.keys().cloned())
             .chain(self.topics.keys().cloned())
+            .chain(self.reserved_membership().map(fold))
             .collect()
     }
 
-    fn room_for(&self, key: &str) -> bool {
+    fn tracked_keys(&self) -> BTreeSet<String> {
         let mut keys = self.keys();
         keys.extend(self.live.legacy_names.keys().cloned());
         keys.extend(self.live.legacy_topics.iter().cloned());
         keys.extend(self.live.history.draining().cloned());
+        keys
+    }
+
+    fn room_for(&self, key: &str) -> bool {
+        let keys = self.tracked_keys();
         keys.contains(key) || keys.len() < MAX_CHANNELS
+    }
+
+    pub fn next_invite(&mut self) -> (Option<Offer>, Option<String>) {
+        let Some(mut offers) = self.live.invites.take() else {
+            return (None, None);
+        };
+        let keys = self.tracked_keys();
+        let room =
+            |offer: &Offer| keys.len() < MAX_CHANNELS || keys.contains(&fold(&offer.channel));
+        let offer =
+            offers.pop_ready(|offer| room(offer) && !self.legacy_refusal_pending(&offer.channel));
+        let warning = offers
+            .capacity_notice(|offer| !room(offer))
+            .map(|channel| self.invite_capacity(&channel));
+        self.live.invites = Some(offers);
+        (offer, warning)
+    }
+
+    pub fn accept_invite(&mut self, offer: Offer) -> bool {
+        let key = fold(&offer.channel);
+        if self.joined(&offer.channel) || self.live.refused_invites.contains(&key) {
+            return false;
+        }
+        self.follow(&offer.channel, true);
+        self.quarantine.remove(&key);
+        self.record_inviter(offer);
+        true
+    }
+
+    pub fn record_inviter(&mut self, offer: Offer) {
+        let key = fold(&offer.channel);
+        if self.invited_by.get(&key) != Some(&offer.inviter) {
+            self.invited_by.insert(key, offer.inviter);
+            self.live.dirty = true;
+            self.live.startup_dirty = true;
+        }
+    }
+
+    pub fn invite_capacity(&self, channel: &str) -> String {
+        let absent = self.keys().into_iter().find(|key| {
+            self.presence(key) == Presence::Absent && !self.legacy_refusal_pending(key)
+        });
+        let action = absent.map_or_else(
+            || "Part an unused channel to free a slot.".to_owned(),
+            |name| format!("Part {name} to free a slot."),
+        );
+        format!(
+            "Invitation to {channel} is still pending. At most {MAX_CHANNELS} channels can be tracked. {action}"
+        )
     }
 
     fn is_followed(&self, key: &str) -> bool {
@@ -453,6 +541,7 @@ impl Channels {
     pub fn interrupt(&mut self, why: &str) -> Option<String> {
         let pending = self.pending.take()?;
         self.live.control_read = None;
+        self.live.control_id = None;
         self.live.control_topic_revision = None;
         let receipt = self
             .receipts
@@ -493,7 +582,7 @@ impl Channels {
             if kind == Kind::Topic {
                 ""
             } else {
-                "; the channel is quarantined until an explicit airc join or part"
+                "; the channel is quarantined until an explicit airc join or part or a new invitation"
             }
         ))
     }
@@ -576,7 +665,12 @@ impl Channels {
 
     fn refuse(&mut self, channel: &str, code: &str, reason: &str) {
         let key = fold(channel);
-        self.invited_by.remove(&key);
+        if self.invited_by.remove(&key).is_some() {
+            self.live.refused_invites.insert(key.clone());
+        }
+        if let Some(offers) = self.live.invites.as_mut() {
+            offers.cancel(channel);
+        }
         self.set_presence(channel, Presence::Absent);
         self.refusals.insert(
             key,
@@ -593,6 +687,7 @@ impl Channels {
     fn leave(&mut self, channel: &str) -> Option<Notice> {
         let key = fold(channel);
         self.invited_by.remove(&key);
+        self.live.refused_invites.remove(&key);
         self.set_presence(channel, Presence::Absent);
         self.topics.remove(&key);
         self.live.topic_revisions.remove(&key);
@@ -1007,6 +1102,14 @@ impl Channels {
         }
         let channel = request.channel.clone();
         let key = fold(&channel);
+        let offered_part = request.kind == Kind::Part
+            && self.presence(&channel) == Presence::Absent
+            && (request.after_invited_join
+                || self
+                    .live
+                    .invites
+                    .as_ref()
+                    .is_some_and(|offers| offers.may_contain(&channel)));
         let unknown = format!(
             "not sent: membership of {channel} is unknown on this connection; disconnect and reconnect explicitly to resolve it"
         );
@@ -1020,13 +1123,18 @@ impl Channels {
                     self.quarantine.remove(&key);
                     Some((Outcome::Confirmed, format!("already joined {channel}")))
                 }
-                (Kind::Part, Presence::Absent) => {
+                (Kind::Part, Presence::Absent) if !offered_part => {
                     self.follow(&channel, false);
                     self.refusals.remove(&key);
                     self.quarantine.remove(&key);
+                    self.live.refused_invites.remove(&key);
                     Some((Outcome::Confirmed, format!("already absent from {channel}")))
                 }
                 (_, Presence::Unknown) => Some((Outcome::Refused, unknown)),
+                (Kind::Part, Presence::Absent) if offered_part && !self.room_for(&key) => Some((
+                    Outcome::Refused,
+                    format!("not sent: {}", self.invite_capacity(&channel)),
+                )),
                 (Kind::Join, Presence::Absent) if !self.room_for(&key) => Some((
                     Outcome::Refused,
                     format!("not sent: at most {MAX_CHANNELS} channels are tracked"),
@@ -1035,7 +1143,7 @@ impl Channels {
                     Outcome::Refused,
                     format!("not sent: not joined to {channel} on this connection"),
                 )),
-                (_, _) if self.legacy_refusal_pending(&channel) => Some((
+                (_, _) if !offered_part && self.legacy_refusal_pending(&channel) => Some((
                     Outcome::Refused,
                     format!(
                         "not sent: a previous setup or topic read for {channel} is still pending"
@@ -1065,6 +1173,9 @@ impl Channels {
         let (message, label) = match decided {
             None => {
                 let mut message = request.message()?;
+                if offered_part {
+                    invites::stamp_control(&mut message, &request.operation_id);
+                }
                 let label = if request.kind == Kind::Join
                     || (request.kind == Kind::Topic && request.topic.is_none())
                 {
@@ -1116,6 +1227,7 @@ impl Channels {
         };
         // The intent is saved before any network write; a refusal restores it.
         self.live.control_read = label;
+        self.live.control_id = offered_part.then(|| id.clone());
         self.live.control_topic_revision = (request.kind == Kind::Topic
             && message.params.len() == 1)
             .then(|| self.live.topic_revisions.get(&key).copied().unwrap_or(0));
@@ -1142,6 +1254,7 @@ impl Channels {
     fn settle(&mut self, outcome: Outcome, detail: String) -> Option<(bool, String)> {
         let pending = self.pending.take()?;
         self.live.control_read = None;
+        self.live.control_id = None;
         self.live.control_topic_revision = None;
         let receipt = self
             .receipts
@@ -1155,6 +1268,7 @@ impl Channels {
             if outcome == Outcome::Confirmed {
                 self.refusals.remove(&key);
                 self.quarantine.remove(&key);
+                self.live.refused_invites.remove(&key);
             } else {
                 self.follow(&channel, pending.followed);
             }
@@ -1196,6 +1310,25 @@ impl Channels {
     /// Settle the pending control if this event is its correlated outcome.
     /// Call after `track`, which records the membership change itself.
     pub fn resolve(&mut self, m: &Message) -> Option<(bool, String)> {
+        if let Some(id) = self.live.control_id.as_deref() {
+            let channel = self.pending_receipt()?.channel.clone();
+            if invites::absent_part(m, id, &channel, &self.live.server, &self.live.nick) {
+                if let Some(offers) = self.live.invites.as_mut() {
+                    offers.cancel(&channel);
+                }
+                return self.settle(Outcome::Confirmed, format!("left {channel}"));
+            }
+            if invites::control_reply(m, id)
+                && m.command == "400"
+                && server_numeric(m, &self.live.server, &self.live.nick)
+            {
+                return self.settle(
+                    Outcome::Refused,
+                    format!("refused by server 400 for {channel}"),
+                );
+            }
+            return None;
+        }
         let pending = self.pending.as_ref()?;
         if m.tags.get(READ_ID_REPLY) != self.live.control_read.as_ref() {
             return None;
@@ -1431,6 +1564,7 @@ mod tests {
             kind,
             channel: channel.into(),
             topic: topic.map(Into::into),
+            after_invited_join: false,
         }
     }
 

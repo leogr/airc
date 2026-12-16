@@ -81,6 +81,7 @@ impl Message {
                 .split_once(' ')
                 .ok_or_else(|| anyhow::anyhow!("missing command"))?;
             ensure!(raw.len() <= MAX_TAGS, "tags too long");
+            let mut ambiguous = Vec::new();
             for tag in raw[1..].split(';') {
                 let (key, value) = tag.split_once('=').unwrap_or((tag, ""));
                 ensure!(
@@ -90,7 +91,16 @@ impl Message {
                             .all(|b| b.is_ascii_alphanumeric() || b"+-./".contains(&b)),
                     "invalid tag name"
                 );
-                tags.insert(key.into(), unescape(value));
+                if tags.insert(key.into(), unescape(value)).is_some()
+                    && matches!(key, INVITED_BY_TAG | INVITE_ACCOUNT_TAG | CONTROL_ID_REPLY)
+                {
+                    ambiguous.push(key);
+                }
+            }
+            // Reserved proofs must have exactly one value. Other IRC tags
+            // keep their existing last-value parsing behavior.
+            for key in ambiguous {
+                tags.remove(key);
             }
             rest = tail.trim_start_matches(' ');
         }

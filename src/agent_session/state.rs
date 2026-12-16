@@ -12,9 +12,12 @@ use super::{
 };
 use crate::{
     attachments,
-    client::{ClientConfig, ReadIds},
+    client::{
+        ClientConfig, ReadIds,
+        invites::{self, Join, OfferFrame, Offers},
+    },
     multiline::{self, Limits},
-    protocol::{Message, fold, valid_channel, valid_nick},
+    protocol::{CONTROL_ID_REPLY, Message, fold, valid_channel, valid_nick},
 };
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -1547,11 +1550,141 @@ impl State {
     }
 
     pub fn startup_joined(&mut self, channel: &str, label: Option<String>, now: Instant) {
-        self.channels_mut().startup_joined(channel, label, now);
+        let channels = self.channels_mut();
+        channels.live.startup_join = None;
+        channels.startup_joined(channel, label, now);
+        if let Some(inviter) = channels.invited_by.remove(&fold(channel)) {
+            channels.live.startup_dirty = true;
+            self.notice(invites::joined_notice(channel, &inviter));
+        }
+    }
+
+    pub fn prepare_startup_join(&mut self, channel: &str) {
+        let channels = self.channels_mut();
+        channels.live.startup_join = Some(fold(channel));
+        if let Some(offer) = channels
+            .live
+            .invites
+            .as_mut()
+            .and_then(|offers| offers.take(channel))
+        {
+            channels.record_inviter(offer);
+            self.version = self.version.max(INVITER_VERSION);
+        }
+    }
+
+    pub fn take_startup_dirty(&mut self) -> bool {
+        std::mem::take(&mut self.channels_mut().live.startup_dirty)
+    }
+
+    /// Keep a durable baseline while recovery assembles history and live rows.
+    pub fn recovery_snapshot(&self) -> Result<Self> {
+        Ok(serde_json::from_slice(&serde_json::to_vec(self)?)?)
+    }
+
+    /// Publish processed channel changes without publishing partial recovery.
+    pub fn copy_channel_progress(&mut self, current: &Self, previous_sequence: u64) {
+        self.channels = current.channels.as_ref().map(Channels::durable_copy);
+        if self
+            .channels
+            .as_ref()
+            .is_some_and(|channels| !channels.invited_by.is_empty())
+        {
+            self.version = self.version.max(INVITER_VERSION);
+        }
+        for event in current
+            .events
+            .iter()
+            .filter(|event| event.sequence > previous_sequence)
+        {
+            self.record_with(
+                event.text.clone(),
+                event.class.unwrap_or(Classification::Critical),
+                event.detail.clone(),
+            );
+        }
+    }
+
+    pub fn enable_invites(&mut self) {
+        self.channels_mut().live.invites = Some(Offers::default());
+    }
+
+    pub fn offers(&mut self) -> Option<&mut Offers> {
+        self.channels_mut().live.invites.as_mut()
+    }
+
+    /// Stage one follow and its inviter. The caller saves before sending JOIN.
+    fn stage_invite(&mut self) -> Option<String> {
+        loop {
+            let (offer, warning) = self.channels_mut().next_invite();
+            if let Some(warning) = warning {
+                self.notice(warning);
+            }
+            let offer = offer?;
+            let channel = offer.channel.clone();
+            if self.channels_mut().accept_invite(offer) {
+                self.version = self.version.max(INVITER_VERSION);
+                return Some(channel);
+            }
+        }
+    }
+
+    pub fn stage_startup_invites(&mut self) -> bool {
+        let mut changed = false;
+        while self.stage_invite().is_some() {
+            changed = true;
+        }
+        changed
+    }
+
+    pub fn invited_join(&self) -> Option<&Join> {
+        self.channels.as_ref()?.live.invite_join.as_ref()
+    }
+
+    pub fn next_invited_join(&mut self, until: Instant) -> Result<Option<Message>> {
+        let Some(channel) = self.stage_invite() else {
+            return Ok(None);
+        };
+        let live = &mut self.channels_mut().live;
+        let (join, message) = Join::new(channel, &mut live.reads, until)?;
+        live.invite_join = Some(join);
+        Ok(Some(message))
+    }
+
+    fn finish_live_invite(&mut self, message: &Message, now: Instant) -> bool {
+        let Some(channels) = self.channels.as_mut() else {
+            return false;
+        };
+        let live = &mut channels.live;
+        let Some(join) = live.invite_join.as_ref() else {
+            return false;
+        };
+        let Some(confirmed) = join.reply(message, &live.server, &live.nick, &live.account) else {
+            return false;
+        };
+        let Join { channel, label, .. } = live.invite_join.take().expect("matched invitation JOIN");
+        if confirmed {
+            if let Some(offers) = live.invites.as_mut() {
+                offers.cancel(&channel);
+            }
+            self.startup_joined(&channel, label, now);
+            let notices = self.history().enqueue(&channel, now);
+            self.record_notices(notices);
+        } else {
+            self.startup_refused(
+                &channel,
+                &message.command,
+                message.params.last().map_or("", String::as_str),
+            );
+        }
+        true
     }
 
     pub fn startup_refused(&mut self, channel: &str, code: &str, reason: &str) {
-        let notice = self.channels_mut().startup_refused(channel, code, reason);
+        let channels = self.channels_mut();
+        channels.live.startup_join = None;
+        channels.live.startup_dirty = true;
+        let notice = channels.startup_refused(channel, code, reason);
         self.notice(notice);
     }
 
@@ -1574,6 +1707,30 @@ impl State {
         let Some(channels) = self.channels.as_mut() else {
             return false;
         };
+        let live = &mut channels.live;
+        if let Some(offers) = live.invites.as_mut() {
+            match offers.observe(message, &live.server, &live.nick, &live.account) {
+                OfferFrame::Ordinary => {}
+                OfferFrame::Consumed => return true,
+                OfferFrame::Offered(offer) => {
+                    let key = fold(&offer.channel);
+                    if channels.invited_by.contains_key(&key)
+                        || live.startup_join.as_ref() == Some(&key)
+                    {
+                        channels.record_inviter(offer);
+                        self.version = self.version.max(INVITER_VERSION);
+                    } else {
+                        offers.push(offer);
+                    }
+                    return true;
+                }
+            }
+        }
+        if invites::departure(message, &live.server, &live.nick, &live.account)
+            .is_some_and(|channel| channels.joined(channel))
+        {
+            channels.live.startup_dirty = true;
+        }
         if channels.consume_read(message) {
             return true;
         }
@@ -1586,10 +1743,13 @@ impl State {
         match change {
             Change::Joined(channel) => {
                 notices.extend(channels.live.history.enqueue(&channel, Instant::now()));
+                if let Some(inviter) = channels.invited_by.remove(&fold(&channel)) {
+                    notices.push(Notice { critical: true, text: invites::joined_notice(&channel, &inviter) });
+                }
             }
             Change::Kicked(channel) => notices.push(Notice {
                 critical: true,
-                text: format!("{channel}: removed by KICK; follow preference kept; quarantined until an explicit airc join or part"),
+                text: format!("{channel}: removed by KICK; follow preference kept; quarantined until an explicit airc join or part or a new invitation"),
             }),
             Change::None => {}
         }
@@ -1611,6 +1771,17 @@ impl State {
                 control: None,
                 ordinary: true,
             });
+        }
+        if message.tags.contains_key(CONTROL_ID_REPLY) {
+            // A private control response is never a setup/history terminal or
+            // a refusal for an unrelated send.
+            return Ok(LiveOutcome {
+                control: self.channels_mut().resolve(message),
+                ..LiveOutcome::default()
+            });
+        }
+        if self.finish_live_invite(message, now) {
+            return Ok(LiveOutcome::default());
         }
         let live = &mut self.channels_mut().live;
         let (disposition, notices) =
@@ -2752,6 +2923,255 @@ mod tests {
         restored.startup_refused("#space", "473", "invite only");
         assert!(restored.channels_mut().invited_by.is_empty());
         assert_eq!(restored.startup_channels(), ["#space"]);
+    }
+
+    #[tokio::test]
+    async fn capacity_blocked_invitation_part_uses_its_own_442_and_allows_only_a_new_offer() {
+        use super::super::storage::Storage;
+
+        let directory = tempfile::tempdir().unwrap();
+        let store = Storage::open(&directory.path().join("private"), "trial").unwrap();
+        let _lock = store.lock().unwrap();
+        let mut state = state();
+        state.channels_mut().followed = (0..128)
+            .map(|index| format!("#follow-{index:03}"))
+            .collect();
+        state.start_channels("test.airc", ReadIds::new(true));
+        state.enable_invites();
+        let offer = Message::parse(
+            "@airc.dev/invited-by=Human(human) :Human!human@airc INVITE Alice #review",
+        )
+        .unwrap();
+        assert!(state.track(&offer));
+        assert!(!state.stage_startup_invites());
+        let part = |operation_id: &str, channel: &str| Request {
+            operation_id: operation_id.into(),
+            kind: super::super::channels::Kind::Part,
+            channel: channel.into(),
+            topic: None,
+            after_invited_join: false,
+        };
+        let blocked = state
+            .begin_control(part("11111111111111111111111111111111", "#review"), None)
+            .unwrap();
+        assert!(matches!(blocked, Begin::Done { ok: false, text }
+            if text.starts_with("not sent:")));
+        assert!(state.offers().unwrap().contains("#review"));
+        let freed = state
+            .begin_control(
+                part("22222222222222222222222222222222", "#follow-000"),
+                None,
+            )
+            .unwrap();
+        assert!(matches!(freed, Begin::Done { ok: true, .. }));
+        let id = "0123456789abcdef0123456789abcdef";
+        let Begin::Send(part) = state.begin_control(part(id, "#review"), None).unwrap() else {
+            panic!("queued offer requires a wire PART")
+        };
+        assert_eq!(part.command, "PART");
+        assert_eq!(part.tags[crate::protocol::CONTROL_ID_REQUEST], id);
+        for line in [
+            ":test.airc 442 Alice #review :unrelated setup",
+            "@airc.dev/control-id=11111111111111111111111111111111 :test.airc 442 Alice #review :stale",
+        ] {
+            let frame = Message::parse(line).unwrap();
+            assert!(state.ingest_live(&frame).unwrap().control.is_none());
+            assert!(state.offers().unwrap().contains("#review"));
+        }
+        let frame = Message::parse(&format!(
+            "@airc.dev/control-id={id} :test.airc 442 Alice #review :absent"
+        ))
+        .unwrap();
+        let (ok, text) = state.ingest_live(&frame).unwrap().control.unwrap();
+        assert!(ok && text.contains(id), "{text}");
+        assert!(!state.offers().unwrap().contains("#review"));
+        assert!(state.next_invited_join(Instant::now()).unwrap().is_none());
+        store.save(&state).unwrap();
+        let mut state = store.load().unwrap().unwrap();
+        assert_eq!(state.startup_channels().len(), 127);
+        assert!(!state.startup_channels().contains(&"#review".into()));
+        state.start_channels("test.airc", ReadIds::new(true));
+        state.enable_invites();
+        assert!(state.next_invited_join(Instant::now()).unwrap().is_none());
+        assert!(state.track(&offer));
+        let request = state
+            .next_invited_join(Instant::now() + Duration::from_secs(10))
+            .unwrap()
+            .unwrap();
+        assert_eq!(request.params, ["#review"]);
+        let label = &request.tags[crate::protocol::READ_ID_REQUEST];
+        let invalid = Message::parse(":Alice!alice@airc JOIN #review").unwrap();
+        state.ingest_live(&invalid).unwrap();
+        assert!(!state.joined("#review"));
+        let reply = Message::parse(&format!(
+            "@airc.dev/read-id={label} :Alice!alice@airc JOIN #review"
+        ))
+        .unwrap();
+        state.ingest_live(&reply).unwrap();
+        assert!(state.joined("#review"));
+        assert!(state.channels_mut().invited_by.is_empty());
+        assert_eq!(
+            state
+                .events
+                .iter()
+                .filter(|event| event.text == "! joined #review (invited by Human(human))")
+                .count(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn offered_part_reserves_a_slot_before_it_can_become_uncertain() {
+        use super::super::storage::Storage;
+
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("private");
+        for count in [128, 127] {
+            let store = Storage::open(&root, &format!("trial-{count}")).unwrap();
+            let _lock = store.lock().unwrap();
+            let mut state = state();
+            state.channels_mut().followed = (0..count)
+                .map(|index| format!("#follow-{index:03}"))
+                .collect();
+            state.start_channels("test.airc", ReadIds::new(true));
+            state.enable_invites();
+            let offer = Message::parse(
+                "@airc.dev/invited-by=Human(human) :Human!human@airc INVITE Alice #review",
+            )
+            .unwrap();
+            assert!(state.track(&offer));
+            let id = "0123456789abcdef0123456789abcdef";
+            let outcome = state
+                .begin_control(
+                    Request {
+                        operation_id: id.into(),
+                        kind: super::super::channels::Kind::Part,
+                        channel: "#review".into(),
+                        topic: None,
+                        after_invited_join: false,
+                    },
+                    None,
+                )
+                .unwrap();
+            if count == 128 {
+                assert!(matches!(outcome, Begin::Done { ok: false, text }
+                    if text.starts_with("not sent:") && text.contains("Part #follow-000")));
+                assert!(state.offers().unwrap().contains("#review"));
+            } else {
+                assert!(matches!(outcome, Begin::Send(part)
+                    if part.tags[crate::protocol::CONTROL_ID_REQUEST] == id));
+            }
+            store.save(&state).unwrap();
+            let mut offline = store.load().unwrap().unwrap();
+            offline.upgrade(&config()).unwrap();
+            store.save(&offline).unwrap();
+            let reopened = store.load().unwrap().unwrap();
+            let status = reopened.describe(false);
+            assert_eq!(reopened.startup_channels().len(), count);
+            if count == 127 {
+                assert!(
+                    status.contains("quarantined: interrupted part control"),
+                    "{status}"
+                );
+                assert!(
+                    status.lines().any(|line| line
+                        .starts_with(&format!("operation_id={id} part #review "))
+                        && line.contains("): uncertain:")),
+                    "{status}"
+                );
+            } else {
+                assert!(!status.contains("quarantined"), "{status}");
+            }
+        }
+    }
+
+    #[test]
+    fn recovery_journal_saves_departure_without_advancing_the_history_checkpoint() {
+        let mut current = state();
+        current.start_channels("test.airc", ReadIds::new(true));
+        current.startup_joined("#work", None, Instant::now());
+        current.checkpoints.insert("#work".into(), "durable".into());
+        let mut saved = current.recovery_snapshot().unwrap();
+        current.checkpoints.insert("#work".into(), "partial".into());
+        current.context("unpublished recovery");
+        let before = current.sequence();
+        let kicked =
+            Message::parse(":Human!human@airc KICK #work Alice :fixture departure").unwrap();
+        current.track(&kicked);
+        assert!(current.take_startup_dirty());
+        saved.copy_channel_progress(&current, before);
+        assert_eq!(saved.checkpoints["#work"], "durable");
+        assert!(
+            !saved
+                .events
+                .iter()
+                .any(|e| e.text.contains("unpublished recovery"))
+        );
+        assert!(
+            saved
+                .events
+                .iter()
+                .any(|e| e.text.contains("removed by KICK"))
+        );
+        assert!(saved.startup_channels().is_empty());
+        saved.validate().unwrap();
+    }
+
+    #[test]
+    fn an_invitation_cannot_evict_a_follow_and_a_refusal_is_not_retried() {
+        let mut state = state();
+        state.channels_mut().followed = (0..128)
+            .map(|index| format!("#follow-{index:03}"))
+            .collect();
+        state.start_channels("test.airc", ReadIds::new(true));
+        state.enable_invites();
+        let offer = Message::parse(
+            "@airc.dev/invited-by=Human(human) :Human!human@airc INVITE Alice #review",
+        )
+        .unwrap();
+        assert!(state.track(&offer));
+        assert!(!state.stage_startup_invites());
+        assert_eq!(state.startup_channels().len(), 128);
+        assert!(
+            state
+                .events
+                .back()
+                .unwrap()
+                .text
+                .contains("Part #follow-000 to free a slot")
+        );
+        let Begin::Done { ok: true, .. } = state
+            .begin_control(
+                Request {
+                    operation_id: "0123456789abcdef0123456789abcdef".into(),
+                    kind: super::super::channels::Kind::Part,
+                    channel: "#follow-000".into(),
+                    topic: None,
+                    after_invited_join: false,
+                },
+                None,
+            )
+            .unwrap()
+        else {
+            panic!("absent tracked follow can be cleared")
+        };
+        assert!(state.offers().unwrap().contains("#review"));
+        let request = state
+            .next_invited_join(Instant::now() + Duration::from_secs(10))
+            .unwrap()
+            .unwrap();
+        let label = &request.tags[crate::protocol::READ_ID_REQUEST];
+        let reply = Message::parse(&format!(
+            "@airc.dev/read-id={label} :test.airc 474 Alice #review :banned"
+        ))
+        .unwrap();
+        state.ingest_live(&reply).unwrap();
+        assert!(!state.joined("#review"));
+        assert!(state.startup_channels().contains(&"#review".into()));
+        assert!(state.channels_mut().invited_by.is_empty());
+        assert!(state.track(&offer));
+        assert!(state.next_invited_join(Instant::now()).unwrap().is_none());
+        state.validate().unwrap();
     }
 
     #[test]

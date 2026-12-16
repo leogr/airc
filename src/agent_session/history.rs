@@ -1,9 +1,10 @@
 use super::{
     catchup::{self, Fetched, FetchedMessage},
     state::State,
+    storage::Storage,
 };
 use crate::{
-    client::{Connection, ReadIds, own_prefix, server_numeric},
+    client::{Connection, ReadIds, invites::LIST_TIMEOUT, own_prefix, server_numeric},
     multiline::{self, Assembler, Limits},
     protocol::{CATCH_UP, CATCH_UP_BEFORE, Message, READ_ID_REPLY, fold},
 };
@@ -1058,16 +1059,60 @@ fn buffer_startup_event(live: &mut Vec<Message>, message: Message) -> Result<()>
     Ok(())
 }
 
+pub(super) async fn discover_invites(
+    connection: &mut Connection,
+    state: &mut State,
+    server: &str,
+    deadline: Instant,
+    store: &Storage,
+) -> Result<Vec<Message>> {
+    let mut buffered = Vec::new();
+    let Some(offers) = state.offers() else {
+        return Ok(buffered);
+    };
+    let until = (Instant::now() + LIST_TIMEOUT).min(deadline);
+    tokio::time::timeout_at(
+        until.into(),
+        connection.outbound.send(vec![offers.start_list()]),
+    )
+    .await
+    .context("invitation list request timed out")??;
+    let mut tick = tokio::time::interval(Duration::from_millis(50));
+    while state.offers().is_some_and(|offers| offers.listing()) {
+        let Some(frame) = recovery_frame(connection, state, until, &mut tick).await? else {
+            state.offers().expect("invite listing is active").end_list();
+            state.notice("Invitation list incomplete. Continuing with received offers.");
+            break;
+        };
+        let buffered_frame = startup_frame(state, &frame.message, server)?;
+        save_startup_changes(state, store)?;
+        if buffered_frame {
+            buffer_startup_event(&mut buffered, frame.message)?;
+        }
+    }
+    Ok(buffered)
+}
+
+fn save_startup_changes(state: &mut State, store: &Storage) -> Result<()> {
+    if state.take_startup_dirty() {
+        store.save(state)?;
+    }
+    Ok(())
+}
+
 pub(super) async fn join_startup(
     connection: &mut Connection,
     state: &mut State,
     channels: &[String],
     server: &str,
     deadline: Instant,
+    mut buffered: Vec<Message>,
+    store: &Storage,
 ) -> Result<Vec<Message>> {
-    let mut buffered = Vec::new();
     let mut tick = tokio::time::interval(Duration::from_millis(50));
     for channel in channels {
+        state.prepare_startup_join(channel);
+        save_startup_changes(state, store)?;
         let now = Instant::now();
         let until = (now + Duration::from_secs(10)).min(deadline);
         ensure!(now < until, "connection/JOIN confirmation timed out");
@@ -1092,7 +1137,11 @@ pub(super) async fn join_startup(
                         .first()
                         .is_some_and(|target| fold(target) == fold(channel))
                 {
+                    if let Some(offers) = state.offers() {
+                        offers.cancel(channel);
+                    }
                     state.startup_joined(channel, label, frame.at);
+                    save_startup_changes(state, store)?;
                     break;
                 }
                 if server_numeric(&message, server, &state.nick)
@@ -1108,6 +1157,7 @@ pub(super) async fn join_startup(
                             &message.command,
                             message.params.get(2).map_or("", String::as_str),
                         );
+                        save_startup_changes(state, store)?;
                         break;
                     }
                     if target || (label.is_some() && message.command == "400") {
@@ -1115,7 +1165,9 @@ pub(super) async fn join_startup(
                     }
                 }
             }
-            if startup_frame(state, &message, server)? {
+            let buffered_frame = startup_frame(state, &message, server)?;
+            save_startup_changes(state, store)?;
+            if buffered_frame {
                 buffer_startup_event(&mut buffered, message)?;
             }
         }
@@ -1139,10 +1191,13 @@ pub(super) async fn recover(
     server: &str,
     session: &str,
     buffered: Vec<Message>,
+    store: &Storage,
 ) -> Result<()> {
     tokio::time::timeout(
         Duration::from_secs(20),
-        recover_inner(connection, state, channels, server, session, buffered),
+        recover_inner(
+            connection, state, channels, server, session, buffered, store,
+        ),
     )
     .await
     .context("history recovery timed out")?
@@ -1183,7 +1238,7 @@ impl PendingChannel {
     }
 }
 
-struct Recovery {
+struct Recovery<'a> {
     live: Vec<Message>,
     live_ids: BTreeMap<String, usize>,
     initial: HashSet<String>,
@@ -1191,9 +1246,10 @@ struct Recovery {
     pages: RecoveryPages,
     fetched_own: HashSet<String>,
     catchup: bool,
+    journal: Option<(&'a Storage, State)>,
 }
 
-impl Recovery {
+impl Recovery<'_> {
     fn new(state: &State, catchup: bool) -> Self {
         let initial = state.remembered_ids();
         Self {
@@ -1204,11 +1260,20 @@ impl Recovery {
             pages: RecoveryPages::default(),
             fetched_own: HashSet::new(),
             catchup,
+            journal: None,
         }
     }
 
     fn buffer(&mut self, state: &mut State, message: Message, server: &str) -> Result<()> {
-        if startup_frame(state, &message, server)? {
+        let previous = state.sequence();
+        let buffered_frame = startup_frame(state, &message, server)?;
+        if state.take_startup_dirty()
+            && let Some((store, snapshot)) = self.journal.as_mut()
+        {
+            snapshot.copy_channel_progress(state, previous);
+            store.save(snapshot)?;
+        }
+        if buffered_frame {
             self.buffer_classified(message)?;
         }
         Ok(())
@@ -1341,6 +1406,7 @@ async fn recover_inner(
     server: &str,
     session: &str,
     buffered: Vec<Message>,
+    store: &Storage,
 ) -> Result<()> {
     let catchup = connection.capabilities.contains(CATCH_UP);
     let start = Instant::now();
@@ -1348,6 +1414,7 @@ async fn recover_inner(
     let report_until = start + Duration::from_secs(19);
     let mut tick = tokio::time::interval(Duration::from_millis(50));
     let mut recovery = Recovery::new(state, catchup);
+    recovery.journal = Some((store, state.recovery_snapshot()?));
     let mut waiting = channels
         .iter()
         .map(|channel| PendingChannel::new(channel, &state.checkpoints))
@@ -1553,7 +1620,7 @@ async fn recover_inner(
 async fn recover_report(
     connection: &mut Connection,
     state: &mut State,
-    recovery: &mut Recovery,
+    recovery: &mut Recovery<'_>,
     server: &str,
     until: Instant,
     tick: &mut tokio::time::Interval,

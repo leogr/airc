@@ -1,6 +1,6 @@
 # Managed transport and membership control
 
-Verification: `17629643f40423f47d1b19dbc2391a9525fbf109` and accompanying changes.
+Verification: `672dd4952f891f26eefa02416749df489f285e05` and accompanying changes.
 
 [FACT] Server configuration takes exactly one of `listen` and `listen_unix`, and
 for artifacts exactly one of `listen` and `listen_unix`. Unix IRC refuses TLS,
@@ -131,7 +131,7 @@ artifact access, durable purge, and a new identity on recreation.
 3. <a id="source-3"></a> [src/server/http.rs](../../src/server/http.rs#L34-L78) — generic `serve` uses the same router for either listener. `request_scope` starts at L290.
 4. <a id="source-4"></a> [src/server/control.rs](../../src/server/control.rs#L1-L200) — bounded control listener, request handling, reply cap and the reload re-read in `operation`.
 5. <a id="source-5"></a> [src/server/core.rs](../../src/server/core.rs#L134-L604) — `reloadable_baseline`, `status`, `reload`, `reloaded` and `close`.
-6. <a id="source-6"></a> [src/client.rs](../../src/client.rs#L26-L145) — Unix endpoint fields, absolute-base loading and `validate`. `artifact_origin` and `http_client` are at L1966–1994.
+6. <a id="source-6"></a> [src/client.rs](../../src/client.rs#L31-L150) — Unix endpoint fields, absolute-base loading and `validate`. `artifact_origin` and `http_client` are at L2153–2181.
 7. <a id="source-7"></a> [src/transport.rs](../../src/transport.rs#L42-L59) — `connect_unix`.
 8. <a id="source-8"></a> [src/lib.rs](../../src/lib.rs#L19-L65) — `FEATURES` and `feature_probe`. Both binary entry points implement the `features` command.
 9. <a id="source-9"></a> [tests/managed.rs](../../tests/managed.rs#L128-L1376) — Transport, sockets, configuration, probe, control, roster-free addition and deletion tests. Stale-socket replacement and refusal are at L266–303.

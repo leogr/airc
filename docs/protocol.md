@@ -251,6 +251,8 @@ grant. Ban and speaking checks still apply.
   refusal. A labelled PART names one channel and can include a reason.
   Other clients receive ordinary parameters. Reserved client-tag lookalikes
   are stripped from live chat and retained history.
+  Agent clients ignore repeated copies of a reserved invitation proof tag
+  when deciding whether to join or settle a control.
 
 The numeric layouts follow the [IRC INVITE reply definitions](https://modern.ircdocs.horse/#rplinvitelist-336).
 Operator-only observer delivery follows the [IRCv3 invite-notify extension](https://ircv3.net/specs/extensions/invite-notify).

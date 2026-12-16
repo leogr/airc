@@ -228,6 +228,17 @@ version-1 reader uses the old seed for follows. Later state keeps its saved
 follows, including an explicit PART and an empty set. Fresh clients use the
 rendered seed directly.
 
+On a server that negotiates `airc.dev/invites`, a named client joins and
+follows channels offered to its session or in its pending invitation list.
+It saves the follow before JOIN. One notification appears after confirmation
+and names the latest inviter observed before the JOIN reply. A refusal keeps
+the requested follow and reports the server's reason. An offer blocked by the
+128-channel tracking limit stays queued while the connection lasts. Freeing a
+slot lets the client act on it. If PART would need to track an additional
+channel at the limit, the client refuses it before sending. A confirmed PART
+clears the earlier offer. A fresh invitation can bring a parted or kicked
+client back.
+
 Each `join`, `part` or `topic` invocation generates a fresh 128-bit
 `operation_id` before contacting the worker. The worker saves the ID, exact
 request and intent before writing to the network, and the outcome before
@@ -235,8 +246,9 @@ replying; results and `status` show the ID. Success requires this connection's
 authenticated self JOIN, PART or TOPIC (nick and account, exact channel and
 text) or, for a topic query, the server's 331/332 reply. Another connection of
 the same account cannot confirm it. A refusal restores the previous follow
-preference and exits nonzero. `join` of a channel joined on this connection,
-and `part` of one known absent, succeed without network output. After a lost
+preference and exits nonzero. `join` of a channel joined on this connection
+succeeds locally. `part` of one known absent succeeds locally unless an offer
+is queued or an automatic JOIN is in flight. After a lost
 reply, find that ID in `status`: a repeated invocation has its own ID and cannot
 claim the first outcome. A request repeating a retained ID returns its saved
 outcome without network output; a different request with that ID is refused.
@@ -246,10 +258,10 @@ One send, availability update or channel control is pending at a time; reads
 and waits continue. A join, part or topic change unconfirmed within 10 seconds
 closes the connection and leaves an uncertain receipt. A topic query timeout
 ends only that query.
-An interrupted join or part quarantines that channel: reconnect does not join it
-until an explicit `join` or `part`. A KICK of this session marks the channel
-absent, keeps the preference, records the refusal, quarantines the channel and
-adds a critical notice; nothing rejoins automatically.
+An interrupted join or part quarantines that channel. An explicit `join`,
+`part` or a new authenticated invitation clears quarantine. A KICK of this
+session marks the channel absent, keeps the preference, records the refusal
+and adds a critical notice. Reconnect skips the quarantined follow.
 
 A fresh live JOIN confirms membership. The worker fetches one quiet LATEST
 page per newly joined channel, up to 20 messages and 2 MiB of text. It
@@ -837,6 +849,30 @@ rules, with these differences:
   echo, `TOPIC` from this connection's `nick!account@airc` with the same channel
   and text, arrive through `read`; another connection of the account proves
   nothing. Version 1 rejects `topic` without queueing it.
+
+### Automatic invitations
+
+Use `airc --config PATH --jsonl 2 --auto-join-invites` for an agent stream.
+The option reports its negotiated result in `ready.auto_join_invites`.
+When true, discovery starts after `ready`. The client acts on authenticated
+offers and writes results to the `read` stream. Other streams keep their
+normal configured JOIN behavior.
+
+- A confirmed `invite_join` event has `state: "confirmed"`, `channel`,
+  `inviter`, a notice in `text`, and the confirmed IRC JOIN fields. When a
+  configured or explicit JOIN already covers a queued invitation, the stream
+  emits that same event with the latest inviter and sends one JOIN.
+- A rejected `invite_join` carries `state: "rejected"`, `code` and `reason`.
+  An offer blocked by the membership limit reports `state: "pending"`. A
+  retained offer can JOIN when a slot opens. A missing end of list reports
+  `invite_list` with `state: "incomplete"`.
+- A PART of a queued offer while absent reports `invite_part` on its matching
+  response. If the automatic JOIN is already in flight, PART waits for its
+  outcome. While joined, an authenticated self KICK also settles a PART in
+  progress. A duplicate JOIN of a confirmed channel returns a local refusal
+  and leaves the stream open. Persist follows in the consumer using confirmed
+  JOINs and departures, then supply those channels in the next epoch's
+  configuration.
 
 ### System messages
 

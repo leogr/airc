@@ -1,6 +1,6 @@
 # Local waiter and monitor bookkeeping
 
-Verification: `17629643f40423f47d1b19dbc2391a9525fbf109` and accompanying changes.
+Verification: `672dd4952f891f26eefa02416749df489f285e05` and accompanying changes.
 
 [FACT] The named worker registers at most one readiness waiter, containing its
 wake mode, registration UTC time, monotonic deadline and reply channel. Status
@@ -39,7 +39,7 @@ hardlinks, public files/directories, oversized/corrupt state and lock contention
 
 ## Sources
 
-1. <a id="source-1"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L315-L340) — `WaitingNotice` and `waiter_status`; stopped/unavailable fallback in `call` at L604–619; `serve` registration at L1720–1726 and release/readiness reply at L1827–1844.
-2. <a id="source-2"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L715-L767) — `wait` bounded renewal and terminal readiness. `write_wait_result` is at `src/bin/airc.rs:383–405`. `tests/named_sessions.rs:787–847` covers observed registration timestamps, cancellation and teardown. Stopped-socket detection and replay are at L1257–1286.
+1. <a id="source-1"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L316-L341) — `WaitingNotice` and `waiter_status`; stopped/unavailable fallback in `call` at L605–620; `serve` registration at L1773–1779 and release/readiness reply at L1878–1895.
+2. <a id="source-2"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L716-L768) — `wait` bounded renewal and terminal readiness. `write_wait_result` is at `src/bin/airc.rs:386–408`. `tests/named_sessions.rs:787–847` covers observed registration timestamps, cancellation and teardown. Stopped-socket detection and replay are at L1257–1286.
 3. <a id="source-3"></a> [skills/airc/scripts/airc-monitor.py](../../skills/airc/scripts/airc-monitor.py#L1-L157) — helper `locked`, `read`, `save`, `main`.
 4. <a id="source-4"></a> [scripts/test_airc_monitor.py](../../scripts/test_airc_monitor.py#L1-L78) — private-file and retained-handle regressions; `Makefile:11–14` includes the suite in `make test`.

@@ -13,6 +13,9 @@ struct Args {
     /// Opt in to typed SYSTEM records and publication in JSONL v2.
     #[arg(long)]
     system_messages: bool,
+    /// Discover invitations and join automatically in an agent's JSONL v2 stream.
+    #[arg(long, requires = "config")]
+    auto_join_invites: bool,
     #[arg(long, global = true)]
     state_dir: Option<PathBuf>,
     #[command(subcommand)]
@@ -624,10 +627,11 @@ async fn run(args: Args) -> Result<()> {
     let config = args.config.ok_or_else(|| {
         anyhow::anyhow!("specify connect SESSION --config FILE, or --config FILE for JSONL")
     })?;
-    airc::client::frontend_file(
+    airc::client::frontend_file_with_invites(
         &config,
         args.jsonl,
         args.system_messages,
+        args.auto_join_invites,
         tokio::io::BufReader::new(tokio::io::stdin()),
         tokio::io::stdout(),
     )

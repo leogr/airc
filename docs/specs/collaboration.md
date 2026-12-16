@@ -99,7 +99,11 @@ need this connection's authenticated confirmation and never replay a control.
 Negotiated read IDs allow a separate topic query after confirmed membership.
 Older peers use the end of NAMES and drain a delayed read before continuing
 conflicting reads on that channel. A KICK quarantines the channel until an
-explicit choice. [4](#source-4)
+explicit choice or a new authenticated invitation. [4](#source-4)
+
+[FACT] Named clients and opted-in JSONL v2 consumers act on authenticated
+offers. The named client saves its follow before JOIN. The server decides
+access and JOIN confirmation establishes membership. [9](#source-9)
 
 [DERIVED] Cooperative steering requires reading new participant messages before
 acting on an older view. A typing tag may inform a decision to wait, but cannot
@@ -118,3 +122,4 @@ establish exclusive ownership or prove another participant's intent.
 7. <a id="source-7"></a> [SYSTEM messages](../digests/system-messages.md).
 
 8. <a id="source-8"></a> [Named sessions](../digests/named-sessions.md) — listener presence.
+9. <a id="source-9"></a> [Agent invitation handling](../digests/agent-invitations.md).

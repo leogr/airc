@@ -48,6 +48,12 @@ async fn retained_space_seed_migration_preserves_a_part_and_pending_delivery() {
     f.config.listen = None;
     f.config.listen_unix = Some(f.dir.path().join("irc.sock"));
     f.config.channels[0].name = "#space".into();
+    f.config.channels.push(Channel {
+        name: "#trial".into(),
+        members: Some(vec!["alice".into(), "human".into()]),
+        operators: vec!["human".into()],
+        ..Channel::default()
+    });
     let server = f.start().await;
     let config_file = f.dir.path().join("alice.toml");
     let config_path = config_file.to_str().unwrap();
@@ -67,6 +73,7 @@ async fn retained_space_seed_migration_preserves_a_part_and_pending_delivery() {
     let mut human = ClientConfig::load(&config_file).unwrap();
     human.account = "human".into();
     human.nick = "human".into();
+    human.channels.push("#trial".into());
     let mut human = client::connect(&human).await.unwrap();
 
     let batch_file = f.dir.path().join("pending.batch");
@@ -209,6 +216,35 @@ async fn retained_space_seed_migration_preserves_a_part_and_pending_delivery() {
         "{}",
         text(&refused)
     );
+
+    // A genuinely new invitation can add a follow without reviving the PART.
+    fs::write(&config_file, CURRENT_INPUT).unwrap();
+    f.ok(&connect).await;
+    human
+        .outbound
+        .send(vec![Message::new("INVITE", ["alice", "#trial"])])
+        .await
+        .unwrap();
+    assert_eq!(
+        next(&mut human, "341").await.params,
+        ["human", "alice", "#trial"]
+    );
+    let status = eventually(
+        || f.ok(&["status", "trial"]),
+        |status| status.contains("channel #trial: followed; joined"),
+    )
+    .await;
+    assert!(!status.contains("channel #space: followed"), "{status}");
+    assert_eq!(f.ok(&pending).await, batch);
+    let invited = f.ok(&["read", "trial"]).await;
+    assert_eq!(
+        invited
+            .matches("! joined #trial (invited by human(human))")
+            .count(),
+        1,
+        "{invited}"
+    );
+    f.ok(&disconnect).await;
 
     // A fresh enrollment with an empty seed starts normally with no JOIN.
     fs::write(

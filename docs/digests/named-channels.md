@@ -1,13 +1,14 @@
 # Named channel controls
 
-Verification: `17629643f40423f47d1b19dbc2391a9525fbf109` and accompanying changes.
+Verification: `672dd4952f891f26eefa02416749df489f285e05` and accompanying changes.
 
 [FACT] Saved state version 2 adds a required `channels` object: followed
 display names sorted by IRC fold, current-epoch membership, refusals,
 quarantine, topic snapshots, at most one pending control and 32 control
-receipts. Validation bounds the union of channel keys to 128, checks folded
-keys, operation IDs, epochs, 200-byte topics and 256-byte reasons, and requires
-the pending control to match exactly one pending receipt. Version 1 must omit
+receipts. Validation bounds the union of channel keys, including a key
+reserved by a pending JOIN or PART, to 128. It checks folded keys, operation
+IDs, epochs, 200-byte topics and 256-byte reasons, and requires the pending
+control to match exactly one pending receipt. Version 1 must omit
 the object and stays readable; `upgrade` seeds follows from the original
 configured channels only on an explicit connect. A new connection clears
 membership/topic evidence. [1](#source-1) [2](#source-2)
@@ -29,9 +30,10 @@ same 16 MiB state file bound. Serialization omits an empty annotation map.
 [FACT] The worker authenticates with the original configuration, then joins
 followed, unquarantined channels. Each JOIN has ten seconds within the
 20-second registration and membership envelope. The reader matches self
-JOIN to a dispatched target and label. The worker records 403/474 refusals and
-processes setup replies in socket order without charging the live-event
-buffer. Generic JSONL startup waits for 366. [3](#source-3) [4](#source-4)
+JOIN to a dispatched target and label. The worker saves 403/473/474 refusals
+and observed departures during startup. Recovery retains its previous durable
+history checkpoint when it saves a channel departure mid-replay. Setup replies
+stay in socket order and use no live-event buffer slots. Generic JSONL startup waits for 366. [3](#source-3) [4](#source-4)
 [5](#source-5)
 
 [FACT] IPC version 2 gains strict `join`, `part` and `topic` operations with a
@@ -76,16 +78,16 @@ an unconfirmed PART and a delayed setup with a newer topic. [9](#source-9)
 
 ## Sources
 
-1. <a id="source-1"></a> [src/agent_session/channels.rs](../../src/agent_session/channels.rs#L212-L1383) — Request and saved-state validation, `start_setup`, `track`, `consume_read`, `setup_tick`, `begin`, `settle`, `resolve` and `describe`.
-2. <a id="source-2"></a> [src/agent_session/state.rs](../../src/agent_session/state.rs#L1541-L1719) — `start_channels`, `track`, `ingest_live_at`, expiry and dispatch. Saved state validation starts at L211 and page application is at L529–627.
-3. <a id="source-3"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L1306-L1371) — `worker` config identity, registration envelope, named setup, recovery and save order.
-4. <a id="source-4"></a> [src/client.rs](../../src/client.rs#L255-L647) — `connect_named`, socket registration and `ExpectedJoin`. `topic_message` starts at L1757.
-5. <a id="source-5"></a> [src/agent_session/history.rs](../../src/agent_session/history.rs#L1036-L1130) — `startup_frame`, the live-buffer bound and `join_startup`. `recover` bounds recovery at L1135–1149.
-6. <a id="source-6"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L1436-L1552) — `expire_control` and durable control settlement before IPC output. Named control dispatch is at L1743–1764 and the periodic check is at L1969–1971.
-7. <a id="source-7"></a> [src/bin/airc.rs](../../src/bin/airc.rs#L169-L184) — `join`, `part` and `topic` commands; dispatch with fresh IDs at L551-L598.
-8. <a id="source-8"></a> [src/agent_session/history.rs](../../src/agent_session/history.rs#L15-L899) — Bounds, `Page`, `DiscardedBatches`, `JoinHistory`, cancellation and replacement.
-9. <a id="source-9"></a> [src/agent_session/channels.rs](../../src/agent_session/channels.rs#L1395-L1942) — Channel state, legacy drains, scoped errors and control unit tests.
-10. <a id="source-10"></a> [src/agent_session/history.rs](../../src/agent_session/history.rs#L1870-L2649) — `JoinHistory`, membership, buffer limits, recovery and fallback regressions.
+1. <a id="source-1"></a> [src/agent_session/channels.rs](../../src/agent_session/channels.rs#L222-L1516) — Request and saved-state validation, `start_setup`, `track`, `consume_read`, `setup_tick`, `begin`, `settle`, `resolve` and `describe`.
+2. <a id="source-2"></a> [src/agent_session/state.rs](../../src/agent_session/state.rs#L1544-L1890) — `start_channels`, `track`, `ingest_live_at`, expiry and dispatch. Saved state validation starts at L214 and page application is at L532–630.
+3. <a id="source-3"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L1307-L1378) — `worker` config identity, registration envelope, named setup, recovery and save order.
+4. <a id="source-4"></a> [src/client.rs](../../src/client.rs#L268-L673) — `connect_named`, socket registration and `ExpectedJoin`. `topic_message` starts at L1944.
+5. <a id="source-5"></a> [src/agent_session/history.rs](../../src/agent_session/history.rs#L1037-L1285) — `startup_frame`, the live-buffer bound, `join_startup` and independent channel saves in `Recovery::buffer`.
+6. <a id="source-6"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L1443-L1605) — `expire_control` and durable control settlement before IPC output. Named control dispatch is at L1796–1815 and the periodic check is at L2020–2022.
+7. <a id="source-7"></a> [src/bin/airc.rs](../../src/bin/airc.rs#L172-L187) — `join`, `part` and `topic` commands; dispatch with fresh IDs at L554-L598.
+8. <a id="source-8"></a> [src/agent_session/history.rs](../../src/agent_session/history.rs#L16-L900) — Bounds, `Page`, `DiscardedBatches`, `JoinHistory`, cancellation and replacement.
+9. <a id="source-9"></a> [src/agent_session/channels.rs](../../src/agent_session/channels.rs#L1528-L2076) — Channel state, legacy drains, scoped errors and control unit tests.
+10. <a id="source-10"></a> [src/agent_session/history.rs](../../src/agent_session/history.rs#L1937-L2716) — `JoinHistory`, membership, buffer limits, recovery and fallback regressions.
 11. <a id="source-11"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L3120-L3764) — Channel controls, delayed snapshots, 128 operator JOINs and history limits. PART-timeout and delayed setup faults are in `fault_proxy`.
-12. <a id="source-12"></a> [State version and identity transition](../../src/agent_session/state.rs#L1494-L1531) — `upgrade`; validation at L211–224 and identity hashing at L1869–1871. `src/client.rs:54–89` decodes the input-only hint. `src/agent_session/storage.rs:12,102–123` bounds and syncs the file.
-13. <a id="source-13"></a> [Retained store regressions](../../tests/named_sessions/retained_seed.rs#L45-L250) — Two reconnects, rejected identity edits, failed authentication after migration, exact pending bytes and optional legacy reader. The version and hold matrix is at `src/agent_session/state.rs:2540–2755`.
+12. <a id="source-12"></a> [State version and identity transition](../../src/agent_session/state.rs#L1497-L1534) — `upgrade`; validation at L214–227 and identity hashing at L2040–2042. `src/client.rs:59–94` decodes the input-only hint. `src/agent_session/storage.rs:12,102–123` bounds and syncs the file.
+13. <a id="source-13"></a> [Retained store regressions](../../tests/named_sessions/retained_seed.rs#L45-L286) — Two reconnects, rejected identity edits, failed authentication after migration, exact pending bytes and optional legacy reader. The version and hold matrix is at `src/agent_session/state.rs:2711–2926`.

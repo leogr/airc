@@ -6903,3 +6903,6 @@ async fn renewal_distinguishes_matching_refusal_text_and_accepts_one_raw_batch()
 
 #[path = "named_sessions/retained_seed.rs"]
 mod retained_seed;
+
+#[path = "named_sessions/invite_join.rs"]
+mod invite_join;

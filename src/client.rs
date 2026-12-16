@@ -1,10 +1,14 @@
 //! Persistent IRC connection with a bounded, cursor-addressed JSONL frontend.
+pub(crate) mod invites;
+mod stream_invites;
+
 use crate::{
     multiline::{self, Assembler, Limits},
     pins,
     protocol::{
-        CATCH_UP, LISTENER_CAP, MAX_LINE, Message, NICK_REGAIN, READ_ID_CAP, READ_ID_DEPENDENCIES,
-        READ_ID_REPLY, READ_ID_REQUEST, fold, read_line, valid_channel, valid_nick,
+        CATCH_UP, INVITES_CAP, LISTENER_CAP, MAX_LINE, Message, NICK_REGAIN, READ_ID_CAP,
+        READ_ID_DEPENDENCIES, READ_ID_REPLY, READ_ID_REQUEST, fold, read_line, valid_channel,
+        valid_nick,
     },
     system, transport,
 };
@@ -17,6 +21,7 @@ use std::{
     path::{Path, PathBuf},
     time::Duration,
 };
+use stream_invites::StreamInvites;
 use tokio::{
     io::{AsyncBufRead, AsyncWrite, AsyncWriteExt, BufReader},
     sync::mpsc,
@@ -200,7 +205,14 @@ pub async fn connect(config: &ClientConfig) -> Result<Connection> {
 /// Connect, negotiating draft/multiline when `multiline` is requested and the
 /// server advertises limits within this client's bounds.
 pub async fn connect_with(config: &ClientConfig, multiline: bool) -> Result<Connection> {
-    connect_options(config, multiline, false, false).await
+    connect_options(config, multiline, false, false, ConnectionMode::Passive).await
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ConnectionMode {
+    Passive,
+    Named,
+    AutoInvites,
 }
 
 async fn connect_options(
@@ -208,6 +220,7 @@ async fn connect_options(
     multiline: bool,
     pins: bool,
     want_system: bool,
+    mode: ConnectionMode,
 ) -> Result<Connection> {
     config.validate()?;
     let token = config.token()?;
@@ -220,7 +233,7 @@ async fn connect_options(
             pins,
             want_system,
             &config.channels,
-            false,
+            mode,
         ),
     )
     .await
@@ -261,7 +274,16 @@ pub(crate) struct NamedStartup {
 pub(crate) async fn connect_named(config: &ClientConfig) -> Result<NamedStartup> {
     config.validate()?;
     let token = config.token()?;
-    open_connection(config, &token, true, false, true, &[], true).await
+    open_connection(
+        config,
+        &token,
+        true,
+        false,
+        true,
+        &[],
+        ConnectionMode::Named,
+    )
+    .await
 }
 
 /// AIRC's authoritative connection prefix, not a display nick or client tag.
@@ -290,8 +312,10 @@ async fn open_connection(
     want_pins: bool,
     want_system: bool,
     channels: &[String],
-    partial: bool,
+    mode: ConnectionMode,
 ) -> Result<NamedStartup> {
+    let partial = mode == ConnectionMode::Named;
+    let scoped_joins = mode != ConnectionMode::Passive;
     let stream = match &config.unix {
         Some(path) => transport::connect_unix(path).await?,
         None => {
@@ -356,6 +380,7 @@ async fn open_connection(
                     system::CHANNELS,
                     CATCH_UP,
                     READ_ID_CAP,
+                    INVITES_CAP,
                 ]
                 .into_iter()
                 .filter(|c| {
@@ -375,8 +400,9 @@ async fn open_connection(
                                 && has("server-time")
                                 && has("batch")))
                         && (*c != CATCH_UP || (partial && has("batch")))
+                        && (*c != INVITES_CAP || (scoped_joins && has("message-tags")))
                         && (*c != READ_ID_CAP
-                            || (partial && READ_ID_DEPENDENCIES.iter().all(|cap| has(*cap))))
+                            || (scoped_joins && READ_ID_DEPENDENCIES.iter().all(|cap| has(*cap))))
                         && has(c)
                 })
                 .collect::<Vec<_>>()
@@ -420,7 +446,7 @@ async fn open_connection(
                 // Named sessions correlate later numerics with this server name.
                 let server = m.prefix.clone().unwrap_or_default();
                 ensure!(
-                    !partial
+                    !scoped_joins
                         || (!server.is_empty()
                             && !server.contains(['!', '@'])
                             && server_numeric(&m, &server, &config.nick)),
@@ -446,7 +472,7 @@ async fn open_connection(
     };
     ensure!(
         !capabilities.contains(READ_ID_CAP)
-            || (partial
+            || (scoped_joins
                 && READ_ID_DEPENDENCIES
                     .iter()
                     .all(|cap| capabilities.contains(*cap))),
@@ -529,7 +555,7 @@ async fn open_connection(
                 if m.command == "LISTENER" && !listener_events {
                     continue;
                 }
-                if partial
+                if scoped_joins
                     && m.command == "JOIN"
                     && own_prefix(&m, &system_input.nick, &account)
                     && expected_join
@@ -575,7 +601,7 @@ async fn open_connection(
                 };
                 let written = tokio::time::timeout(Duration::from_secs(30), async {
                     for message in frames {
-                        if partial && message.command == "JOIN" {
+                        if scoped_joins && message.command == "JOIN" {
                             let expected = ExpectedJoin::from_request(&message)
                                 .context("invalid named JOIN request")?;
                             *expected_join.lock().unwrap() = Some(expected);
@@ -899,7 +925,7 @@ pub async fn frontend_with_system(
     input: impl AsyncBufRead + Unpin + Send + 'static,
     output: impl AsyncWrite + Unpin,
 ) -> Result<()> {
-    frontend_config(config, None, version, want_system, input, output).await
+    frontend_config(config, None, version, want_system, false, input, output).await
 }
 
 /// Open a configuration file and retain its canonical location for uploads.
@@ -910,9 +936,29 @@ pub async fn frontend_file(
     input: impl AsyncBufRead + Unpin + Send + 'static,
     output: impl AsyncWrite + Unpin,
 ) -> Result<()> {
+    frontend_file_with_invites(path, version, want_system, false, input, output).await
+}
+
+pub async fn frontend_file_with_invites(
+    path: &Path,
+    version: u8,
+    want_system: bool,
+    auto_join_invites: bool,
+    input: impl AsyncBufRead + Unpin + Send + 'static,
+    output: impl AsyncWrite + Unpin,
+) -> Result<()> {
     let path = std::fs::canonicalize(path)?;
     let config = ClientConfig::load(&path)?;
-    frontend_config(config, Some(path), version, want_system, input, output).await
+    frontend_config(
+        config,
+        Some(path),
+        version,
+        want_system,
+        auto_join_invites,
+        input,
+        output,
+    )
+    .await
 }
 
 async fn frontend_config(
@@ -920,6 +966,7 @@ async fn frontend_config(
     config_path: Option<PathBuf>,
     version: u8,
     want_system: bool,
+    auto_join_invites: bool,
     input: impl AsyncBufRead + Unpin + Send + 'static,
     mut output: impl AsyncWrite + Unpin,
 ) -> Result<()> {
@@ -928,7 +975,19 @@ async fn frontend_config(
         !want_system || version == 2,
         "SYSTEM requires JSONL version 2"
     );
-    let mut connection = connect_options(&config, version == 2, version == 2, want_system).await?;
+    ensure!(
+        !auto_join_invites || version == 2,
+        "--auto-join-invites requires JSONL version 2"
+    );
+    let mode = if auto_join_invites {
+        ConnectionMode::AutoInvites
+    } else {
+        ConnectionMode::Passive
+    };
+    let mut connection =
+        connect_options(&config, version == 2, version == 2, want_system, mode).await?;
+    let accepts_invites =
+        auto_join_invites && crate::protocol::invites_enabled(&connection.capabilities);
     let epoch = uuid::Uuid::new_v4().to_string();
     let mut ready = json!({"event":"ready","version":version,"epoch":epoch,"nick":config.nick,"account":config.account});
     if version == 2 {
@@ -941,8 +1000,22 @@ async fn frontend_config(
         ready["system_messages"] = json!(system::enabled(&connection.capabilities));
         ready["system_channels"] = json!(system::channels_enabled(&connection.capabilities));
     }
+    if auto_join_invites {
+        ready["auto_join_invites"] = json!(accepts_invites);
+    }
     output.write_all(format!("{ready}\n").as_bytes()).await?;
     output.flush().await?;
+    let invitations = if accepts_invites {
+        let reads = ReadIds::new(connection.capabilities.contains(READ_ID_CAP));
+        let (invitations, list) = StreamInvites::start(reads);
+        connection
+            .outbound
+            .try_send(vec![list])
+            .context("invitation list was not sent")?;
+        Some(invitations)
+    } else {
+        None
+    };
     let (requests, mut incoming) = mpsc::channel(8);
     let bound = if version == 2 { V2_REQUEST } else { 32768 };
     let reader = tokio::spawn(async move {
@@ -970,6 +1043,7 @@ async fn frontend_config(
             &mut connection,
             &mut incoming,
             &mut output,
+            invitations,
         )
         .await
     } else {
@@ -1216,7 +1290,14 @@ fn observe_with_system(
     pending_system: &mut Option<PendingSystem>,
     server: &str,
     message: Message,
+    invitations: &mut Option<StreamInvites>,
 ) {
+    if invitations
+        .as_mut()
+        .is_some_and(|invites| invites.observe(&message, server, config, ring))
+    {
+        return;
+    }
     if let Some(result) = pending_system
         .as_ref()
         .and_then(|pending| pending.observe(server, &message))
@@ -1227,6 +1308,32 @@ fn observe_with_system(
         || message.params.first().is_none_or(|param| param != "ACK")
     {
         observe(config, ring, pending, message);
+    }
+}
+
+fn advance_invites(
+    invitations: &mut Option<StreamInvites>,
+    connection: &Connection,
+    ring: &mut Ring,
+    blocked: bool,
+) -> bool {
+    let Some(invites) = invitations.as_mut() else {
+        return true;
+    };
+    match invites.advance(ring, blocked).and_then(|next| {
+        if let Some(message) = next {
+            connection
+                .outbound
+                .try_send(vec![message])
+                .context("invitation channel control was not sent")?;
+        }
+        Ok(())
+    }) {
+        Ok(()) => true,
+        Err(error) => {
+            ring.error = Some(error.to_string());
+            false
+        }
     }
 }
 
@@ -1302,6 +1409,7 @@ async fn run_frontend_v2(
     connection: &mut Connection,
     incoming: &mut mpsc::Receiver<Result<String>>,
     output: &mut (impl AsyncWrite + Unpin),
+    mut invitations: Option<StreamInvites>,
 ) -> Result<()> {
     let mut ring = Ring {
         events: VecDeque::new(),
@@ -1314,23 +1422,56 @@ async fn run_frontend_v2(
     let mut pending: Option<Pending> = None;
     let mut pending_system: Option<PendingSystem> = None;
     let mut upload = None;
-    let failure = loop {
+    if invitations.is_some() {
+        // Configured JOINs were confirmed before ready. Account for the
+        // buffered evidence before a request can duplicate those JOINs.
+        for _ in 0..512 {
+            let Ok(message) = connection.inbound.try_recv() else {
+                break;
+            };
+            observe_with_system(
+                config,
+                &mut ring,
+                &mut pending,
+                &mut pending_system,
+                &connection.server_name,
+                message,
+                &mut invitations,
+            );
+        }
+    }
+    let failure = 'running: loop {
+        if !advance_invites(
+            &mut invitations,
+            connection,
+            &mut ring,
+            pending.is_some() || pending_system.is_some() || upload.is_some(),
+        ) {
+            break "invitation channel control failed";
+        }
         let deadline = pending
             .as_ref()
             .map(|p| p.until)
             .into_iter()
             .chain(pending_system.as_ref().map(|p| p.until))
             .min();
+        let wake = deadline
+            .into_iter()
+            .chain(invitations.as_ref().and_then(StreamInvites::deadline))
+            .min();
         let line = tokio::select! {
             message = connection.inbound.recv() => {
                 match message {
-                    Some(message) => observe_with_system(config, &mut ring, &mut pending, &mut pending_system, &connection.server_name, message),
+                    Some(message) => observe_with_system(config, &mut ring, &mut pending, &mut pending_system, &connection.server_name, message, &mut invitations),
                     None => break "IRC disconnected; reconnect explicitly",
                 }
                 continue;
             }
-            _ = tokio::time::sleep_until(deadline.unwrap_or_else(tokio::time::Instant::now)), if deadline.is_some() => {
-                break "send confirmation timed out; reconnect explicitly and inspect history before resending";
+            _ = tokio::time::sleep_until(wake.unwrap_or_else(tokio::time::Instant::now)), if wake.is_some() => {
+                if deadline.is_some_and(|deadline| tokio::time::Instant::now() >= deadline) {
+                    break "send confirmation timed out; reconnect explicitly and inspect history before resending";
+                }
+                continue;
             }
             finished = upload_complete(&mut upload) => {
                 let pending = upload.take().expect("completed upload");
@@ -1369,29 +1510,49 @@ async fn run_frontend_v2(
                 if limit == 0 || limit > 200 || wait_ms > 60_000 || after > ring.cursor {
                     Err(anyhow::anyhow!("invalid read bounds"))
                 } else {
-                    if ring.cursor <= after && wait_ms > 0 {
-                        let mut until =
-                            tokio::time::Instant::now() + Duration::from_millis(wait_ms);
-                        if let Some(deadline) = deadline {
-                            until = until.min(deadline);
-                        }
-                        if let Ok(message) =
-                            tokio::time::timeout_at(until, connection.inbound.recv()).await
-                        {
-                            match message {
-                                Some(message) => observe_with_system(
-                                    config,
-                                    &mut ring,
-                                    &mut pending,
-                                    &mut pending_system,
-                                    &connection.server_name,
-                                    message,
-                                ),
-                                None => break "IRC disconnected; reconnect explicitly",
+                    let until = tokio::time::Instant::now() + Duration::from_millis(wait_ms);
+                    while ring.cursor <= after && tokio::time::Instant::now() < until {
+                        let wake = deadline
+                            .into_iter()
+                            .chain(invitations.as_ref().and_then(StreamInvites::deadline))
+                            .fold(until, tokio::time::Instant::min);
+                        match tokio::time::timeout_at(wake, connection.inbound.recv()).await {
+                            Ok(Some(message)) => observe_with_system(
+                                config,
+                                &mut ring,
+                                &mut pending,
+                                &mut pending_system,
+                                &connection.server_name,
+                                message,
+                                &mut invitations,
+                            ),
+                            Ok(None) => break 'running "IRC disconnected; reconnect explicitly",
+                            Err(_)
+                                if deadline.is_some_and(|deadline| {
+                                    tokio::time::Instant::now() >= deadline
+                                }) =>
+                            {
+                                // The outer loop reports an outstanding send's uncertainty.
+                                break;
                             }
+                            Err(_) => {}
+                        }
+                        if invitations.is_none() {
+                            break;
+                        }
+                        if !advance_invites(
+                            &mut invitations,
+                            connection,
+                            &mut ring,
+                            pending.is_some() || pending_system.is_some(),
+                        ) {
+                            break 'running "invitation channel control failed";
                         }
                     }
-                    while let Ok(message) = connection.inbound.try_recv() {
+                    for _ in 0..512 {
+                        let Ok(message) = connection.inbound.try_recv() else {
+                            break;
+                        };
                         observe_with_system(
                             config,
                             &mut ring,
@@ -1399,6 +1560,7 @@ async fn run_frontend_v2(
                             &mut pending_system,
                             &connection.server_name,
                             message,
+                            &mut invitations,
                         );
                     }
                     let mut used = 0;
@@ -1422,6 +1584,27 @@ async fn run_frontend_v2(
                     }))
                 }
             }
+            operation @ (Operation::Join { .. } | Operation::Part { .. })
+                if invitations.is_some() =>
+            {
+                let sent = to_message(operation).and_then(|message| {
+                    let invites = invitations.as_mut().expect("opted-in stream");
+                    invites.user_control(message)
+                });
+                match sent {
+                    Ok(message) => {
+                        if let Some(message) = message
+                            && connection.outbound.send(vec![message]).await.is_err()
+                        {
+                            break "IRC disconnected; reconnect explicitly";
+                        }
+                        Ok(
+                            json!({"status":"queued","delivery":"server replies arrive through read"}),
+                        )
+                    }
+                    Err(error) => Err(error),
+                }
+            }
             Operation::Send {
                 target,
                 text,
@@ -1431,6 +1614,10 @@ async fn run_frontend_v2(
                 if pending.is_some() {
                     Err(anyhow::anyhow!(
                         "not sent: another send awaits its receipt; retry after it resolves"
+                    ))
+                } else if invitations.as_ref().is_some_and(StreamInvites::busy) {
+                    Err(anyhow::anyhow!(
+                        "not sent: a channel control awaits confirmation"
                     ))
                 } else {
                     let receipt = uuid::Uuid::new_v4().simple().to_string();

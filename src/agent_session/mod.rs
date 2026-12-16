@@ -191,6 +191,7 @@ impl Operation {
             kind,
             channel: channel.clone(),
             topic,
+            after_invited_join: false,
         })
     }
 }
@@ -1335,14 +1336,20 @@ pub async fn worker(root: &Path, name: &str, config: &Path) -> Result<()> {
         state.context(format!("connected as {}({}); epoch={}; history below is replay", config.nick, config.account, state.epoch));
         let reads = client::ReadIds::new(connection.capabilities.contains(crate::protocol::READ_ID_CAP));
         state.start_channels(&startup.server_name, reads);
+        if crate::protocol::invites_enabled(&connection.capabilities) { state.enable_invites(); }
+        let buffered = history::discover_invites(&mut connection, &mut state, &startup.server_name, registration_until.into_std(), &store).await?;
+        if state.stage_startup_invites() {
+            state.take_startup_dirty();
+            store.save(&state)?;
+        }
         let channels = state.startup_channels();
         let buffered = tokio::time::timeout_at(
             registration_until,
-            history::join_startup(&mut connection, &mut state, &channels, &startup.server_name, registration_until.into_std()),
+            history::join_startup(&mut connection, &mut state, &channels, &startup.server_name, registration_until.into_std(), buffered, &store),
         )
         .await
         .context("connection/JOIN confirmation timed out")??;
-        history::recover(&mut connection, &mut state, &channels, &startup.server_name, name, buffered).await?;
+        history::recover(&mut connection, &mut state, &channels, &startup.server_name, name, buffered, &store).await?;
         store.save(&state)?;
         match fs::remove_file(store.socket()) {
             Ok(()) => {}, Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}, Err(e) => return Err(e.into()),
@@ -1455,6 +1462,46 @@ fn expire_control(
     Ok(true)
 }
 
+fn begin_channel_control(
+    state: &mut State,
+    store: &Storage,
+    connection: &client::Connection,
+    control: &mut Option<WaitingControl>,
+    request: channels::Request,
+    reply: oneshot::Sender<Response>,
+    busy: Option<&str>,
+) -> Result<()> {
+    match state.begin_control(request, busy) {
+        Err(e) => {
+            let _ = reply.send(Response::error(format!("not sent: {e:#}")));
+        }
+        Ok(channels::Begin::Done { ok, text }) => {
+            store.save(state)?;
+            let _ = reply.send(if ok {
+                Response::ok(format!("{}\n", safe(&text)))
+            } else {
+                Response::error(text)
+            });
+        }
+        Ok(channels::Begin::Send(message)) => {
+            store.save(state)?;
+            if connection.outbound.try_send(vec![message]).is_err() {
+                let text = state
+                    .unsent_control("connection queue unavailable")
+                    .map_or_else(String::new, |(_, text)| text);
+                store.save(state)?;
+                let _ = reply.send(Response::error(text));
+            } else {
+                *control = Some(WaitingControl {
+                    until: Instant::now() + SEND_TIMEOUT,
+                    reply,
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
 async fn serve(
     session: &str,
     store: &Storage,
@@ -1474,6 +1521,7 @@ async fn serve(
     let mut sender: Option<WaitingSend> = None;
     let mut availability: Option<WaitingAvailability> = None;
     let mut control: Option<WaitingControl> = None;
+    let mut deferred_part: Option<(channels::Request, oneshot::Sender<Response>)> = None;
     let mut tick = tokio::time::interval(Duration::from_millis(50));
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     let mut interrupt = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
@@ -1505,6 +1553,11 @@ async fn serve(
                     break;
                 }
                 if expire_control(state, store, &mut control)? {
+                    break;
+                }
+                if state.invited_join().is_some_and(|pending| std::time::Instant::now() >= pending.until) {
+                    state.status = "invitation JOIN confirmation timed out; reconnect explicitly to use the saved follow".into();
+                    state.notice(state.status.clone());
                     break;
                 }
                 let previous_sequence = state.sequence();
@@ -1740,30 +1793,28 @@ async fn serve(
                         } else { reader = Some(WaitingRead { until: Instant::now() + Duration::from_secs(wait), limit, reply: call.reply }); }
                     }
                     op @ (Operation::Join { .. } | Operation::Part { .. } | Operation::Topic { .. }) => {
-                        let Some(request) = op.control() else { continue };
-                        // One pending slot across sends, availability and controls.
-                        let busy = (sender.is_some() || availability.is_some() || control.is_some())
-                            .then_some("another send, availability update or channel control awaits confirmation");
-                        match state.begin_control(request, busy) {
-                            Err(e) => { let _ = call.reply.send(Response::error(format!("not sent: {e:#}"))); }
-                            Ok(channels::Begin::Done { ok, text }) => {
-                                store.save(state)?;
-                                let _ = call.reply.send(if ok { Response::ok(format!("{}\n", safe(&text))) } else { Response::error(text) });
-                            }
-                            Ok(channels::Begin::Send(message)) => {
-                                store.save(state)?; // Bound ID and intent are durable BEFORE queuing.
-                                if connection.outbound.try_send(vec![message]).is_err() {
-                                    let text = state.unsent_control("connection queue unavailable").map_or_else(String::new, |(_, text)| text);
-                                    store.save(state)?;
-                                    let _ = call.reply.send(Response::error(text));
-                                } else {
-                                    control = Some(WaitingControl { until: Instant::now() + SEND_TIMEOUT, reply: call.reply });
-                                }
-                            }
+                        let Some(mut request) = op.control() else { continue };
+                        if let Some((deferred, _)) = &deferred_part
+                            && deferred.operation_id == request.operation_id
+                        {
+                            let _ = call.reply.send(Response::error(format!("not sent: this operation is waiting for the invitation JOIN; operation_id={}", request.operation_id)));
+                            continue;
                         }
+                        if request.kind == channels::Kind::Part
+                            && deferred_part.is_none()
+                            && state.invited_join().is_some_and(|join| crate::protocol::fold(&join.channel) == crate::protocol::fold(&request.channel))
+                        {
+                            request.after_invited_join = true;
+                            deferred_part = Some((request, call.reply));
+                            continue;
+                        }
+                        let busy = (sender.is_some() || availability.is_some() || control.is_some()
+                            || state.invited_join().is_some() || deferred_part.is_some())
+                            .then_some("another send, availability update or channel control awaits confirmation");
+                        begin_channel_control(state, store, connection, &mut control, request, call.reply, busy)?;
                     }
                     op @ (Operation::Away { .. } | Operation::Back) => {
-                        if availability.is_some() || sender.is_some() || control.is_some() {
+                        if availability.is_some() || sender.is_some() || control.is_some() || state.invited_join().is_some() {
                             let _ = call.reply.send(Response::error("not sent: another send, availability update or channel control awaits confirmation"));
                             continue;
                         }
@@ -1785,7 +1836,7 @@ async fn serve(
                             let _ = call.reply.send(Response::error(format!("{target}: a previous setup or topic read is still pending; nothing was sent")));
                             continue;
                         }
-                        if availability.is_some() || control.is_some() {
+                        if availability.is_some() || control.is_some() || state.invited_join().is_some() {
                             let _ = call.reply.send(Response::error("not sent: an availability update or channel control awaits confirmation"));
                             continue;
                         }
@@ -1969,6 +2020,41 @@ async fn serve(
         if expire_control(state, store, &mut control)? {
             break;
         }
+        let now = std::time::Instant::now();
+        if state
+            .invited_join()
+            .is_some_and(|pending| now >= pending.until)
+        {
+            state.status = "invitation JOIN confirmation timed out; reconnect explicitly to use the saved follow".into();
+            state.notice(state.status.clone());
+            break;
+        }
+        if state.invited_join().is_none()
+            && sender.is_none()
+            && availability.is_none()
+            && control.is_none()
+        {
+            if let Some((request, reply)) = deferred_part.take() {
+                begin_channel_control(
+                    state,
+                    store,
+                    connection,
+                    &mut control,
+                    request,
+                    reply,
+                    None,
+                )?;
+            } else if request_rx.is_empty() {
+                let previous = state.sequence();
+                if let Some(join) = state.next_invited_join(now + SEND_TIMEOUT)? {
+                    store.save(state)?;
+                    connection.outbound.try_send(vec![join])
+                        .context("invitation JOIN was not queued; reconnect explicitly to use the saved follow")?;
+                } else if state.sequence() != previous {
+                    store.save(state)?;
+                }
+            }
+        }
         // Setup and the single history request advance on events and ticks.
         history::send_setup(
             connection,
@@ -1984,6 +2070,12 @@ async fn serve(
         if state.take_dirty() {
             store.save(state)?;
         }
+    }
+    if let Some((request, reply)) = deferred_part {
+        let _ = reply.send(Response::error(format!(
+            "not sent: the connection ended before the invitation JOIN settled; operation_id={}",
+            request.operation_id
+        )));
     }
     let interrupted = control.map(|pending| {
         (

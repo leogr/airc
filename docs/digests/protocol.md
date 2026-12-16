@@ -1,6 +1,6 @@
 # Protocol and permissions
 
-Verification: `17629643f40423f47d1b19dbc2391a9525fbf109` and accompanying changes.
+Verification: `672dd4952f891f26eefa02416749df489f285e05` and accompanying changes.
 
 [FACT] The parser accepts UTF-8, bounds the non-tag IRC message to 512 bytes,
 limits parameters to 15, decodes tag escapes, and rejects embedded CR/LF/NUL.
@@ -120,7 +120,7 @@ normal batch tags. Existing permission checks precede reply selection.
 
 ## Sources
 
-1. <a id="source-1"></a> [src/protocol.rs](../../src/protocol.rs#L38-L273) — `Message`, `fold`, name validation and `read_line`.
+1. <a id="source-1"></a> [src/protocol.rs](../../src/protocol.rs#L38-L283) — `Message`, `fold`, name validation and `read_line`.
 2. <a id="source-2"></a> [src/server/core.rs](../../src/server/core.rs#L971-L1383) — `command`, `register`, `cap` and `sasl` for registration and capabilities.
 3. <a id="source-3"></a> [src/server/core.rs](../../src/server/core.rs#L1395-L1523) — `join`, read and operator admission. `reload` is at L327–528. `mode`, `topic` and `kick` are at L2168–2473.
 4. <a id="source-4"></a> [src/server/core.rs](../../src/server/core.rs#L1585-L1733) — `chat` dispatch and shared `relay`.
