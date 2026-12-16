@@ -470,7 +470,7 @@ async fn crash(f: &Fixture) {
     let pid = stream.peer_cred().unwrap().pid().unwrap();
     assert!(
         tokio::process::Command::new("kill")
-            .args(["-KILL", "--", &pid.to_string()])
+            .args(["-KILL", &pid.to_string()])
             .status()
             .await
             .unwrap()
