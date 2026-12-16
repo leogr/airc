@@ -1767,6 +1767,25 @@ mod tests {
             system_frame("#other", "same body"),
         ];
         store.publish_system("alice", &mut rows).unwrap();
+        // Keep the member row retained but before the timestamp AROUND anchor.
+        let system_time = chrono::DateTime::parse_from_rfc3339(&rows[0].tags["time"]).unwrap();
+        let member_time = (system_time - chrono::TimeDelta::milliseconds(1))
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        member.tags.insert("time".into(), member_time.clone());
+        assert_eq!(
+            store
+                .db
+                .execute(
+                    "UPDATE messages SET time=?1, message=?2 WHERE id=?3",
+                    params![
+                        member_time,
+                        serde_json::to_string(&member).unwrap(),
+                        member.tags["msgid"]
+                    ],
+                )
+                .unwrap(),
+            1
+        );
         let shared = &rows[0].tags["msgid"];
         let anchor = format!("msgid={shared}");
         let time = format!("timestamp={}", rows[0].tags["time"]);
