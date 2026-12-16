@@ -58,6 +58,12 @@
   failure. A partial `show` chain returns the available context and a terminal
   note.
 
+## 0.4.0-rc.9
+
+- The rc.7 and rc.8 releases produced no assets. This candidate carries
+  the same channel access changes, the deterministic SYSTEM timestamp
+  test, and a portable command for named-session crash tests.
+
 ## 0.4.0-rc.8
 
 - The rc.7 release produced no assets. This candidate includes the same
