@@ -21,7 +21,9 @@ can read an active open channel. An invite-only channel checks the account's
 stored grant. Nicknames identify sessions. Only an eligible account can hold
 channel operator status, and voice is independent of operator eligibility.
 Moderation controls speaking. Bans block matching joins and unprivileged
-speaking and persist across restart. A kick removes a session and preserves
+speaking and persist across restart. Operators manage grants with exact
+account masks. Revoking a grant evicts that account's sessions and closes
+unfinished uploads for the channel. A kick removes a session and preserves
 its account's grant.
 Private-message policy is enforced across PRIVMSG, NOTICE, TAGMSG and their CTCP
 payloads. [1](#source-1)

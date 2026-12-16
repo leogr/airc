@@ -1232,15 +1232,16 @@ async fn upload_resolution_tracks_file_retention_and_restored_read_access() {
         gone.json::<serde_json::Value>().await.unwrap()["result"],
         "not-stored"
     );
+    let mut human = Peer::login(&server, "human", false).await;
+    human.join().await;
+    human.send("MODE #work -I *!alice@airc").await;
+    assert_eq!(
+        human.until("MODE").await.params,
+        ["#work", "-I", "*!alice@airc"]
+    );
+    assert_eq!(alice.until("KICK").await.params[..2], ["#work", "alice"]);
     server.shutdown().await.unwrap();
 
-    // S2 has no wire grant mutations, so update this fixture while stopped.
-    let change_grant = |sql| {
-        let db = rusqlite::Connection::open(&fixture.config.database).unwrap();
-        db.pragma_update(None, "foreign_keys", "ON").unwrap();
-        assert_eq!(db.execute(sql, []).unwrap(), 1);
-    };
-    change_grant("DELETE FROM channel_invites WHERE channel='#work' AND account='alice'");
     let server = fixture.start().await;
     let (key, receipt) = &receipts[2];
     let lost = key
@@ -1250,11 +1251,15 @@ async fn upload_resolution_tracks_file_retention_and_restored_read_access() {
         .unwrap();
     assert_eq!(lost.status(), 404);
     assert_eq!(lost.headers()["x-airc-refusal"], "not-found");
+    let mut human = Peer::login(&server, "human", false).await;
+    human.join().await;
+    human.send("MODE #work +I *!alice@airc").await;
+    assert_eq!(
+        human.until("MODE").await.params,
+        ["#work", "+I", "*!alice@airc"]
+    );
     server.shutdown().await.unwrap();
 
-    change_grant(
-        "INSERT INTO channel_invites(channel,account,set_by,set_at) VALUES('#work','alice','human',1)",
-    );
     let server = fixture.start().await;
     let restored = key
         .request(&http, &url(&server), "alice", true)
@@ -1720,7 +1725,7 @@ async fn topic_and_moderation_persist_but_dynamic_voice_does_not() {
     alice.send("JOIN #work").await;
     assert_eq!(alice.until("332").await.params[2], "Shared objective");
     alice.send("MODE #work").await;
-    assert_eq!(alice.until("324").await.params[2], "+mnt");
+    assert_eq!(alice.until("324").await.params[2], "+imnt");
     alice.send("PRIVMSG #work :no voice after reconnect").await;
     alice.until("404").await;
     server.shutdown().await.unwrap();
@@ -1859,7 +1864,7 @@ async fn ban_lists_are_member_readable_operator_mutable_and_bounded() {
     let server = fixture.start().await;
     let mut human = Peer::login(&server, "human", false).await;
     let support = human.until("005").await;
-    assert!(support.params.contains(&"CHANMODES=b,,,mnt".into()));
+    assert!(support.params.contains(&"CHANMODES=bI,,,imnt".into()));
     assert!(support.params.contains(&"MAXLIST=b:100".into()));
     human.join().await;
     let mut alice = Peer::login(&server, "alice", false).await;
@@ -2050,7 +2055,7 @@ async fn schema_one_migrates_without_losing_state_and_newer_versions_are_refused
     assert_eq!(human.until("332").await.params[2], "retained topic");
     human.until("366").await;
     human.send("MODE #work").await;
-    assert_eq!(human.until("324").await.params[2], "+mnt");
+    assert_eq!(human.until("324").await.params[2], "+imnt");
     let messages = human.history("CHATHISTORY LATEST #work * 100").await;
     assert_eq!(messages[0].params[1], "retained message");
     assert_eq!(messages[0].tags["msgid"], "old-message");
@@ -6265,3 +6270,6 @@ async fn listener_is_negotiated_shared_and_connection_local() {
             .any(|m| m.command == "LISTENER")
     );
 }
+
+#[path = "collaboration/channel_modes.rs"]
+mod channel_modes;

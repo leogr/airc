@@ -1,6 +1,6 @@
 # Managed transport and membership control
 
-Verification: `6382886d29d110fcdb96e27811d96ce5a5854c2c` and accompanying changes.
+Verification: `47bce6621bdfb7f522149fc237a895a29d17e462` and accompanying changes.
 
 [FACT] Server configuration takes exactly one of `listen` and `listen_unix`, and
 for artifacts exactly one of `listen` and `listen_unix`. Unix IRC refuses TLS,
@@ -50,6 +50,9 @@ Persisted grants determine access at reload. Startup and reload refuse an
 active invite-only channel that lacks an eligible granted operator. A lost
 channel grant evicts joined sessions from the invite-only channel and aborts
 affected channel batches, including batches held by already absent sessions.
+A live `MODE -I` evicts the affected account even on an open channel. It
+preserves the account's joins and unfinished uploads in other channels.
+[15](#source-15) [16](#source-16)
 A role eligibility edit strips `+o` from ineligible sessions. Joined sessions
 in a deleted or archived channel get a server KICK naming its closure. The
 closure aborts all open batches targeting the closed channel. The reply lists deletions in `deleted`. An upload intent binds
@@ -106,17 +109,19 @@ artifact access, durable purge, and a new identity on recreation.
 
 ## Sources
 
-1. <a id="source-1"></a> [src/config.rs](../../src/config.rs#L14-L48) — `MAX_REMOVED_CHANNELS`, `Config` fields; `load_with_digest` at L185–214, `validate` (Unix/control and `removed_channels` rules) at L216–443, and `unix_path` at L464–475.
+1. <a id="source-1"></a> [src/config.rs](../../src/config.rs#L14-L49) — `MAX_REMOVED_CHANNELS`, `Config` fields; `load_with_digest` at L186–215, `validate` (Unix/control and `removed_channels` rules) at L217–444, and `unix_path` at L465–476.
 2. <a id="source-2"></a> [src/server/mod.rs](../../src/server/mod.rs#L70-L296) — `ControlOp`, `Listener`, `OwnedSocket` and locked Unix path reservation and no-replace publication. `start_file` and `start_inner` are at L311–499. `session` is at L519–593, with graceful-close and socket-lock tests at L601–701.
 3. <a id="source-3"></a> [src/server/http.rs](../../src/server/http.rs#L34-L78) — generic `serve` uses the same router for either listener. `request_scope` starts at L290.
 4. <a id="source-4"></a> [src/server/control.rs](../../src/server/control.rs#L1-L178) — bounded control listener, request handling, reply cap and the reload re-read in `operation`.
-5. <a id="source-5"></a> [src/server/core.rs](../../src/server/core.rs#L128-L651) — `reloadable_baseline`, `status`, `reload`, `reloaded` and `close`.
+5. <a id="source-5"></a> [src/server/core.rs](../../src/server/core.rs#L129-L613) — `reloadable_baseline`, `status`, `reload`, `reloaded` and `close`.
 6. <a id="source-6"></a> [src/client.rs](../../src/client.rs#L26-L138) — Unix endpoint fields, absolute-base loading and `validate`. `artifact_origin` and `http_client` are at L1959–1987.
 7. <a id="source-7"></a> [src/transport.rs](../../src/transport.rs#L42-L59) — `connect_unix`.
 8. <a id="source-8"></a> [src/lib.rs](../../src/lib.rs#L19-L64) — `FEATURES` and `feature_probe`. Both binary entry points implement the `features` command.
 9. <a id="source-9"></a> [tests/managed.rs](../../tests/managed.rs#L127-L1368) — Transport, sockets, configuration, probe, control, roster-free addition and deletion tests. Stale-socket replacement and refusal are at L265–302.
-10. <a id="source-10"></a> [src/store.rs](../../src/store.rs#L172-L457) — `open`, `channel_status`, `change_channels` and `initialize_database`. `src/store/channel_lifecycle.rs` implements the persisted lifecycle.
+10. <a id="source-10"></a> [src/store.rs](../../src/store.rs#L177-L504) — `open`, `channel_status`, `change_channels` and `initialize_database`. `src/store/channel_lifecycle.rs` implements the persisted lifecycle.
 11. <a id="source-11"></a> [tests/managed.rs](../../tests/managed.rs#L1381-L1636) — `channel_archive_restores_the_original_history_and_purges_by_identity`. `an_upload_admitted_before_deletion_never_lands_in_a_recreated_channel` is at L1756–1834.
 12. <a id="source-12"></a> [src/server/core/system.rs](../../src/server/core/system.rs#L201-L302) — `local_system_publish` resolves channel targets and commits the publication. `tests/managed.rs:2041–2240` exercises the applied catalog and ACL around reloads.
 13. <a id="source-13"></a> [src/server/core/uploads.rs](../../src/server/core/uploads.rs#L54-L219) — PUT admission, incarnation and closed-intent checks. Archive clears intents in `src/store/channel_lifecycle.rs:63–87`.
 14. <a id="source-14"></a> [src/client/uploads/http.rs](../../src/client/uploads/http.rs#L115-L135) — `post_client` establishes the Unix metadata path. `put_stream` opens the Unix socket directly at L270–307.
+15. <a id="source-15"></a> [Live access application](../../src/server/core/channel_modes.rs#L139-L184) — `change_channel_access` evicts only affected sessions and cancels their channel batches.
+16. <a id="source-16"></a> [Live grant removal](../../tests/managed.rs#L2241-L2327) — Held HTTP requests and live SYSTEM routing in two channels around a raw grant revoke.

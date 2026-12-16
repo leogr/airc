@@ -22,6 +22,46 @@ pub(super) const LEGACY_WARNING: &str =
 const LEGACY_REQUIRED: &str =
     "Restore the complete last applied roster configuration before upgrading to schema 12.";
 
+#[derive(Clone, Copy)]
+pub(crate) enum ChannelAccessChange<'a> {
+    InviteOnly(bool),
+    Grant {
+        account: &'a str,
+        setter: &'a str,
+        invited_by: Option<&'a str>,
+    },
+    Revoke(&'a str),
+}
+
+#[derive(Debug)]
+pub(crate) enum ChannelAccessRefusal {
+    ManagedFounder,
+    NoEligibleOperator(String),
+    LastEligibleGrant { can_grant_successor: bool },
+}
+
+impl std::fmt::Display for ChannelAccessRefusal {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::ManagedFounder => out.write_str(
+                "Grant an eligible successor and designate them as founder before removing this grant.",
+            ),
+            Self::NoEligibleOperator(channel) => write!(
+                out,
+                "Designate a granted account as an eligible operator for restricted channel {channel}.",
+            ),
+            Self::LastEligibleGrant { can_grant_successor: true } => out.write_str(
+                "The last eligible grant is protected. Grant an eligible successor with +I first.",
+            ),
+            Self::LastEligibleGrant { can_grant_successor: false } => out.write_str(
+                "The last eligible grant is protected. Ask the server operator to designate an eligible successor.",
+            ),
+        }
+    }
+}
+
+impl std::error::Error for ChannelAccessRefusal {}
+
 #[derive(Debug)]
 pub(crate) struct ChannelAccess {
     pub(crate) incarnation: String,
@@ -34,16 +74,20 @@ impl ChannelAccess {
         !self.invite_only || self.grants.contains(account)
     }
 
-    pub(super) fn require_eligible_grantee(&self, channel: &Channel) -> Result<()> {
-        ensure!(
-            !self.invite_only
-                || channel
-                    .operators
-                    .iter()
-                    .any(|account| self.grants.contains(account)),
-            "Designate a granted account as an eligible operator for restricted channel {}.",
-            channel.name
-        );
+    pub(super) fn require_eligible_grantee(
+        &self,
+        channel: &Channel,
+    ) -> std::result::Result<(), ChannelAccessRefusal> {
+        if self.invite_only
+            && !channel
+                .operators
+                .iter()
+                .any(|account| self.grants.contains(account))
+        {
+            return Err(ChannelAccessRefusal::NoEligibleOperator(
+                channel.name.clone(),
+            ));
+        }
         Ok(())
     }
 }
@@ -183,10 +227,10 @@ pub(super) fn reconcile_founder(
             r.get(0)
         })?;
     let founder = channel.founder.as_ref().or(current.as_ref());
-    // Imported channels can predate the founder field. A founder designated
-    // at cutover must already have an eligible grant, regardless of old lists.
+    // An unchanged standalone founder records how the channel was created.
+    // Validate new designations and transfers, and protect managed founders on every load.
     if let Some(founder) = founder
-        && (channel.founder.is_some() || config.control_unix.is_some())
+        && (config.control_unix.is_some() || current.as_ref() != Some(founder))
     {
         ensure!(
             channel.operators.contains(founder)
@@ -224,8 +268,36 @@ pub(super) fn prune_accounts(tx: &Transaction<'_>, config: &Config) -> Result<()
     Ok(())
 }
 
+pub(super) fn discard_ungranted_uploads(
+    tx: &Transaction<'_>,
+    channel: &str,
+    account: Option<&str>,
+) -> Result<()> {
+    for table in ["upload_intents", "staged"] {
+        tx.execute(
+            &format!(
+                "DELETE FROM {table} WHERE channel=?1 AND (?2 IS NULL OR account=?2)
+                 AND NOT EXISTS(SELECT 1 FROM channel_invites WHERE channel=?1 AND account={table}.account)"
+            ),
+            params![channel, account],
+        )?;
+    }
+    Ok(())
+}
+
 fn canonical_account(account: &str) -> bool {
     valid_nick(account) && fold(account) == account
+}
+
+fn valid_inviter(inviter: &str) -> bool {
+    if let Some((nick, account)) = inviter
+        .strip_suffix(')')
+        .and_then(|label| label.split_once('('))
+    {
+        valid_nick(nick) && canonical_account(account)
+    } else {
+        valid_nick(inviter)
+    }
 }
 
 pub(super) fn validate(db: &Connection) -> Result<()> {
@@ -282,7 +354,7 @@ pub(super) fn validate(db: &Connection) -> Result<()> {
                 && matches!(pending, 0 | 1)
                 && inviter
                     .as_deref()
-                    .is_none_or(|nick| pending == 1 && valid_nick(nick)),
+                    .is_none_or(|inviter| pending == 1 && valid_inviter(inviter)),
             "invalid stored channel invitation"
         );
     }

@@ -13,7 +13,7 @@ mod uploads;
 
 use crate::upload::{Reservation, Scope};
 pub(crate) use catchup::Departure;
-pub(crate) use channel_access::ChannelAccess;
+pub(crate) use channel_access::{ChannelAccess, ChannelAccessChange, ChannelAccessRefusal};
 pub use channel_access::{RemapStatus, channel_remap_status, remap_channel_grants};
 pub(crate) use history::{HistoryVisibility, Trim, timestamp};
 pub(crate) use pins::PinChange;
@@ -51,6 +51,7 @@ pub(crate) struct ChannelReload<T> {
 #[derive(Debug)]
 pub(crate) enum FatalAccessState {
     Commit(rusqlite::Error),
+    Rollback(rusqlite::Error),
     Identity(String),
 }
 
@@ -73,6 +74,10 @@ impl std::fmt::Display for FatalAccessState {
             Self::Commit(error) => write!(
                 out,
                 "could not confirm the channel access transaction: {error}"
+            ),
+            Self::Rollback(error) => write!(
+                out,
+                "could not roll back the channel access transaction: {error}"
             ),
             Self::Identity(channel) => write!(
                 out,
@@ -256,50 +261,92 @@ impl Store {
         })
     }
 
-    // S2 exercises the real actor transition without exposing a wire command.
-    #[cfg(test)]
-    pub(crate) fn revoke_channel_grant(
+    pub(crate) fn change_channel_access(
         &mut self,
         key: &str,
         incarnation: &str,
-        account: &str,
         channel: &crate::config::Channel,
         managed: bool,
+        change: ChannelAccessChange<'_>,
     ) -> Result<Option<ChannelAccess>> {
         let tx = self.db.transaction()?;
-        FatalAccessState::check_identity(
-            key,
-            incarnation,
-            channel_lifecycle::status(&tx, key)?.as_ref(),
-        )?;
-        let current = channel_access::load(&tx, key)?;
-        if !current.grants.contains(account) {
-            return Ok(None);
+        let result = (|| {
+            FatalAccessState::check_identity(
+                key,
+                incarnation,
+                channel_lifecycle::status(&tx, key)?.as_ref(),
+            )?;
+            let changed = match change {
+                ChannelAccessChange::InviteOnly(enabled) => tx.execute(
+                    "UPDATE channels SET invite_only=?2 WHERE name=?1 AND invite_only!=?2",
+                    params![key, enabled],
+                )?,
+                ChannelAccessChange::Grant {
+                    account,
+                    setter,
+                    invited_by,
+                } => tx.execute(
+                    "INSERT INTO channel_invites(channel,account,set_by,set_at,pending,invited_by)
+                     VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(channel,account) DO NOTHING",
+                    params![
+                        key,
+                        account,
+                        setter,
+                        chrono::Utc::now().timestamp(),
+                        invited_by.is_some(),
+                        invited_by
+                    ],
+                )?,
+                ChannelAccessChange::Revoke(account) => {
+                    if managed
+                        && tx.query_row(
+                            "SELECT founder IS ?2 FROM channels WHERE name=?1",
+                            params![key, account],
+                            |row| row.get::<_, bool>(0),
+                        )?
+                    {
+                        return Err(ChannelAccessRefusal::ManagedFounder.into());
+                    }
+                    tx.execute(
+                        "DELETE FROM channel_invites WHERE channel=?1 AND account=?2",
+                        params![key, account],
+                    )?
+                }
+            };
+            if changed == 0 {
+                return Ok(None);
+            }
+            let updated = channel_access::load(&tx, key)?;
+            updated
+                .require_eligible_grantee(channel)
+                .map_err(|refusal| match change {
+                    ChannelAccessChange::Revoke(account) => {
+                        ChannelAccessRefusal::LastEligibleGrant {
+                            can_grant_successor: channel
+                                .operators
+                                .iter()
+                                .any(|eligible| eligible != account),
+                        }
+                    }
+                    _ => refusal,
+                })?;
+            match change {
+                ChannelAccessChange::InviteOnly(true) => {
+                    channel_access::discard_ungranted_uploads(&tx, key, None)?
+                }
+                ChannelAccessChange::Revoke(account) => {
+                    channel_access::discard_ungranted_uploads(&tx, key, Some(account))?
+                }
+                _ => {}
+            }
+            Ok(Some(updated))
+        })();
+        if result.as_ref().is_ok_and(Option::is_some) {
+            tx.commit().map_err(FatalAccessState::Commit)?;
+        } else {
+            tx.rollback().map_err(FatalAccessState::Rollback)?;
         }
-        let founder: Option<String> =
-            tx.query_row("SELECT founder FROM channels WHERE name=?1", [key], |r| {
-                r.get(0)
-            })?;
-        ensure!(
-            !managed || founder.as_deref() != Some(account),
-            "the managed founder must retain a grant"
-        );
-        tx.execute(
-            "DELETE FROM channel_invites WHERE channel=?1 AND account=?2",
-            params![key, account],
-        )?;
-        let updated = channel_access::load(&tx, key)?;
-        updated.require_eligible_grantee(channel)?;
-        tx.execute(
-            "DELETE FROM upload_intents WHERE channel=?1 AND account=?2",
-            params![key, account],
-        )?;
-        tx.execute(
-            "DELETE FROM staged WHERE channel=?1 AND account=?2",
-            params![key, account],
-        )?;
-        tx.commit().map_err(FatalAccessState::Commit)?;
-        Ok(Some(updated))
+        result
     }
 }
 

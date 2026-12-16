@@ -1,6 +1,6 @@
 # Protocol and permissions
 
-Verification: `6382886d29d110fcdb96e27811d96ce5a5854c2c` and accompanying changes.
+Verification: `47bce6621bdfb7f522149fc237a895a29d17e462` and accompanying changes.
 
 [FACT] The parser accepts UTF-8, bounds the non-tag IRC message to 512 bytes,
 limits parameters to 15, decodes tag escapes, and rejects embedded CR/LF/NUL.
@@ -30,7 +30,14 @@ the durable account grant. [3](#source-3) [9](#source-9) [10](#source-10)
 it is open or that account has a stored grant. JOIN returns 473 for a known
 invite-only channel without a grant. A joined operator can give `+o` to an
 eligible account. Eligibility loss strips the live operator role. Explicit
-KICK removes the target session and keeps its grant. [3](#source-3)
+KICK removes the target session and keeps its grant. Joined operators can
+set `±i` and change account grants with `±I`. An ungranted operator gets
+696 on `+i`. Closing evicts ungranted accounts and reopening preserves the
+list. Revoking the last eligible grant on a restricted channel returns 696
+with guidance to grant an eligible successor first when one is configured.
+[28](#source-28) Grant MODE events go only to joined operators. The sorted 346/347
+list is sent as one group or returns a single `LIST_TOO_LARGE` refusal.
+[3](#source-3) [26](#source-26) [27](#source-27)
 
 [FACT] Chat checks membership/moderation/bans and the private-message switch before
 relaying. Ordinary NOTICE denial is silent; TAGMSG requires negotiated tags. Client-only
@@ -106,29 +113,32 @@ normal batch tags. Existing permission checks precede reply selection.
 ## Sources
 
 1. <a id="source-1"></a> [src/protocol.rs](../../src/protocol.rs#L20-L243) — `Message`, `fold`, name validation and `read_line`.
-2. <a id="source-2"></a> [src/server/core.rs](../../src/server/core.rs#L993-L1393) — `command`, `register`, `cap` and `sasl` for registration and capabilities.
-3. <a id="source-3"></a> [src/server/core.rs](../../src/server/core.rs#L1405-L1519) — `join`, read and operator admission. `reload` is at L335–536. `mode`, `topic` and `kick` are at L2154–2417.
-4. <a id="source-4"></a> [src/server/core.rs](../../src/server/core.rs#L1572-L1719) — `chat` dispatch and shared `relay`.
-5. <a id="source-5"></a> [src/server/core.rs](../../src/server/core.rs#L869-L906) — `send_frames` capability filtering and queue failure.
-6. <a id="source-6"></a> [src/server/core.rs](../../src/server/core.rs#L2595-L2811) — `history`, page rendering and `history_targets`. Indexed selection is in `src/store/history.rs`.
+2. <a id="source-2"></a> [src/server/core.rs](../../src/server/core.rs#L965-L1366) — `command`, `register`, `cap` and `sasl` for registration and capabilities.
+3. <a id="source-3"></a> [src/server/core.rs](../../src/server/core.rs#L1378-L1492) — `join`, read and operator admission. `reload` is at L336–537. `mode`, `topic` and `kick` are at L2127–2427.
+4. <a id="source-4"></a> [src/server/core.rs](../../src/server/core.rs#L1545-L1692) — `chat` dispatch and shared `relay`.
+5. <a id="source-5"></a> [src/server/core.rs](../../src/server/core.rs#L834-L884) — `send_frames` capability filtering and queue failure.
+6. <a id="source-6"></a> [src/server/core.rs](../../src/server/core.rs#L2605-L2821) — `history`, page rendering and `history_targets`. Indexed selection is in `src/store/history.rs`.
 7. <a id="source-7"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L686-L797) — moderation/DM/ACL and restart/history integration oracles.
-8. <a id="source-8"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L1478-L1520) — authentication failures, CAP atomicity and malformed-frame handling.
+8. <a id="source-8"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L1483-L1525) — authentication failures, CAP atomicity and malformed-frame handling.
 9. <a id="source-9"></a> [src/server/ban.rs](../../src/server/ban.rs#L1-L96) — bounded mask normalization, wildcard matching and boundary tests.
-10. <a id="source-10"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L1839-L2019) — ban listing, authorization, enforcement, exemptions, artifact access and persistence.
+10. <a id="source-10"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L1844-L2024) — ban listing, authorization, enforcement, exemptions, artifact access and persistence.
 
-11. <a id="source-11"></a> [src/server/core.rs](../../src/server/core.rs#L2558-L2580) — `userhost` response.
+11. <a id="source-11"></a> [src/server/core.rs](../../src/server/core.rs#L2568-L2590) — `userhost` response.
 12. <a id="source-12"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L655-L683) — USERHOST identity, limits, unknown users and registration.
 13. <a id="source-13"></a> [Modern IRC client protocol](https://modern.ircdocs.horse/#userhost-message) — USERHOST and numeric 302 wire semantics; checked 2026-10-13.
-14. <a id="source-14"></a> [src/server/core.rs](../../src/server/core.rs#L1004-L1038) — `command` dispatch and batch interruption. `cap` is at L1146–1235.
-15. <a id="source-15"></a> [src/server/core.rs](../../src/server/core.rs#L1875-L2152) — Batch failures, discard, timeout, dispatch, lines and close.
-16. <a id="source-16"></a> [src/server/core.rs](../../src/server/core.rs#L1576-L1867) — `relay`, `deny` and `chat_frames`. `split_lines` is at L2703–2739.
-17. <a id="source-17"></a> [src/server/core.rs](../../src/server/core.rs#L2595-L2750) — History page rendering and trimming. `page_window` follows `split_lines`.
-18. <a id="source-18"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L2103-L2485) — multiline delivery, fallback, history, restart, rejection and paging tests.
+14. <a id="source-14"></a> [src/server/core.rs](../../src/server/core.rs#L976-L1010) — `command` dispatch and batch interruption. `cap` is at L1118–1208.
+15. <a id="source-15"></a> [src/server/core.rs](../../src/server/core.rs#L1848-L2125) — Batch failures, discard, timeout, dispatch, lines and close.
+16. <a id="source-16"></a> [src/server/core.rs](../../src/server/core.rs#L1549-L1840) — `relay`, `deny` and `chat_frames`. `split_lines` starts at L2855.
+17. <a id="source-17"></a> [src/server/core.rs](../../src/server/core.rs#L2605-L2760) — History page rendering and trimming. `page_window` follows `split_lines`.
+18. <a id="source-18"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L2108-L2490) — multiline delivery, fallback, history, restart, rejection and paging tests.
 19. <a id="source-19"></a> [IRCv3 multiline draft](https://github.com/ircv3/ircv3-specifications/blob/0efc8474e5997a00d452e227c3db0423c9081b20/extensions/multiline.md) — batch, fallback and FAIL semantics; client-batch framing in `extensions/client-batch.md` at the same revision.
 
-20. <a id="source-20"></a> [src/server/core.rs](../../src/server/core.rs#L2414-L2604) — Explicit away state, peer notice and roster. JOIN calls `notify_away` and `relay` sends permitted-DM 301.
-21. <a id="source-21"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L2488-L2670) — away, roster, visibility, reset, registration and denied DM/NOTICE.
+20. <a id="source-20"></a> [src/server/core.rs](../../src/server/core.rs#L2424-L2614) — Explicit away state, peer notice and roster. JOIN calls `notify_away` and `relay` sends permitted-DM 301.
+21. <a id="source-21"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L2493-L2675) — away, roster, visibility, reset, registration and denied DM/NOTICE.
 22. <a id="source-22"></a> [IRCv3 away-notify](https://ircv3.net/specs/extensions/away-notify) — checked 2026-10-19.
 23. <a id="source-23"></a> [AWAY profile](https://modern.ircdocs.horse/#away-message) — checked 2026-10-19.
-24. <a id="source-24"></a> [src/server/core.rs](../../src/server/core.rs#L837-L1116) — `input`, direct reply helpers, `requested_read_id`, capability filtering and command dispatch.
-25. <a id="source-25"></a> [src/server/core.rs](../../src/server/core.rs#L2595-L2760) — `history`, errors and `begin_read_batch`. The regression at `tests/collaboration.rs:311–385` checks reply scope and CAP atomicity.
+24. <a id="source-24"></a> [src/server/core.rs](../../src/server/core.rs#L802-L1088) — `input`, direct reply helpers, `requested_read_id`, capability filtering and command dispatch.
+25. <a id="source-25"></a> [src/server/core.rs](../../src/server/core.rs#L2605-L2770) — `history`, errors and `begin_read_batch`. The regression at `tests/collaboration.rs:311–385` checks reply scope and CAP atomicity.
+26. <a id="source-26"></a> [Channel modes](../../src/server/core/channel_modes.rs#L8-L227) — Account mask parsing, committed mode changes, scoped eviction, operator broadcast and invite-list size checks.
+27. <a id="source-27"></a> [Invite mode wire tests](../../tests/collaboration/channel_modes.rs#L33-L377) — Numeric parameters, operator permission, persistence, simultaneous sessions and exact list budgets.
+28. <a id="source-28"></a> [Channel access refusals](../../src/store/channel_access.rs#L37-L65) — The protected-grant diagnostic selects an IRC or administrator action.

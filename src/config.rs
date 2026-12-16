@@ -12,6 +12,7 @@ use subtle::ConstantTimeEq;
 /// Bound on `removed_channels`, so deletion intent stays small and every
 /// reload or startup purge is bounded.
 pub const MAX_REMOVED_CHANNELS: usize = 1024;
+pub(crate) const MAX_OUTBOUND_BYTES: usize = 256 * 1024 * 1024;
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -291,7 +292,7 @@ impl Config {
         );
         ensure!(
             (64 * 1024..=64 * 1024 * 1024).contains(&self.limits.history_page_bytes)
-                && self.limits.outbound_bytes <= 256 * 1024 * 1024
+                && self.limits.outbound_bytes <= MAX_OUTBOUND_BYTES
                 && self.limits.outbound_bytes
                     >= 2 * multiline_wire_bytes(&self.limits) + self.limits.history_page_bytes,
             "outbound_bytes must hold two maximal multiline messages plus history_page_bytes"

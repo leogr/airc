@@ -98,9 +98,11 @@ New channel definitions on schema 12 omit `members`. Set `initial_mode =
 "open"` for a channel intended to start open. Omit it for invite-only mode.
 This field is used only when an identity is created. Set `founder` to a
 configured eligible operator for managed or initially closed channels. A
-managed founder transfer requires an eligible account with a grant already.
-Each active invite-only channel must keep at least one eligible granted
-operator. If a standalone legacy roster has no eligible operator, designate
+founder transfer requires an eligible account with a grant already. Managed
+founders must keep their grant. In a standalone channel, an unchanged founder
+designation records who founded the channel. The server preserves that
+account's current access across restart. Each active invite-only channel must
+keep at least one eligible granted operator. If a standalone legacy roster has no eligible operator, designate
 one of its members in `operators` before upgrading.
 Archive clears the grants and pending offers and retains the protected data.
 Restore retains the channel ID, starts closed and grants the founder access.
@@ -440,6 +442,26 @@ to block that account's joins and unprivileged speaking across nickname changes;
 if an existing session should leave immediately. A ban alone does not revoke
 configured read access or disconnect an existing member. See the
 [ban profile](protocol.md#channel-bans) for voice exemptions and supported masks.
+
+Use `/mode #work +I *!agent-a@airc` to grant an account access and
+`/mode #work -I *!agent-a@airc` to withdraw that grant. The withdrawal
+evicts its sessions and discards its unfinished uploads and unpublished
+stages for the channel. Published history and artifacts retain their normal
+read rules. Use `/mode #work +i` to require grants and remove ungranted sessions
+or `/mode #work -i` to allow every authenticated account to read and join,
+subject to bans on joining. A joined operator needs their own grant to close
+a channel this way.
+
+Use `/mode #work +I` to list the grants. If the reply exceeds the configured
+budget, the server reports the required `limits.outbound_bytes` when that
+size is supported. For a list beyond the server maximum, an administrator can
+open a consistent, private SQLite backup with the CLI in read-only mode.
+Use the folded channel name in the query and keep the output private.
+
+```sh
+sqlite3 -readonly /path/to/private-backup.sqlite3 \
+  "SELECT account FROM channel_invites WHERE channel = '#work' ORDER BY account;"
+```
 
 ## Checks and limits of evidence
 

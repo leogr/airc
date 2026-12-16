@@ -26,6 +26,7 @@ use std::{
 use tokio::sync::{mpsc, watch};
 
 mod catchup;
+mod channel_modes;
 mod pins;
 mod system;
 mod uploads;
@@ -561,45 +562,6 @@ impl State {
         }
     }
 
-    #[cfg(test)]
-    fn revoke_channel_grant(&mut self, key: &str, account: &str) -> Result<()> {
-        let channel = self
-            .config
-            .channels
-            .iter()
-            .find(|channel| fold(&channel.name) == key)
-            .ok_or_else(|| anyhow::anyhow!("no active channel"))?;
-        let identity = &self.access[key].incarnation;
-        let result = self.store.revoke_channel_grant(
-            key,
-            identity,
-            account,
-            channel,
-            self.config.control_unix.is_some(),
-        );
-        if let Err(error) = &result
-            && error.is::<FatalAccessState>()
-        {
-            self.fatal_error = Some(anyhow::anyhow!("{error:#}"));
-        }
-        if let Some(updated) = result? {
-            self.access.insert(key.to_owned(), updated);
-            let affected = self.channels[key]
-                .members
-                .keys()
-                .copied()
-                .filter(|id| self.clients[id].account.as_deref() == Some(account))
-                .collect::<Vec<_>>();
-            for id in affected {
-                self.evict_channel_member(key, id);
-            }
-            self.abort_access_batches(|_, client, target| {
-                target == key && client.account.as_deref() == Some(account)
-            });
-        }
-        Ok(())
-    }
-
     /// Applied state is always exact. `disconnected` is bounded by the
     /// connection limit; `kicked` details stop at `MAX_KICK_DETAILS`, with the
     /// exact `kicked_count` and `kicked_truncated` reporting the rest.
@@ -732,6 +694,9 @@ impl State {
             ),
             Event::Message(id, message) if self.clients.contains_key(&id) => {
                 self.input(id, message, chrono::Utc::now());
+                if self.fatal_error.is_some() {
+                    return;
+                }
             }
             Event::Tick => {
                 let expired: Vec<_> = self
@@ -861,7 +826,7 @@ impl State {
             .requested_read_id(id, &message)
             .filter(|value| valid_read_id(value))
             .map(str::to_owned);
-        if self.command(id, message).is_err() {
+        if self.command(id, message).is_err() && self.fatal_error.is_none() {
             self.read_numeric(
                 id,
                 "400",
@@ -904,6 +869,13 @@ impl State {
                 }
             }
         }
+        self.queue_lines(id, lines);
+    }
+
+    fn queue_lines(&mut self, id: u64, lines: String) {
+        let Some(c) = self.clients.get(&id) else {
+            return;
+        };
         let size = lines.len();
         let queued = c.queued.fetch_add(size, Ordering::Relaxed) + size;
         if queued > self.config.limits.outbound_bytes || c.out.try_send(lines).is_err() {
@@ -1215,7 +1187,7 @@ impl State {
                 &self.config.server_name.clone(),
                 env!("CARGO_PKG_VERSION"),
                 "+",
-                "bmnotv",
+                "bIimnotv",
             ],
         );
         self.numeric(
@@ -1225,7 +1197,8 @@ impl State {
                 "CHANTYPES=#",
                 "CASEMAPPING=rfc1459",
                 "PREFIX=(ov)@+",
-                "CHANMODES=b,,,mnt",
+                "CHANMODES=bI,,,imnt",
+                "INVEX=I",
                 &format!("MAXLIST=b:{}", ban::MAX_BANS),
                 "NICKLEN=24",
                 &format!("AWAYLEN={AWAY_LEN}"),
@@ -2167,8 +2140,36 @@ impl State {
         let c = &self.channels[&key];
         let name = c.name.clone();
         if p.len() == 1 {
-            let modes = if c.moderated { "+mnt" } else { "+nt" };
-            self.numeric(id, "324", &[&name, modes]);
+            let modes = format!(
+                "+{}{}nt",
+                if self.access[&key].invite_only {
+                    "i"
+                } else {
+                    ""
+                },
+                if c.moderated { "m" } else { "" }
+            );
+            self.numeric(id, "324", &[&name, &modes]);
+            return Ok(());
+        }
+        if p.len() == 2 && matches!(p[1].as_str(), "I" | "+I") {
+            if self.operator(id, &name) {
+                self.invite_exception_list(id, &key, &name)?;
+            }
+            return Ok(());
+        }
+        // In a mixed command every list mode consumes a parameter. Reject
+        // shortages before changing any mode so a mask cannot be reassigned.
+        if p[1].contains('I')
+            && p[1]
+                .chars()
+                .filter(|mode| matches!(mode, 'I' | 'b' | 'o' | 'v'))
+                .count()
+                > p.len() - 2
+        {
+            if self.operator(id, &name) {
+                self.numeric(id, "461", &["MODE", "Missing mode parameter"]);
+            }
             return Ok(());
         }
         let mut adding = true;
@@ -2204,6 +2205,15 @@ impl State {
             }
             if !self.operator(id, &name) {
                 return Ok(());
+            }
+            if mode == 'i' {
+                self.set_invite_only(id, &key, &name, adding)?;
+                continue;
+            }
+            if mode == 'I' {
+                self.set_invite_exception(id, &key, &name, adding, &p[index])?;
+                index += 1;
+                continue;
             }
             let mut params = vec![
                 name.clone(),
@@ -3337,7 +3347,6 @@ mod tests {
                 name: "#space".into(),
                 members: Some(vec!["alice".into(), "bob".into()]),
                 operators: vec!["alice".into()],
-                founder: Some("alice".into()),
                 moderated: false,
                 ..ChannelConfig::default()
             }],
@@ -3367,7 +3376,7 @@ mod tests {
                 .members
                 .insert(id, Role::default());
         }
-        // A storage transition staged in the same reload removes Bob's grants.
+        // The first founder designation triggers a staged grant withdrawal for Bob.
         state
             .store
             .execute_for_test(
@@ -3377,6 +3386,7 @@ mod tests {
              END;",
             )
             .unwrap();
+        config.channels[0].founder = Some("alice".into());
         config.membership_generation = Some(2);
         let reply = state.reload(config, "two".into());
         let result = &reply["result"];
@@ -3643,7 +3653,12 @@ mod tests {
             }
             let history_before = state.store.history("#gone").unwrap().len();
             if change == "revoke" {
-                state.revoke_channel_grant("#gone", "bob").unwrap();
+                state
+                    .change_channel_access(
+                        "#gone",
+                        crate::store::ChannelAccessChange::Revoke("bob"),
+                    )
+                    .unwrap();
             } else {
                 if change == "archive" {
                     let id = state.access["#gone"].incarnation.clone();
@@ -3743,7 +3758,10 @@ mod tests {
                     .unwrap(),
                 _ => assert!(
                     state
-                        .revoke_channel_grant("#gone", "bob")
+                        .change_channel_access(
+                            "#gone",
+                            crate::store::ChannelAccessChange::Revoke("bob")
+                        )
                         .unwrap_err()
                         .is::<FatalAccessState>()
                 ),
@@ -3875,7 +3893,9 @@ mod tests {
         for wire in wires.iter_mut().chain([&mut second]) {
             drain(wire);
         }
-        let error = state.revoke_channel_grant("#gone", "bob").unwrap_err();
+        let error = state
+            .change_channel_access("#gone", crate::store::ChannelAccessChange::Revoke("bob"))
+            .unwrap_err();
         assert!(
             error.to_string().contains("stage deletion fault"),
             "{error:#}"
@@ -3901,7 +3921,9 @@ mod tests {
             .store
             .execute_for_test("DROP TRIGGER refuse_stage_removal;")
             .unwrap();
-        state.revoke_channel_grant("#gone", "bob").unwrap();
+        state
+            .change_channel_access("#gone", crate::store::ChannelAccessChange::Revoke("bob"))
+            .unwrap();
         assert!(state.credentials.contains_key("bob") && state.joined(2, "#space"));
         assert!(state.clients[&2].batch.is_none());
         assert!(
@@ -4344,7 +4366,9 @@ mod tests {
         state
             .put_upload(scope.clone(), key.clone(), b"published")
             .unwrap();
-        state.revoke_channel_grant("#gone", "bob").unwrap();
+        state
+            .change_channel_access("#gone", crate::store::ChannelAccessChange::Revoke("bob"))
+            .unwrap();
         let resolve =
             |state: &mut State, scope: crate::upload::Scope, key: crate::upload::Reservation| {
                 let (reply, mut rx) = tokio::sync::oneshot::channel();

@@ -192,13 +192,40 @@ An invite-only channel requires a durable grant for the authenticated account.
 JOIN returns 473 for an invite-only channel without a grant, 403 for an unavailable
 channel and 474 when a ban blocks an otherwise permitted JOIN.
 
+### Invite-only mode and account grants
+
+The server advertises `CHANMODES=bI,,,imnt`, `INVEX=I` and `MAXLIST=b:100`.
+A mode query returns numeric 324 with `i` when the channel is invite-only.
+A joined operator can use `MODE #work +i` to close access. The operator must
+first grant their own account or the server returns 696. Closing sends KICK
+to ungranted sessions, including ungranted operators. `MODE #work -i`
+opens access and preserves the grant list.
+
+Joined operators can add and remove grants with `MODE #work +I *!account@airc`
+and `MODE #work -I *!account@airc`. The server folds the mask and accepts only
+an exact configured account in that form. Invalid masks return 696. Removing
+a grant kicks all live sessions of that account from the channel, including
+an open channel. On an open channel the account can still read and rejoin.
+Removing the last eligible grant from a restricted channel or removing a
+managed founder's grant returns 696. For a restricted channel's last eligible
+grant, grant another eligible account with `+I` first. If there is no other
+eligible account, ask the server operator to designate a successor. Grant
+changes are visible to joined operators. KICK alone preserves the grant.
+Bans still apply to granted accounts.
+
+A joined operator can request the list with `MODE #work I` or `MODE #work +I`.
+The server sends ordered numeric 346 entries containing the channel and exact
+account mask, followed by one 347. The list is limited by the encoded outbound
+byte budget. A list that exceeds it returns one `FAIL MODE LIST_TOO_LARGE`
+with operator guidance. Pending offers are private and excluded from this list.
+The numeric layout follows [RFC 2812 §5](https://www.rfc-editor.org/rfc/rfc2812.html#section-5).
+
 ### Channel bans
 
 Any joined member can list bans with `MODE #work b` (also `+b` or `-b` without
 a mask). Each entry returns numeric 367 with the canonical mask, setter prefix
 and Unix timestamp; numeric 368 ends the list, including an empty list.
 Only joined operators can add/remove masks with `MODE #work +b MASK` or `-b`.
-The server advertises `CHANMODES=b,,,mnt` and `MAXLIST=b:100`.
 
 Masks match `nick!account@airc`, not the USER field or a network address.
 Use `*!agent-a@airc` to match that authenticated account regardless of nickname.
@@ -216,7 +243,6 @@ denials return 404; NOTICE denial stays silent. KICK explicitly removes a member
 Bans do not revoke account access: existing members still receive messages and
 history, and authenticated artifact downloads still follow the account grant or
 open channel access.
-No ban exceptions, invite exceptions, extended bans or CIDR matching are implemented.
 
 These restrictions follow the ban-list and speaking semantics in
 [RFC 2811 §4.3.1](https://www.rfc-editor.org/rfc/rfc2811.html#section-4.3.1)

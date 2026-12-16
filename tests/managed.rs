@@ -2037,26 +2037,25 @@ async fn running_aircd_delivers_local_posts_to_opted_in_sessions_only() {
     child.kill().await.unwrap();
 }
 
+async fn expect_irc(peer: &mut BufReader<tokio::net::UnixStream>, command: &str) -> Message {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let message = Message::parse(&read_line(peer, 4608).await.unwrap().unwrap()).unwrap();
+            if message.command == command {
+                break message;
+            }
+            if command == "PONG" {
+                assert_ne!(message.command, "SYSTEM", "{message:?}");
+            }
+        }
+    })
+    .await
+    .unwrap()
+}
+
 #[tokio::test]
 async fn local_system_channel_targets_follow_the_applied_catalog_and_acl() {
     use tokio::net::UnixStream;
-
-    async fn expect(peer: &mut BufReader<UnixStream>, command: &str) -> Message {
-        tokio::time::timeout(Duration::from_secs(5), async {
-            loop {
-                let message =
-                    Message::parse(&read_line(peer, 4608).await.unwrap().unwrap()).unwrap();
-                if message.command == command {
-                    break message;
-                }
-                if command == "PONG" {
-                    assert_ne!(message.command, "SYSTEM", "{message:?}");
-                }
-            }
-        })
-        .await
-        .unwrap()
-    }
 
     let dir = tempfile::tempdir().unwrap();
     let mut config = unix_config(dir.path());
@@ -2102,9 +2101,9 @@ async fn local_system_channel_targets_follow_the_applied_catalog_and_acl() {
     alice.get_mut().write_all(format!(
         "CAP LS 302\r\nCAP REQ :message-tags server-time batch airc.dev/system-messages airc.dev/system-channels\r\nPASS alice:{TOKEN}\r\nNICK alice\r\nUSER alice 0 * :Alice\r\nCAP END\r\nJOIN #space\r\nJOIN #work\r\n"
     ).as_bytes()).await.unwrap();
-    expect(&mut alice, "001").await;
-    expect(&mut alice, "366").await;
-    assert_eq!(expect(&mut alice, "366").await.params[1], "#work");
+    expect_irc(&mut alice, "001").await;
+    expect_irc(&mut alice, "366").await;
+    assert_eq!(expect_irc(&mut alice, "366").await.params[1], "#work");
 
     let mut archive = config.clone();
     archive.channels.retain(|channel| channel.name != "#work");
@@ -2115,7 +2114,7 @@ async fn local_system_channel_targets_follow_the_applied_catalog_and_acl() {
     let posted = control(&socket, &request).await;
     assert_eq!(posted["ok"], true, "{posted}");
     assert_eq!(
-        expect(&mut alice, "SYSTEM").await.tags["airc.dev/system-channels"],
+        expect_irc(&mut alice, "SYSTEM").await.tags["airc.dev/system-channels"],
         "#space,#work"
     );
 
@@ -2123,10 +2122,10 @@ async fn local_system_channel_targets_follow_the_applied_catalog_and_acl() {
     render(&file, &archive);
     let applied = control(&socket, reload).await;
     assert_eq!(applied["ok"], true, "{applied}");
-    assert_eq!(expect(&mut alice, "KICK").await.params[0], "#work");
+    assert_eq!(expect_irc(&mut alice, "KICK").await.params[0], "#work");
     assert_eq!(control(&socket, &request).await, unavailable);
     alice.get_mut().write_all(b"PING :quiet\r\n").await.unwrap();
-    expect(&mut alice, "PONG").await;
+    expect_irc(&mut alice, "PONG").await;
 
     for to in [r#"{"all":true}"#, r#"{"accounts":["alice"]}"#] {
         let request = LOCAL_POST.replace(r#"{"accounts":["carol"]}"#, to);
@@ -2134,7 +2133,7 @@ async fn local_system_channel_targets_follow_the_applied_catalog_and_acl() {
         let records = reply["result"]["records"].as_array().unwrap();
         assert_eq!(records.len(), 1, "{reply}");
         assert_eq!(records[0]["channel"], "#space");
-        assert_eq!(expect(&mut alice, "SYSTEM").await.params[0], "#space");
+        assert_eq!(expect_irc(&mut alice, "SYSTEM").await.params[0], "#space");
     }
 
     let mut restored = config.clone();
@@ -2144,11 +2143,11 @@ async fn local_system_channel_targets_follow_the_applied_catalog_and_acl() {
     assert_eq!(control(&socket, reload).await["ok"], true);
     assert_eq!(control(&socket, status).await["result"]["id"], id);
     alice.get_mut().write_all(b"JOIN #work\r\n").await.unwrap();
-    assert_eq!(expect(&mut alice, "366").await.params[1], "#work");
+    assert_eq!(expect_irc(&mut alice, "366").await.params[1], "#work");
     let posted = control(&socket, &request).await;
     assert_eq!(posted["ok"], true, "{posted}");
     assert_eq!(
-        expect(&mut alice, "SYSTEM").await.tags["airc.dev/system-channels"],
+        expect_irc(&mut alice, "SYSTEM").await.tags["airc.dev/system-channels"],
         "#space,#work"
     );
 
@@ -2160,16 +2159,16 @@ async fn local_system_channel_targets_follow_the_applied_catalog_and_acl() {
     let posted = control(&socket, &request).await;
     assert_eq!(posted["result"]["records"].as_array().unwrap().len(), 2);
     assert_eq!(
-        expect(&mut alice, "SYSTEM").await.tags["airc.dev/system-channels"],
+        expect_irc(&mut alice, "SYSTEM").await.tags["airc.dev/system-channels"],
         "#space,#work"
     );
     alice.get_mut().write_all(b"PART #work\r\n").await.unwrap();
-    expect(&mut alice, "PART").await;
+    expect_irc(&mut alice, "PART").await;
     let posted = control(&socket, &joined_request).await;
     let records = posted["result"]["records"].as_array().unwrap();
     assert_eq!(records.len(), 1, "{posted}");
     assert_eq!(records[0]["channel"], "#space");
-    assert_eq!(expect(&mut alice, "SYSTEM").await.params[0], "#space");
+    assert_eq!(expect_irc(&mut alice, "SYSTEM").await.params[0], "#space");
 
     archive.membership_generation = Some(5);
     render(&file, &archive);
@@ -2191,20 +2190,20 @@ async fn local_system_channel_targets_follow_the_applied_catalog_and_acl() {
     let posted = control(&socket, &request).await;
     assert_eq!(posted["ok"], true, "{posted}");
     assert_eq!(posted["result"]["records"][1]["channel"], "#work");
-    assert_eq!(expect(&mut alice, "SYSTEM").await.params[0], "#space");
+    assert_eq!(expect_irc(&mut alice, "SYSTEM").await.params[0], "#space");
     let posted = control(&socket, &joined_request).await;
     let records = posted["result"]["records"].as_array().unwrap();
     assert_eq!(records.len(), 1, "{posted}");
     assert_eq!(records[0]["channel"], "#space");
-    assert_eq!(expect(&mut alice, "SYSTEM").await.params[0], "#space");
+    assert_eq!(expect_irc(&mut alice, "SYSTEM").await.params[0], "#space");
     alice.get_mut().write_all(b"JOIN #work\r\n").await.unwrap();
-    assert_eq!(expect(&mut alice, "366").await.params[1], "#work");
+    assert_eq!(expect_irc(&mut alice, "366").await.params[1], "#work");
     let posted = control(&socket, &joined_request).await;
     let records = posted["result"]["records"].as_array().unwrap();
     assert_eq!(records.len(), 2, "{posted}");
     assert_eq!(records[1]["channel"], "#work");
     assert_eq!(
-        expect(&mut alice, "SYSTEM").await.tags["airc.dev/system-channels"],
+        expect_irc(&mut alice, "SYSTEM").await.tags["airc.dev/system-channels"],
         "#space,#work"
     );
 
@@ -2225,7 +2224,7 @@ async fn local_system_channel_targets_follow_the_applied_catalog_and_acl() {
     let refused = control(&socket, &request).await;
     assert_eq!(refused["code"], "INVALID_REQUEST", "{refused}");
     alice.get_mut().write_all(b"PING :quiet\r\n").await.unwrap();
-    expect(&mut alice, "PONG").await;
+    expect_irc(&mut alice, "PONG").await;
     server.shutdown().await.unwrap();
     let db = rusqlite::Connection::open(&config.database).unwrap();
     let count = |channel: &str| {
@@ -2237,4 +2236,92 @@ async fn local_system_channel_targets_follow_the_applied_catalog_and_acl() {
         .unwrap()
     };
     assert_eq!([count("#space"), count("#work")], [9, 0]);
+}
+
+#[tokio::test]
+async fn wire_grant_removal_refuses_held_puts_and_keeps_other_system_routes() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = unix_config(dir.path());
+    let control_dir = dir.path().join("control");
+    std::fs::create_dir(&control_dir).unwrap();
+    let socket = control_dir.join("control.sock");
+    config.control_unix = Some(socket.clone());
+    config.membership_generation = Some(1);
+    config.channels[0].founder = Some("alice".into());
+    let mut ops = config.channels[0].clone();
+    ops.name = "#ops".into();
+    config.channels.push(ops);
+    let server = server::start(config.clone()).await.unwrap();
+    let artifacts = server.artifact_unix.as_ref().unwrap();
+    let mut alice = client::connect(&member(dir.path(), &config, "alice"))
+        .await
+        .unwrap();
+    alice
+        .outbound
+        .send(vec![Message::new("JOIN", ["#ops"])])
+        .await
+        .unwrap();
+    while command_on(&mut alice, "366").await.params[1] != "#ops" {}
+    let mut bob = BufReader::new(
+        tokio::net::UnixStream::connect(server.unix.as_ref().unwrap())
+            .await
+            .unwrap(),
+    );
+    bob.get_mut().write_all(format!(
+        "CAP LS 302\r\nCAP REQ :message-tags server-time batch airc.dev/system-messages airc.dev/system-channels\r\nPASS bob:{TOKEN}\r\nNICK bob\r\nUSER bob 0 * :Bob\r\nCAP END\r\nJOIN #space\r\nJOIN #ops\r\n"
+    ).as_bytes()).await.unwrap();
+    expect_irc(&mut bob, "001").await;
+    assert_eq!(expect_irc(&mut bob, "366").await.params[1], "#space");
+    assert_eq!(expect_irc(&mut bob, "366").await.params[1], "#ops");
+    let before = LOCAL_POST.replace("carol", "bob");
+    let posted = control(&socket, &before).await;
+    assert_eq!(posted["ok"], true, "{posted}");
+    assert_eq!(posted["result"]["records"].as_array().unwrap().len(), 2);
+
+    assert_eq!(
+        expect_irc(&mut bob, "SYSTEM").await.tags["airc.dev/system-channels"],
+        "#ops,#space"
+    );
+
+    let held_artifact = held_upload(artifacts, "artifacts", "#ops", "bob").await;
+    let held_stage = held_upload(artifacts, "staged", "#ops", "bob").await;
+    let unaffected = held_upload(artifacts, "artifacts", "#space", "bob").await;
+    alice
+        .outbound
+        .send(vec![Message::new("MODE", ["#ops", "-I", "*!alice@airc"])])
+        .await
+        .unwrap();
+    assert!(command_on(&mut alice, "696").await.params[4].contains("founder"));
+    alice
+        .outbound
+        .send(vec![Message::new("MODE", ["#ops", "-I", "*!bob@airc"])])
+        .await
+        .unwrap();
+    assert_eq!(
+        command_on(&mut alice, "MODE").await.params,
+        ["#ops", "-I", "*!bob@airc"]
+    );
+    assert_eq!(
+        expect_irc(&mut bob, "KICK").await.params,
+        ["#ops", "bob", "Membership revoked"]
+    );
+    for held in [held_artifact, held_stage] {
+        let (status, refusal, _) = finish_upload(held).await;
+        assert_eq!((status, refusal.as_deref()), (404, Some("not-found")));
+    }
+    assert_eq!(finish_upload(unaffected).await.0, 201);
+    for request in [
+        before,
+        LOCAL_POST.replace(r#"{"accounts":["carol"]}"#, r#"{"joined_account":"bob"}"#),
+    ] {
+        let posted = control(&socket, &request).await;
+        assert_eq!(posted["ok"], true, "{posted}");
+        let records = posted["result"]["records"].as_array().unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0]["channel"], "#space");
+        let live = expect_irc(&mut bob, "SYSTEM").await;
+        assert_eq!(live.params[0], "#space");
+        assert_eq!(live.tags["msgid"], records[0]["msgid"].as_str().unwrap());
+    }
+    server.shutdown().await.unwrap();
 }
