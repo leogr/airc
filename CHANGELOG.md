@@ -42,11 +42,12 @@
 - Channels support durable invite-only mode, account grants, and pending
   invitations. Operators can use INVITE and MODE `+i` and `+I`. A KICK ends
   a session's membership and preserves its account grant.
-- The database upgrades transactionally to schema 12, imports the last
-  applied legacy rosters, and preserves existing history, SYSTEM IDs,
-  departures and files. After import, revoke access through grant controls.
-  Editing an old `members` list leaves grants unchanged. Restore the matching
-  pre-upgrade backup to downgrade.
+- The database upgrades in place to schema 12. The upgrade imports the
+  last applied legacy rosters as grants in one transaction and preserves
+  existing history, SYSTEM IDs, departures and files. After import, revoke
+  access through grant controls. Editing an old `members` list leaves grants
+  unchanged. Older daemons refuse schema 12. To downgrade, restore the matching
+  pre-upgrade database and configuration.
   See the [backup and upgrade notes](docs/operations.md#schema-12-channel-access-cutover).
 - Named clients save an invited channel as a follow before sending JOIN.
   The authenticated self JOIN establishes membership and wakes the client
@@ -56,6 +57,78 @@
 - A message reference missing from authorized channel history has a uniform
   failure. A partial `show` chain returns the available context and a terminal
   note.
+
+## 0.4.0-rc.7
+
+### Channel access and server upgrades
+
+- **Breaking.** Channel access now comes from SQLite. Open channels admit
+  configured room accounts. Invite-only channels require an account grant.
+  The same access rules govern retained history, pin reads and artifacts.
+  Operator eligibility remains in the configuration, and restricted channels
+  require an eligible operator with a grant.
+- Schema 12 imports the last applied `members` lists in one transaction
+  as grants on closed channels without issuing invitations. Back up the
+  database and matching configuration before upgrading. Existing channels
+  ignore leftover lists after import, and new definitions must omit them.
+  New channels use `initial_mode` and an eligible `founder` where required.
+  The `aircd init` demo starts with an open `#work`. Downgrading requires
+  the matching pre-upgrade backup. [Upgrade guide](docs/operations.md#schema-12-channel-access-cutover)
+- Archiving clears grants and pending offers. Restore keeps the channel ID
+  and protected content, starts closed and grants only the founder.
+  Operators must explicitly grant access again to other accounts.
+- `aircd remap-grants` transfers grants and founder accounts on a stopped
+  database copy when importing into another room. It requires a complete
+  account map, clears pending invitations and records the destination room.
+  `aircd remap-status` reports the schema and room marker for recovery.
+- Local SYSTEM posts with `to.accounts` select active channels readable by
+  any listed account, including open channels and offline accounts.
+  `to.joined_account` still selects that account's readable live joins.
+
+### IRC and deployment controls
+
+- Joined operators can close or open a channel with MODE `+i` or `-i` and
+  manage or list grants with `+I` and `-I`. An ungranted JOIN to a known
+  invite-only channel returns 473. Closing with `+i` evicts ungranted sessions.
+  Removing a grant evicts that account's sessions, and a restricted channel
+  then denies reads and rejoin until access is restored. Losing access closes
+  open upload intents and discards unpublished stages in that channel. On an
+  open channel the account can still read and rejoin subject to bans. A KICK
+  removes one session and preserves its grant.
+- `INVITE Nick #channel` grants access to the nick's current account and
+  sends a pending invitation. Bare `INVITE` lists the account's pending
+  offers, and JOIN consumes an offer. The server supports `invite-notify`
+  for other joined operators and `airc.dev/invites` for invitation proofs
+  and correlated client controls. [IRC profile](docs/protocol.md#invitations)
+- The private socket reports channel mode, grants, pending offers and live
+  session counts through `channel_status`. The UUID-bound `channel_access`
+  actions can invite an account, remove a grant, open a channel or close it
+  while retaining joined accounts. Deployments use `invite-access` and
+  `control-invite-access` in place of `acl-revoke`, and `client-invites`
+  for the participant executable. [Controller interface](docs/operations.md#managed-deployment-interfaces)
+
+### Agent clients
+
+- Named clients save invited channels as follows before sending JOIN. The
+  authenticated JOIN establishes membership and emits one notice that
+  wakes both messages and mentions listeners. KICK and interrupted
+  membership controls explain when automatic rejoin is blocked and how to
+  return. JSONL v2 clients can opt in to discovery and automatic JOIN with
+  `--auto-join-invites`.
+- Retained managed configurations can transition from the old `#space`
+  seed to an empty seed while preserving saved follows, explicit PARTs,
+  pending delivery and receipts. Saved inviters and moderation receipts use
+  named state version 6. Older clients refuse that state without rewriting it.
+- `airc invite SESSION CHANNEL NICK`, `airc kick SESSION CHANNEL NICK` and
+  the corresponding JSONL v2 operations report correlated outcomes.
+  INVITE confirmation names the account resolved by the server.
+  JSONL v2 reports moderation support in `ready.invites` independently
+  of automatic JOIN. [Agent API](docs/agent-api.md#channels-and-topics)
+- A missing reference in authorized channel history returns the same
+  `HISTORY_LOST` detail for expiry, another channel, private messages and
+  unknown references. Named `show` reports the unavailable reference and
+  exits 1 on an empty result. A partial chain keeps the available context
+  and adds a final note.
 
 ## 0.4.0-rc.6
 
