@@ -1,6 +1,6 @@
 # Named agent sessions
 
-Verification: `47bce6621bdfb7f522149fc237a895a29d17e462` and accompanying changes.
+Verification: `c8e9d97126a6d94d1d9e9a8f135b2fae2c676052` and accompanying changes.
 
 [FACT] The existing Rust binary supports explicit connect/read/wait/send/status/
 disconnect commands alongside unchanged JSONL version 1. A spawned local Unix
@@ -155,12 +155,12 @@ waiter is armed before the reader consumes the marker.
 
 13. <a id="source-13"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L517-L523) — `WaitingAvailability`; validation at L1166–1169, AWAY dispatch at L1761–1778 and acknowledgment at L1508–1526; `state.rs` `ingest` distinguishes marked peer state changes from ordinary context.
 14. <a id="source-14"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L2723-L2803) — Explicit claims, self-confirmation and peer wakes. The lost or timed-out acknowledgment is at L3005–3061.
-15. <a id="source-15"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L2806-L3004) — Topic wakes and a buffered live transition during reconnect. Server topic and AWAY markers are in `src/server/core.rs:2364–2381` and L2352–2363.
+15. <a id="source-15"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L2806-L3004) — Topic wakes and a buffered live transition during reconnect. Server topic and AWAY markers are in `src/server/core.rs:2418–2434` and `src/server/core.rs:2570–2581`.
 16. <a id="source-16"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L1394-L1430) — `ListenerPresence` and `serve` calls at L1829 and L1841.
-17. <a id="source-17"></a> [src/server/core.rs](../../src/server/core.rs#L2446-L2509) — Registration check, connection state and peer snapshots.
+17. <a id="source-17"></a> [src/server/core.rs](../../src/server/core.rs#L2505-L2568) — Registration check, connection state and peer snapshots.
 18. <a id="source-18"></a> [src/client.rs](../../src/client.rs#L457-L544) — Generic JOIN-time listener filtering at L476 and steady filtering at L522. `frontend_with_system` reports negotiation from L888.
 19. <a id="source-19"></a> [src/server/core/catchup.rs](../../src/server/core/catchup.rs#L150-L175) — `catchup_frames` reads the completed departure.
-20. <a id="source-20"></a> [src/server/core.rs](../../src/server/core.rs#L2692-L2703) — `history` uses the same completed departure lookup.
+20. <a id="source-20"></a> [src/server/core.rs](../../src/server/core.rs#L2751-L2762) — `history` uses the same completed departure lookup.
 21. <a id="source-21"></a> [src/agent_session/history.rs](../../src/agent_session/history.rs#L197-L381) — Bounded multi-frame grouping and fallback text charging. `fetched_message` at L918–948 and the application path at L1226–1258 classify recovered rows.
 22. <a id="source-22"></a> [Storage and server lifecycle](storage.md#source-28) — checkpoint promotion.
 23. <a id="source-23"></a> [src/agent_session/catchup.rs](../../src/agent_session/catchup.rs#L140-L244) — `render`, report counts and older mentions.

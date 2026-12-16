@@ -24,7 +24,10 @@ Moderation controls speaking. Bans block matching joins and unprivileged
 speaking and persist across restart. Operators manage grants with exact
 account masks. Revoking a grant evicts that account's sessions and closes
 unfinished uploads for the channel. A kick removes a session and preserves
-its account's grant.
+its account's grant. An operator can invite a registered nickname's
+account. A pending invitation is a durable offer to join. JOIN and explicit
+departure consume the offer. An offline account can list its offers when it
+reconnects. [1](#source-1)
 Private-message policy is enforced across PRIVMSG, NOTICE, TAGMSG and their CTCP
 payloads. [1](#source-1)
 

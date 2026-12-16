@@ -285,17 +285,14 @@ impl Store {
                     account,
                     setter,
                     invited_by,
-                } => tx.execute(
-                    "INSERT INTO channel_invites(channel,account,set_by,set_at,pending,invited_by)
-                     VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(channel,account) DO NOTHING",
-                    params![
-                        key,
-                        account,
-                        setter,
-                        chrono::Utc::now().timestamp(),
-                        invited_by.is_some(),
-                        invited_by
-                    ],
+                    refresh_offer,
+                } => channel_access::write_grant(
+                    &tx,
+                    key,
+                    account,
+                    setter,
+                    invited_by,
+                    refresh_offer,
                 )?,
                 ChannelAccessChange::Revoke(account) => {
                     if managed
@@ -341,6 +338,40 @@ impl Store {
             }
             Ok(Some(updated))
         })();
+        Self::finish_access_change(tx, result)
+    }
+
+    pub(crate) fn pending_invites(&self, account: &str) -> Result<Vec<(String, Option<String>)>> {
+        channel_access::pending_invites(&self.db, account)
+    }
+
+    pub(crate) fn clear_pending_invite(
+        &mut self,
+        key: &str,
+        incarnation: &str,
+        account: &str,
+    ) -> Result<()> {
+        let tx = self.db.transaction()?;
+        let result = (|| {
+            FatalAccessState::check_identity(
+                key,
+                incarnation,
+                channel_lifecycle::status(&tx, key)?.as_ref(),
+            )?;
+            let changed = tx.execute(
+                "UPDATE channel_invites SET pending=0, invited_by=NULL
+                 WHERE account=?1 AND channel=?2 AND pending=1",
+                params![account, key],
+            )?;
+            Ok((changed != 0).then_some(()))
+        })();
+        Self::finish_access_change(tx, result).map(|_| ())
+    }
+
+    fn finish_access_change<T>(
+        tx: rusqlite::Transaction<'_>,
+        result: Result<Option<T>>,
+    ) -> Result<Option<T>> {
         if result.as_ref().is_ok_and(Option::is_some) {
             tx.commit().map_err(FatalAccessState::Commit)?;
         } else {

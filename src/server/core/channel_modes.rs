@@ -38,6 +38,7 @@ impl State {
             None,
             ChannelAccessChange::InviteOnly(enabled),
         )
+        .map(|_| ())
     }
 
     pub(super) fn set_invite_exception(
@@ -62,13 +63,15 @@ impl State {
             return Ok(());
         }
         if !adding {
-            return self.apply_access_mode(
-                id,
-                key,
-                name,
-                Some(&mask),
-                ChannelAccessChange::Revoke(&account),
-            );
+            return self
+                .apply_access_mode(
+                    id,
+                    key,
+                    name,
+                    Some(&mask),
+                    ChannelAccessChange::Revoke(&account),
+                )
+                .map(|_| ());
         }
         let mut sessions = self
             .clients
@@ -79,11 +82,9 @@ impl State {
             .peekable();
         let pending = sessions.peek().is_none()
             || sessions.any(|(session, _)| !self.channels[key].members.contains_key(session));
-        let source = &self.clients[&id];
-        let inviter =
-            pending.then(|| format!("{}({})", source.nick, source.account.as_deref().unwrap()));
+        let inviter = pending.then(|| self.inviter_snapshot(id));
         let setter = self.prefix(id);
-        self.apply_access_mode(
+        let changed = self.apply_access_mode(
             id,
             key,
             name,
@@ -92,8 +93,13 @@ impl State {
                 account: &account,
                 setter: &setter,
                 invited_by: inviter.as_deref(),
+                refresh_offer: false,
             },
-        )
+        )?;
+        if changed && let Some(inviter) = inviter.as_deref() {
+            self.notify_granted_sessions(id, key, &account, inviter);
+        }
+        Ok(())
     }
 
     fn apply_access_mode(
@@ -103,7 +109,7 @@ impl State {
         name: &str,
         mask: Option<&str>,
         change: ChannelAccessChange<'_>,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let mode = match change {
             ChannelAccessChange::InviteOnly(true) => "+i",
             ChannelAccessChange::InviteOnly(false) => "-i",
@@ -111,7 +117,7 @@ impl State {
             ChannelAccessChange::Revoke(_) => "-I",
         };
         match self.change_channel_access(key, change) {
-            Ok(false) => return Ok(()),
+            Ok(false) => return Ok(false),
             Err(error) => {
                 if let Some(refusal) = error.downcast_ref::<ChannelAccessRefusal>() {
                     self.numeric(
@@ -119,7 +125,7 @@ impl State {
                         "696",
                         &[name, &mode[1..], mask.unwrap_or("*"), &refusal.to_string()],
                     );
-                    return Ok(());
+                    return Ok(false);
                 }
                 return Err(error);
             }
@@ -133,7 +139,7 @@ impl State {
             .filter_map(|(&session, role)| (mask.is_none() || role.op).then_some(session))
             .collect::<Vec<_>>();
         self.broadcast(recipients, message);
-        Ok(())
+        Ok(true)
     }
 
     pub(super) fn change_channel_access(

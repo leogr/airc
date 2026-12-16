@@ -1,6 +1,6 @@
 # Storage, transport and server lifecycle
 
-Verification: `47bce6621bdfb7f522149fc237a895a29d17e462` and accompanying changes.
+Verification: `c8e9d97126a6d94d1d9e9a8f135b2fae2c676052` and accompanying changes.
 
 [FACT] Strict TOML configuration validates identifiers, account/channel references,
 resource limits and remote plaintext opt-ins before listeners start. Relative
@@ -39,7 +39,11 @@ A live mode or grant mutation checks the stored channel incarnation before
 changing rows. Closing removes open intents and stages for ungranted accounts.
 Revocation removes that account's offer, open intents and stages for the
 channel. Published files and receipts are retained. The actor updates its
-access snapshot and evicts sessions after commit. [39](#source-39) [40](#source-40)
+access snapshot and evicts sessions after commit. Nick invitations refresh
+the pending offer on an existing grant. Listing leaves the row intact.
+JOIN, PART, KICK and a 474 JOIN refusal clear the pending fields before
+their wire effects. [39](#source-39) [40](#source-40) [41](#source-41)
+[42](#source-42) [43](#source-43)
 The server activates reserved listener endpoints after the schema transaction
 commits. [2](#source-2) [4](#source-4)
 An append sets the UUID and timestamp, applies count and age pruning to unprotected rows and commits before broadcast. Expired
@@ -133,42 +137,45 @@ tests acquire the same guard when launching processes.
 
 1. <a id="source-1"></a> [src/config.rs](../../src/config.rs#L186-L444) — `load_with_digest` and `validate`; authentication/access at L447–461, token generation and private writes at L492–513.
 2. <a id="source-2"></a> [src/server/mod.rs](../../src/server/mod.rs#L297-L505) — `start`, `start_file` and `start_inner`. `RunningServer` is at L95–126 and `session` is at L519–593.
-3. <a id="source-3"></a> [src/server/core.rs](../../src/server/core.rs#L88-L884) — session roles, batch state, event handling, timeouts, pruning and output queues.
-4. <a id="source-4"></a> [src/store.rs](../../src/store.rs#L172-L483) — `open`, `change_channels`, schema ownership and `initialize_database`. `commit` is at L599–700, history selection and decoding at L860–908, and periodic pruning at L927–944.
+3. <a id="source-3"></a> [src/server/core.rs](../../src/server/core.rs#L92-L897) — session roles, batch state, event handling, timeouts, pruning and output queues.
+4. <a id="source-4"></a> [src/store.rs](../../src/store.rs#L172-L514) — `open`, `change_channels`, schema ownership and `initialize_database`. `commit` is at L630–731, history selection and decoding at L891–939, and periodic pruning at L958–975.
 5. <a id="source-5"></a> [src/server/core/uploads.rs](../../src/server/core/uploads.rs#L26-L324) — begin, PUT and resolve enforce upload and receipt permissions. PUT persists the artifact before broadcasting.
 6. <a id="source-6"></a> [src/transport.rs](../../src/transport.rs#L11-L107) — TLS acceptor and verified connection.
 7. <a id="source-7"></a> [src/server/http.rs](../../src/server/http.rs#L34-L486) — Routes, authentication, transfer limits. `dispatch` and `actor_failure` are at L384–434.
 8. <a id="source-8"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L1278-L1346) — Artifact ACL, moderation and size tests.
 9. <a id="source-9"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L1752-L1796) — Direct and proxied TLS trust and hostname rejection.
-10. <a id="source-10"></a> [src/server/core.rs](../../src/server/core.rs#L2927-L2990) — `slow_output_disconnects_only_that_client`.
+10. <a id="source-10"></a> [src/server/core.rs](../../src/server/core.rs#L2986-L3049) — `slow_output_disconnects_only_that_client`.
 11. <a id="source-11"></a> [src/bin/aircd.rs](../../src/bin/aircd.rs#L98-L179) — `init` private directory, credentials and configuration creation.
 12. <a id="source-12"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L2027-L2104) — Schema-1 migration retains history, topic/moderation and artifacts. Newer schema refusal preserves data.
-13. <a id="source-13"></a> [src/server/core.rs](../../src/server/core.rs#L140-L176) — Persisted channel and ban state loading.
-14. <a id="source-14"></a> [src/server/core.rs](../../src/server/core.rs#L2127-L2338) — Ban queries and persist-before-broadcast mode mutation.
+13. <a id="source-13"></a> [src/server/core.rs](../../src/server/core.rs#L144-L180) — Persisted channel and ban state loading.
+14. <a id="source-14"></a> [src/server/core.rs](../../src/server/core.rs#L2181-L2392) — Ban queries and persist-before-broadcast mode mutation.
 
-15. <a id="source-15"></a> [src/server/core.rs](../../src/server/core.rs#L845-L918) — Outgoing capability filtering. `relay` at L1464–1593 and the multiline input handlers strip or reject forged metadata. `tests/collaboration.rs:2678–2753` covers forgery and L3353–3441 covers atomic announcements and replay.
-16. <a id="source-16"></a> [src/store.rs](../../src/store.rs#L562-L847) — `publish`, `commit`, `sweep_staged`, `stage_upload`, `staged` and `published`. Schema 4 migration is in `open`.
-17. <a id="source-17"></a> [src/server/core.rs](../../src/server/core.rs#L1694-L1777) — Attachment publication checks, tag-count probe and `refuse_attachments`. `src/server/core/uploads.rs` checks staging permissions and calls the store. HTTP intake, refusal markers and lost PUT replies are at `src/server/http.rs:355–442`.
+15. <a id="source-15"></a> [src/server/core.rs](../../src/server/core.rs#L853-L886) — Capability and reserved-tag output filtering. `relay` at L1615–1743 and the multiline input handlers strip or reject forged metadata. `tests/collaboration.rs:2678–2753` covers forgery and L3409–3497 covers atomic announcements and replay.
+16. <a id="source-16"></a> [src/store.rs](../../src/store.rs#L593-L878) — `publish`, `commit`, `sweep_staged`, `stage_upload`, `staged` and `published`. Schema 4 migration is in `open`.
+17. <a id="source-17"></a> [src/server/core.rs](../../src/server/core.rs#L1748-L1831) — Attachment publication checks, tag-count probe and `refuse_attachments`. `src/server/core/uploads.rs` checks staging permissions and calls the store. HTTP intake, refusal markers and lost PUT replies are at `src/server/http.rs:355–442`.
 18. <a id="source-18"></a> [src/attachments.rs](../../src/attachments.rs#L1-L210) — tag grammar, bounded offsets, marker positions, reserved encoding, record summary and detail.
 19. <a id="source-19"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L3371-L4332) — Publication, refusals, multiline offsets, worst-case tag size, CLI staging and typed refusals.
-20. <a id="source-20"></a> [src/store.rs](../../src/store.rs#L977-L987) — `purge`, called by `open` and `change_channels` through the lifecycle transition.
-21. <a id="source-21"></a> [src/store.rs](../../src/store.rs#L1958-L2036) — Reopening schema 5 and count-before-age retention.
+20. <a id="source-20"></a> [src/store.rs](../../src/store.rs#L1008-L1018) — `purge`, called by `open` and `change_channels` through the lifecycle transition.
+21. <a id="source-21"></a> [src/store.rs](../../src/store.rs#L1989-L2067) — Reopening schema 5 and count-before-age retention.
 22. <a id="source-22"></a> [src/store/history.rs](../../src/store/history.rs#L6-L361) — ordinal backfill, insert trigger, `history_page`, reference resolution and indexed selection.
-23. <a id="source-23"></a> [src/server/core.rs](../../src/server/core.rs#L2616-L2832) — `history` and `history_targets` request paths.
+23. <a id="source-23"></a> [src/server/core.rs](../../src/server/core.rs#L2675-L2891) — `history` and `history_targets` request paths.
 24. <a id="source-24"></a> [src/store/pins.rs](../../src/store/pins.rs#L6-L27) — `install` and pin foreign keys.
 25. <a id="source-25"></a> [src/store/channel_lifecycle.rs](../../src/store/channel_lifecycle.rs#L10-L186) — `migrate`, `archive` and `apply` implement lifecycle and protected row retention.
-26. <a id="source-26"></a> [src/store.rs](../../src/store.rs#L1158-L1219) — Schema-6 reopen and interleaved ordinals regression.
+26. <a id="source-26"></a> [src/store.rs](../../src/store.rs#L1189-L1250) — Schema-6 reopen and interleaved ordinals regression.
 27. <a id="source-27"></a> [src/store/system.rs](../../src/store/system.rs#L9-L98) — migrations for SYSTEM rows and shared IDs, pruning by kind and atomic SYSTEM publication.
 28. <a id="source-28"></a> [src/store/catchup.rs](../../src/store/catchup.rs#L7-L141) — migrations, startup recovery, checkpoints and departure storage.
 29. <a id="source-29"></a> [src/server/core/catchup.rs](../../src/server/core/catchup.rs#L14-L125) — `CHECKPOINT_INTERVAL`, `record_last_departure`, `finalize_departures`, `checkpoint` and `checkpoint_departures`.
-30. <a id="source-30"></a> [src/server/core.rs](../../src/server/core.rs#L590-L646) — `close` and `shutdown`. `handle` at L648–811 handles timeouts and output overflow. `input` records the last input at L813–832. `disconnect` passes the disposition to departure recording at L943–974. `register` seeds the first checkpoint at L1158–1178.
+30. <a id="source-30"></a> [src/server/core.rs](../../src/server/core.rs#L594-L650) — `close` and `shutdown`. `handle` at L652–815 handles timeouts and output overflow. `input` records the last input at L817–840. `disconnect` passes the disposition to departure recording at L962–993. `register` seeds the first checkpoint at L1187–1207.
 31. <a id="source-31"></a> [src/store/catchup.rs](../../src/store/catchup.rs#L210-L224) — `finalize` upserts the exact or promoted departure and clears its checkpoint.
 32. <a id="source-32"></a> [src/server/mod.rs](../../src/server/mod.rs#L690-L706) — `socket_ownership_is_serialized_by_a_stable_lock`; shared `TEST_PROCESS_SPAWN` in `src/lib.rs:70`.
 33. <a id="source-33"></a> [src/server/core/catchup_tests.rs](../../src/server/core/catchup_tests.rs#L643-L656) — process-death parent acquires the guard for each child launch.
 34. <a id="source-34"></a> [src/agent_session/delivery.rs](../../src/agent_session/delivery.rs#L865-L876) — `shell_words_never_expand_split_or_execute` guards each shell invocation.
-35. <a id="source-35"></a> [src/server/core.rs](../../src/server/core.rs#L3242-L3274) — `catchup_write_timeout_keeps_messages_since_last_input_but_clean_close_does_not` covers the disconnect boundaries.
+35. <a id="source-35"></a> [src/server/core.rs](../../src/server/core.rs#L3354-L3386) — `catchup_write_timeout_keeps_messages_since_last_input_but_clean_close_does_not` covers the disconnect boundaries.
 36. <a id="source-36"></a> [Upload table migration](../../src/store/uploads.rs#L11-L43) — `migrate` and `identity`.
-37. <a id="source-37"></a> [Channel access storage](../../src/store/channel_access.rs#L19-L367) — schema, legacy import, grant initialization, founder reconciliation, pruning and validation.
-38. <a id="source-38"></a> [Offline grant remap](../../src/store/channel_access.rs#L365-L535) — private map intake, read-only status snapshot and remap transaction.
-39. <a id="source-39"></a> [Live access transaction](../../src/store.rs#L264-L349) — `change_channel_access` checks identity, enforces an eligible operator and commits access with upload cleanup.
-40. <a id="source-40"></a> [Access application](../../src/server/core/channel_modes.rs#L139-L184) — Updated access mirror, account-scoped eviction and cancellation of matching batches.
+37. <a id="source-37"></a> [Channel access storage](../../src/store/channel_access.rs#L19-L407) — schema, legacy import, grant initialization, founder reconciliation, pruning and validation.
+38. <a id="source-38"></a> [Offline grant remap](../../src/store/channel_access.rs#L405-L575) — private map intake, read-only status snapshot and remap transaction.
+39. <a id="source-39"></a> [Live access transaction](../../src/store.rs#L264-L380) — `change_channel_access` checks identity, enforces an eligible operator and commits access with upload cleanup.
+40. <a id="source-40"></a> [Access application](../../src/server/core/channel_modes.rs#L145-L190) — Updated access mirror, account-scoped eviction and cancellation of matching batches.
+41. <a id="source-41"></a> [Pending invitation SQL](../../src/store/channel_access.rs#L289-L326) — Grant insertion and offer refresh, active-channel scope and non-consuming listing.
+42. <a id="source-42"></a> [Pending invitation transaction](../../src/store.rs#L348-L380) — `clear_pending_invite` clears the offer after checking channel identity.
+43. <a id="source-43"></a> [Invitation consumption before JOIN](../../src/server/core.rs#L1424-L1439) — JOIN including 474. PART clears before departure at L1544–1566 and KICK at L2460–2479.

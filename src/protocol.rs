@@ -17,6 +17,24 @@ pub(crate) fn valid_read_id(value: &str) -> bool {
             .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
+pub(crate) const INVITES_CAP: &str = "airc.dev/invites";
+pub(crate) const INVITE_NOTIFY_CAP: &str = "invite-notify";
+pub(crate) const INVITED_BY_TAG: &str = "airc.dev/invited-by";
+pub(crate) const INVITE_ACCOUNT_TAG: &str = "airc.dev/invite-account";
+pub(crate) const CONTROL_ID_REQUEST: &str = "+airc.dev/control-id";
+pub(crate) const CONTROL_ID_REPLY: &str = "airc.dev/control-id";
+
+pub(crate) fn invites_enabled(caps: &std::collections::BTreeSet<String>) -> bool {
+    caps.contains(INVITES_CAP) && caps.contains("message-tags")
+}
+
+pub(crate) fn valid_control_id(value: &str) -> bool {
+    value.len() == 32
+        && value
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
 pub const MAX_LINE: usize = 4608;
 pub const MAX_TAGS: usize = 4096;
 /// Capability that lets an authenticated, unregistered connection learn that

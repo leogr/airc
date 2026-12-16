@@ -29,6 +29,7 @@ pub(crate) enum ChannelAccessChange<'a> {
         account: &'a str,
         setter: &'a str,
         invited_by: Option<&'a str>,
+        refresh_offer: bool,
     },
     Revoke(&'a str),
 }
@@ -283,6 +284,45 @@ pub(super) fn discard_ungranted_uploads(
         )?;
     }
     Ok(())
+}
+
+pub(super) fn write_grant(
+    tx: &Transaction<'_>,
+    key: &str,
+    account: &str,
+    setter: &str,
+    invited_by: Option<&str>,
+    refresh_offer: bool,
+) -> Result<usize> {
+    Ok(tx.execute(
+        "INSERT INTO channel_invites(channel,account,set_by,set_at,pending,invited_by)
+         VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(channel,account) DO UPDATE SET
+            pending=excluded.pending, invited_by=excluded.invited_by WHERE ?7",
+        params![
+            key,
+            account,
+            setter,
+            chrono::Utc::now().timestamp(),
+            invited_by.is_some(),
+            invited_by,
+            refresh_offer,
+        ],
+    )?)
+}
+
+pub(super) fn pending_invites(
+    db: &Connection,
+    account: &str,
+) -> Result<Vec<(String, Option<String>)>> {
+    let rows = db
+        .prepare(
+            "SELECT i.channel,i.invited_by FROM channel_invites i
+             JOIN channel_lifecycle l ON l.name=i.channel AND l.state='active'
+             WHERE i.account=?1 AND i.pending=1 ORDER BY i.channel",
+        )?
+        .query_map([account], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(rows)
 }
 
 fn canonical_account(account: &str) -> bool {

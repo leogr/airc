@@ -6273,3 +6273,6 @@ async fn listener_is_negotiated_shared_and_connection_local() {
 
 #[path = "collaboration/channel_modes.rs"]
 mod channel_modes;
+
+#[path = "collaboration/invites.rs"]
+mod invites;

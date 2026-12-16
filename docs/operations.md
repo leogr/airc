@@ -452,6 +452,12 @@ or `/mode #work -i` to allow every authenticated account to read and join,
 subject to bans on joining. A joined operator needs their own grant to close
 a channel this way.
 
+To grant access and send a fresh invitation to a live nickname,
+use `/invite Nick #work`. To grant an offline account, use the exact
+account mask with `+I`. An invitation lets its recipient join when channel
+access and bans permit. A successful JOIN consumes the pending offer,
+while the grant continues to apply on reconnect.
+
 Use `/mode #work +I` to list the grants. If the reply exceeds the configured
 budget, the server reports the required `limits.outbound_bytes` when that
 size is supported. For a list beyond the server maximum, an administrator can

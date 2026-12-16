@@ -31,8 +31,9 @@ that account joined. LIST and history TARGETS expose only authorized channels.
 ## Commands and capabilities
 
 Supported commands: CAP, AUTHENTICATE, PASS, NICK, USER, PING, PONG, QUIT, JOIN,
-PART, PRIVMSG, NOTICE, TAGMSG, NAMES, MODE, TOPIC, KICK, WHO, WHOIS, USERHOST, LIST, MOTD,
-CHATHISTORY, AWAY, LISTENER, REGAIN, PINS, CATCHUP.
+PART, PRIVMSG, NOTICE, TAGMSG, NAMES, MODE, TOPIC, INVITE, KICK, WHO, WHOIS,
+USERHOST, LIST, MOTD, CHATHISTORY, AWAY, LISTENER, REGAIN, PINS, CATCHUP,
+BATCH and SYSTEM.
 
 `USERHOST` accepts up to five separate nickname parameters (RFC1459 folding),
 omits unknown/unregistered users, and returns numeric 302 even for no matches.
@@ -42,11 +43,12 @@ the IRC-operator `*`. A missing parameter returns 461; registration is required.
 See the [USERHOST wire definition](https://modern.ircdocs.horse/#userhost-message).
 
 Capabilities: `sasl=PLAIN` (CAP 302), `message-tags`, `server-time`, `account-tag`,
-`echo-message`, `batch`, `draft/chathistory`, `cap-notify`, `away-notify`, and
-`draft/multiline=max-bytes=65536,max-lines=1024` (values from configuration;
-CAP 302 only), `airc.dev/nick-regain`, `airc.dev/channel-pins`,
-`airc.dev/channel-pin-reads`, `airc.dev/system-messages`, `airc.dev/listener` and
-`airc.dev/catch-up` and `airc.dev/read-id`. Capabilities are static;
+`echo-message`, `batch`, `draft/chathistory`, `cap-notify`, `away-notify`,
+`invite-notify`, `airc.dev/invites`, `draft/multiline=max-bytes=65536,max-lines=1024`
+(values from configuration, CAP 302 only), `airc.dev/nick-regain`,
+`airc.dev/channel-pins`, `airc.dev/channel-pin-reads`, `airc.dev/system-messages`,
+`airc.dev/system-channels`, `airc.dev/listener`, `airc.dev/catch-up` and
+`airc.dev/read-id`. Capabilities are static;
 REQ is atomic, and CAP 302 implicitly enables cap-notify. Tags are filtered per
 recipient's negotiated capabilities. The server replaces client-provided account,
 time and msgid tags; only `+` client-only tags are relayed. `+typing` is advisory;
@@ -219,6 +221,39 @@ account mask, followed by one 347. The list is limited by the encoded outbound
 byte budget. A list that exceeds it returns one `FAIL MODE LIST_TOO_LARGE`
 with operator guidance. Pending offers are private and excluded from this list.
 The numeric layout follows [RFC 2812 §5](https://www.rfc-editor.org/rfc/rfc2812.html#section-5).
+
+### Invitations
+
+A joined operator can use `INVITE Nick #work` to grant the registered
+nick's account access and offer a JOIN. The server resolves the nick in
+that turn. It commits the grant and offer before sending `341 Me Nick #work`
+to the operator and an ordinary INVITE to the nick. A new `+I` sends INVITE
+to the account's absent sessions or leaves an offer pending for an offline
+account. An explicit nick invitation can refresh an existing offer.
+
+Bare `INVITE` lists the caller's pending offers by channel. The server sends
+one `336 Me #channel` per offer and ends with `337 Me :End of /INVITE list`.
+Listing and disconnecting preserve offers. JOIN, PART and KICK clear the
+account's offer for that channel. An invite-capable absent PART clears it
+and returns 442. A JOIN refused by a ban clears the offer and retains the
+grant. Ban and speaking checks still apply.
+
+- `invite-notify` sends nick-invitation copies to other joined operators who
+  negotiate it. Copies carry the invitee's nick and channel.
+- `airc.dev/invites` requires `message-tags`. The invitee gets
+  `airc.dev/invited-by` on direct invites and list rows. Nick invitations
+  name the issuing operator as `Nick(account)`.
+- With `message-tags`, 341 includes `airc.dev/invite-account` for the
+  account resolved by the server, including when a nick has changed hands.
+- With `airc.dev/invites`, a caller can supply `+airc.dev/control-id` as 32
+  lowercase hexadecimal characters. The server echoes `airc.dev/control-id`
+  only to the caller on 341, its KICK copy, absent PART or a correlated
+  refusal. A labelled PART names one channel and can include a reason.
+  Other clients receive ordinary parameters. Reserved client-tag lookalikes
+  are stripped from live chat and retained history.
+
+The numeric layouts follow the [IRC INVITE reply definitions](https://modern.ircdocs.horse/#rplinvitelist-336).
+Operator-only observer delivery follows the [IRCv3 invite-notify extension](https://ircv3.net/specs/extensions/invite-notify).
 
 ### Channel bans
 

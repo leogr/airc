@@ -4,9 +4,10 @@ use crate::{
     config::Config,
     pins as pin_protocol,
     protocol::{
-        CATCH_UP, CATCH_UP_BEFORE, LISTENER_CAP, MAX_TAGS, Message, NICK_REGAIN, READ_ID_CAP,
+        CATCH_UP, CATCH_UP_BEFORE, CONTROL_ID_REPLY, INVITE_ACCOUNT_TAG, INVITE_NOTIFY_CAP,
+        INVITED_BY_TAG, INVITES_CAP, LISTENER_CAP, MAX_TAGS, Message, NICK_REGAIN, READ_ID_CAP,
         READ_ID_DEPENDENCIES, READ_ID_REPLY, READ_ID_REQUEST, STATE_CHANGE_TAG, fold,
-        valid_channel, valid_nick, valid_read_id,
+        invites_enabled, valid_channel, valid_control_id, valid_nick, valid_read_id,
     },
     store::{
         Ban, ChannelAccess, Departure, FatalAccessState, HistoryVisibility, Store, Trim, timestamp,
@@ -27,6 +28,7 @@ use tokio::sync::{mpsc, watch};
 
 mod catchup;
 mod channel_modes;
+mod invites;
 mod pins;
 mod system;
 mod uploads;
@@ -51,6 +53,8 @@ const CAPS: &[&str] = &[
     READ_ID_CAP,
     "cap-notify",
     "away-notify",
+    INVITE_NOTIFY_CAP,
+    INVITES_CAP,
     LISTENER_CAP,
     MULTILINE,
     NICK_REGAIN,
@@ -826,13 +830,17 @@ impl State {
             .requested_read_id(id, &message)
             .filter(|value| valid_read_id(value))
             .map(str::to_owned);
+        let control_id = self
+            .requested_invite_control_id(id, &message)
+            .filter(|value| valid_control_id(value))
+            .map(str::to_owned);
         if self.command(id, message).is_err() && self.fatal_error.is_none() {
-            self.read_numeric(
-                id,
-                "400",
-                &["Request could not be completed"],
-                read_id.as_deref(),
-            );
+            let params = &["Request could not be completed"];
+            if control_id.is_some() {
+                self.control_numeric(id, "400", params, control_id.as_deref());
+            } else {
+                self.read_numeric(id, "400", params, read_id.as_deref());
+            }
         }
     }
 
@@ -853,11 +861,16 @@ impl State {
                 "account" => c.caps.contains("account-tag"),
                 "batch" => c.caps.contains("batch"),
                 READ_ID_REPLY => c.caps.contains(READ_ID_CAP),
+                CONTROL_ID_REPLY | INVITED_BY_TAG => invites_enabled(&c.caps),
+                INVITE_ACCOUNT_TAG => c.caps.contains("message-tags"),
                 CATCH_UP_BEFORE => c.caps.contains(CATCH_UP) && c.caps.contains("batch"),
                 CONCAT => c.caps.contains(MULTILINE),
                 system_protocol::CHANNELS => system_protocol::channels_enabled(&c.caps),
                 pin_protocol::HISTORY_TAG | pin_protocol::SERVER_REQUEST => {
                     pin_protocol::enabled(&c.caps)
+                }
+                key if key.starts_with('+') => {
+                    invites::relayable_client_tag(key) && c.caps.contains("message-tags")
                 }
                 _ => c.caps.contains("message-tags"),
             });
@@ -905,17 +918,23 @@ impl State {
     }
 
     fn read_numeric(&mut self, id: u64, code: &str, params: &[&str], read_id: Option<&str>) {
+        let mut message = self.numeric_message(id, code, params);
+        attach_read_id(&mut message, read_id);
+        self.send(id, message);
+    }
+
+    fn numeric_message(&self, id: u64, code: &str, params: &[&str]) -> Message {
         let nick = self
             .clients
             .get(&id)
             .map(|c| c.nick.as_str())
             .filter(|n| !n.is_empty())
-            .unwrap_or("*")
-            .to_owned();
-        let mut p = vec![nick.as_str()];
-        p.extend(params);
-        self.read_reply(id, code, &p, read_id);
+            .unwrap_or("*");
+        let mut message = Message::new(code, std::iter::once(nick).chain(params.iter().copied()));
+        message.prefix = Some(self.config.server_name.clone());
+        message
     }
+
     fn fail(&mut self, id: u64, command: &str, code: &str, target: &str, reason: &str) {
         self.reply(id, "FAIL", &[command, code, target, reason]);
     }
@@ -990,6 +1009,10 @@ impl State {
             );
         }
         let p = &m.params;
+        let control_id = self.requested_invite_control_id(id, &m);
+        if !self.validate_invite_control(id, &m, control_id) {
+            return Ok(());
+        }
         let read_id = self.requested_read_id(id, &m);
         if read_id.is_some_and(|value| {
             !valid_read_id(value)
@@ -1014,7 +1037,12 @@ impl State {
         };
         if p.len() < required {
             if m.command != "NOTICE" {
-                self.read_numeric(id, "461", &[&m.command, "Not enough parameters"], read_id);
+                let params = &[m.command.as_str(), "Not enough parameters"];
+                if control_id.is_some() {
+                    self.control_numeric(id, "461", params, control_id);
+                } else {
+                    self.read_numeric(id, "461", params, read_id);
+                }
             }
             return Ok(());
         }
@@ -1061,19 +1089,20 @@ impl State {
             }
             "JOIN" => {
                 for name in p[0].split(',').take(128) {
-                    self.join(id, name, read_id);
+                    self.join(id, name, read_id)?;
                 }
             }
             "PART" => {
                 for name in p[0].split(',').take(128) {
-                    self.part(id, name);
+                    self.part(id, name, control_id)?;
                 }
             }
             "PRIVMSG" | "NOTICE" | "TAGMSG" => self.chat(id, m)?,
             "NAMES" => self.names(id, &p[0], read_id),
             "MODE" => self.mode(id, p)?,
             "TOPIC" => self.topic(id, p, read_id)?,
-            "KICK" => self.kick(id, p),
+            "KICK" => self.kick(id, p, control_id)?,
+            "INVITE" => self.invite(id, p, control_id)?,
             "CHATHISTORY" => self.history(id, p, read_id)?,
             "CATCHUP" => self.catchup(id, p),
             "PINS" => self.pins(id, &m),
@@ -1280,6 +1309,7 @@ impl State {
                         && !READ_ID_DEPENDENCIES
                             .iter()
                             .all(|dependency| caps.contains(*dependency)))
+                        || (caps.contains(INVITES_CAP) && !invites_enabled(&caps))
                         || (caps.contains(pin_protocol::CAP) && !pin_protocol::enabled(&caps))
                         || (caps.contains(pin_protocol::READ_CAP)
                             && !pin_protocol::read_enabled(&caps))
@@ -1375,7 +1405,7 @@ impl State {
         Ok(())
     }
 
-    fn join(&mut self, id: u64, name: &str, read_id: Option<&str>) {
+    fn join(&mut self, id: u64, name: &str, read_id: Option<&str>) -> Result<()> {
         let key = fold(name);
         let account = self.clients[&id].account.clone().unwrap();
         if !self.may_read(&account, &key) {
@@ -1385,15 +1415,16 @@ impl State {
                 ("403", "No accessible channel")
             };
             self.read_numeric(id, numeric, &[name, reason], read_id);
-            return;
+            return Ok(());
         }
         let c = &self.channels[&key];
         if c.members.contains_key(&id) {
-            return;
+            return Ok(());
         }
+        self.clear_pending_invite(id, &key)?;
         if self.banned(id, &key) {
             self.read_numeric(id, "474", &[name, "Cannot join channel (+b)"], read_id);
-            return;
+            return Ok(());
         }
         let op = self.eligible_operator(&account, &key);
         let c = self.channels.get_mut(&key).unwrap();
@@ -1421,6 +1452,7 @@ impl State {
             self.read_numeric(id, "332", &[&name, &topic], read_id);
         }
         self.names(id, &name, read_id);
+        Ok(())
     }
 
     fn member(&mut self, id: u64, name: &str) -> bool {
@@ -1486,31 +1518,52 @@ impl State {
             .is_some_and(|r| r.op || r.voice || (!c.moderated && !self.banned(id, channel)))
     }
     fn operator(&mut self, id: u64, name: &str) -> bool {
-        if !self.member(id, name) {
+        self.require_operator(id, name, None)
+    }
+
+    fn require_operator(&mut self, id: u64, name: &str, control_id: Option<&str>) -> bool {
+        let key = fold(name);
+        if !self.joined(id, &key) {
+            let name = if valid_channel(name) { name } else { "*" };
+            self.control_numeric(
+                id,
+                "442",
+                &[name, "You are not on that channel"],
+                control_id,
+            );
             return false;
         }
-        if self.channels[&fold(name)].members[&id].op {
+        if self.channels[&key].members[&id].op {
             true
         } else {
-            self.numeric(id, "482", &[name, "Channel operator required"]);
+            self.control_numeric(id, "482", &[name, "Channel operator required"], control_id);
             false
         }
     }
 
-    fn part(&mut self, id: u64, name: &str) {
-        if !self.member(id, name) {
-            return;
+    fn part(&mut self, id: u64, name: &str, control_id: Option<&str>) -> Result<()> {
+        let key = fold(name);
+        let joined = self.joined(id, &key);
+        if joined || (invites_enabled(&self.clients[&id].caps) && self.access.contains_key(&key)) {
+            self.clear_pending_invite(id, &key)?;
         }
-        let c = &self.channels[&fold(name)];
+        if !joined {
+            let name = if valid_channel(name) { name } else { "*" };
+            self.control_numeric(
+                id,
+                "442",
+                &[name, "You are not on that channel"],
+                control_id,
+            );
+            return Ok(());
+        }
+        let c = &self.channels[&key];
         let peers = c.members.keys().copied().collect::<Vec<_>>();
         let mut m = Message::new("PART", [&c.name]);
         m.prefix = Some(self.prefix(id));
         self.broadcast(peers, m);
-        self.channels
-            .get_mut(&fold(name))
-            .unwrap()
-            .members
-            .remove(&id);
+        self.channels.get_mut(&key).unwrap().members.remove(&id);
+        Ok(())
     }
 
     fn names(&mut self, id: u64, name: &str, read_id: Option<&str>) {
@@ -1572,8 +1625,9 @@ impl State {
             self.deny(id, batch, notice, "407", &["*", "One target per message"]);
             return Ok(());
         }
-        m.tags
-            .retain(|k, _| k.starts_with('+') && self.clients[&id].caps.contains("message-tags"));
+        m.tags.retain(|k, _| {
+            invites::relayable_client_tag(k) && self.clients[&id].caps.contains("message-tags")
+        });
         // Only a channel PRIVMSG can publish staged attachments.
         let attach = m.tags.remove(attachments::CLIENT_TAG);
         if attach.is_some() && m.command == "PRIVMSG" && !target.starts_with('#') {
@@ -1978,7 +2032,7 @@ impl State {
             return Ok(());
         }
         let mut tags = m.tags;
-        tags.retain(|key, _| key.starts_with('+'));
+        tags.retain(|key, _| invites::relayable_client_tag(key));
         self.clients.get_mut(&id).unwrap().batch = Some(OpenBatch {
             reference: reference.into(),
             target: m.params[2].clone(),
@@ -2381,44 +2435,49 @@ impl State {
         Ok(())
     }
 
-    fn kick(&mut self, id: u64, p: &[String]) {
-        if p.len() < 2 {
-            self.numeric(id, "461", &["KICK", "Missing nickname"]);
-            return;
+    fn kick(&mut self, id: u64, p: &[String], control_id: Option<&str>) -> Result<()> {
+        let [channel, nick, ..] = p else {
+            self.control_numeric(id, "461", &["KICK", "Missing nickname"], control_id);
+            return Ok(());
+        };
+        if !self.require_operator(id, channel, control_id) {
+            return Ok(());
         }
-        if !self.operator(id, &p[0]) {
-            return;
-        }
-        let key = fold(&p[0]);
+        let key = fold(channel);
         let target = self
-            .clients
-            .iter()
-            .find(|(_, c)| fold(&c.nick) == fold(&p[1]))
-            .map(|(id, _)| *id);
-        if let Some(target) =
-            target.filter(|target| self.channels[&key].members.contains_key(target))
-        {
-            let mut m = Message::new(
-                "KICK",
-                [
-                    &self.channels[&key].name,
-                    &self.clients[&target].nick,
-                    "Removed by channel operator",
-                ],
+            .registered_nick(nick)
+            .filter(|target| self.joined(*target, &key));
+        let Some(target) = target else {
+            let nick = if valid_nick(nick) { nick } else { "*" };
+            self.control_numeric(
+                id,
+                "441",
+                &[nick, channel, "User not in channel"],
+                control_id,
             );
-            m.prefix = Some(self.prefix(id));
-            self.broadcast(
-                self.channels[&key]
-                    .members
-                    .keys()
-                    .copied()
-                    .collect::<Vec<_>>(),
-                m,
-            );
-            self.channels.get_mut(&key).unwrap().members.remove(&target);
-        } else {
-            self.numeric(id, "441", &[&p[1], &p[0], "User not in channel"]);
-        }
+            return Ok(());
+        };
+        self.clear_pending_invite(target, &key)?;
+        let mut message = Message::new(
+            "KICK",
+            [
+                &self.channels[&key].name,
+                &self.clients[&target].nick,
+                "Removed by channel operator",
+            ],
+        );
+        message.prefix = Some(self.prefix(id));
+        let peers = self.channels[&key]
+            .members
+            .keys()
+            .copied()
+            .filter(|&peer| peer != id)
+            .collect::<Vec<_>>();
+        self.broadcast(peers, message.clone());
+        invites::attach_control_id(&mut message, control_id);
+        self.send(id, message);
+        self.channels.get_mut(&key).unwrap().members.remove(&target);
+        Ok(())
     }
 
     fn away(&mut self, id: u64, reason: Option<&str>) {
@@ -3064,6 +3123,59 @@ mod tests {
         assert_eq!(reply.command, "400");
         assert_eq!(reply.tags[READ_ID_REPLY], "0000000000000001");
         assert!(wire.try_recv().is_err());
+    }
+
+    #[test]
+    fn history_suppresses_reserved_invitation_lookalikes_from_older_rows() {
+        let directory = tempfile::tempdir().unwrap();
+        let config = Arc::new(batch_config(directory.path()));
+        let mut archived = Message::parse(
+            "@+airc.dev/invited-by=Fake(fake);+airc.dev/invite-account=fake;+airc.dev/control-id=forged;+example=kept :alice!alice@airc PRIVMSG #work :saved before invitations",
+        )
+        .unwrap();
+        {
+            let mut store = Store::open(&config).unwrap();
+            store.append("#work", &mut archived, None).unwrap();
+        }
+
+        let store = Store::open(&config).unwrap();
+        let mut state = State::new(config, store).unwrap();
+        let (out, mut wire) = mpsc::channel(64);
+        let (kill, _status) = watch::channel(false);
+        state.handle(Event::Connect {
+            id: 1,
+            out,
+            queued: Arc::default(),
+            kill,
+        });
+        for line in [
+            "CAP REQ :message-tags batch draft/chathistory airc.dev/invites",
+            "PASS alice:test",
+            "NICK alice",
+            "USER alice 0 * :x",
+            "CAP END",
+            "JOIN #work",
+            "CHATHISTORY LATEST #work * 1",
+        ] {
+            state.handle(Event::Message(1, Message::parse(line).unwrap()));
+        }
+        let stored_line = drain(&mut wire)
+            .lines()
+            .map(|line| Message::parse(line).unwrap())
+            .find(|message| message.command == "PRIVMSG")
+            .unwrap();
+        assert_eq!(stored_line.params, archived.params);
+        assert_eq!(stored_line.tags["msgid"], archived.tags["msgid"]);
+        assert_eq!(stored_line.tags["+example"], "kept");
+        assert!(stored_line.tags.contains_key("batch"));
+        for key in [
+            "+airc.dev/invited-by",
+            "+airc.dev/invite-account",
+            "+airc.dev/control-id",
+        ] {
+            assert!(archived.tags.contains_key(key));
+            assert!(!stored_line.tags.contains_key(key));
+        }
     }
 
     #[test]
