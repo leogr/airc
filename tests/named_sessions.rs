@@ -3420,19 +3420,19 @@ async fn kick_quarantines_the_channel_until_an_explicit_join() {
     let mut events = String::new();
     for _ in 0..20 {
         events.push_str(&f.ok(&["read", "trial", "--wait", "1"]).await);
-        if events.contains("removed by KICK") {
+        if events.contains("! Removed from #work by an operator.") {
             break;
         }
     }
     assert!(
-        events.contains("#work: removed by KICK; follow preference kept"),
+        events.contains("! Removed from #work by an operator. You won't rejoin it automatically: run airc join to return, or airc part to stop following it. A new invitation also brings you back."),
         "{events}"
     );
     let status = f.ok(&["status", "trial"]).await;
     assert!(
         status.contains("channel #work: followed; absent; refused KICK")
             && status.contains(
-                "quarantined: removed by KICK from human!human@airc: Removed by channel operator"
+                "won't rejoin automatically: removed by KICK from human!human@airc: Removed by channel operator"
             ),
         "{status}"
     );
@@ -3441,7 +3441,8 @@ async fn kick_quarantines_the_channel_until_an_explicit_join() {
     f.connect(&server).await;
     let status = f.ok(&["status", "trial"]).await;
     assert!(
-        status.contains("channel #work: followed; absent") && status.contains("quarantined"),
+        status.contains("channel #work: followed; absent")
+            && status.contains("won't rejoin automatically"),
         "{status}"
     );
     assert!(
@@ -3451,7 +3452,8 @@ async fn kick_quarantines_the_channel_until_an_explicit_join() {
     );
     let status = f.ok(&["status", "trial"]).await;
     assert!(
-        status.contains("channel #work: followed; joined") && !status.contains("quarantined"),
+        status.contains("channel #work: followed; joined")
+            && !status.contains("won't rejoin automatically"),
         "{status}"
     );
     f.ok(&["disconnect", "trial"]).await;
@@ -3503,7 +3505,7 @@ async fn unconfirmed_part_is_uncertain_quarantined_and_never_replayed() {
     let status = f.ok(&["status", "trial"]).await;
     assert!(
         status.contains("channel #work: not followed; absent")
-            && status.contains("quarantined: interrupted part control")
+            && status.contains("won't rejoin automatically: interrupted part control")
             && status.contains("uncertain"),
         "{status}"
     );
@@ -3513,7 +3515,11 @@ async fn unconfirmed_part_is_uncertain_quarantined_and_never_replayed() {
             .await
             .starts_with("already absent from #work")
     );
-    assert!(!f.ok(&["status", "trial"]).await.contains("quarantined"));
+    assert!(
+        !f.ok(&["status", "trial"])
+            .await
+            .contains("won't rejoin automatically")
+    );
     f.ok(&["disconnect", "trial"]).await;
     server.shutdown().await.unwrap();
 }
@@ -5342,11 +5348,14 @@ async fn urgent_events_and_retention_pressure_bypass_only_the_receipt_hold() {
         || contents(out.clone()),
         |s| {
             let batches = batches(s);
-            batches.len() == 3 && batches[2].contains("removed by KICK")
+            batches.len() == 3 && batches[2].contains("! Removed from #work by an operator.")
         },
     )
     .await;
-    assert!(batches(&all)[2].contains("removed by KICK"), "{all}");
+    assert!(
+        batches(&all)[2].contains("! Removed from #work by an operator."),
+        "{all}"
+    );
     let ledger = f
         .ok_in("read ledger after urgent release", &["deliveries", "trial"])
         .await;

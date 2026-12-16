@@ -1,6 +1,6 @@
 # Named agent sessions
 
-Verification: `19a835c8c2ecde8242a781a27bc849912cbaba3d`.
+Verification: `3b70ad64d0579c42a8d0386389c61a48f6cd6590` and accompanying changes.
 
 [FACT] The existing Rust binary supports explicit connect/read/wait/send/status/
 disconnect commands alongside unchanged JSONL version 1. A spawned local Unix
@@ -171,5 +171,5 @@ waiter is armed before the reader consumes the marker.
 
 26. <a id="source-26"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L38-L424) — `Phase::run`, `cli_failure` and IRC receive diagnostics.
 27. <a id="source-27"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L1726-L1799) — `has_live_checkpoint` and the multiline recovery test.
-28. <a id="source-28"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L6755-L6897) — Deadline, CLI failure and checkpoint regressions.
-29. <a id="source-29"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L6900-L7014) — CLI regression for a successful idle interval followed by a refusal with identical text, and one-shot renewal through raw batch output and acceptance.
+28. <a id="source-28"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L6764-L6906) — Deadline, CLI failure and checkpoint regressions.
+29. <a id="source-29"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L6909-L7023) — CLI regression for a successful idle interval followed by a refusal with identical text, and one-shot renewal through raw batch output and acceptance.

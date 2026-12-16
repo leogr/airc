@@ -1,6 +1,6 @@
 # Named delivery receipts
 
-Verification: `19a835c8c2ecde8242a781a27bc849912cbaba3d`.
+Verification: `3b70ad64d0579c42a8d0386389c61a48f6cd6590` and accompanying changes.
 
 [FACT] `subscribe --receipt-timeout S --receipt-scope UUID` is opt-in: 0, the
 default, disables it; enabled values are 1–3600 seconds and at least
@@ -104,8 +104,8 @@ The ignored measurement uses fixed spacing. Both comparisons use mocks.
 7. <a id="source-7"></a> [src/agent_session/attention.rs](../../src/agent_session/attention.rs#L370-L381) — shared `high_water`, used by `readiness` at L386–480.
 8. <a id="source-8"></a> [src/lib.rs](../../src/lib.rs#L18-L56) — `FEATURES`.
 9. <a id="source-9"></a> [src/agent_session/state.rs](../../src/agent_session/state.rs#L3818-L4199) — Receipt unit tests, including upgrade at L4153 and pressure at L4186. `delivery.rs` tests start at L780 and L858.
-10. <a id="source-10"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L4712-L5570) — helpers that run the printed command, hold, expiry, bypass, early-report, failed-save and IPC regressions; later ones at L5990–6500.
-11. <a id="source-11"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L5572-L5997) — `replay` counting harness with drain mode, `receipt_credit_reduces_records_queued_for_a_busy_receiver` and the ignored `receipt_measurement_matrix`.
-12. <a id="source-12"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L5111-L5270) — `app_server_subscription_survives_receipt_expiry` covers a fresh mention and uncertain response controls.
+10. <a id="source-10"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L4718-L5579) — helpers that run the printed command, hold, expiry, bypass, early-report, failed-save and IPC regressions; later ones at L5999–6509.
+11. <a id="source-11"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L5581-L6006) — `replay` counting harness with drain mode, `receipt_credit_reduces_records_queued_for_a_busy_receiver` and the ignored `receipt_measurement_matrix`.
+12. <a id="source-12"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L5117-L5276) — `app_server_subscription_survives_receipt_expiry` covers a fresh mention and uncertain response controls.
 13. <a id="source-13"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L1431-L1446) — `finish_worker` skips the final write after a state save error. See `Operation::Accept` at L1756–1773 and `failed_accept_save_is_not_replayed_at_writable_shutdown` at L2269–2368. `src/agent_session/storage.rs:102–129` marks save errors and publishes by rename.
 14. <a id="source-14"></a> [src/agent_session/state.rs](../../src/agent_session/state.rs#L214-L251) — `validate` checks supported versions and feature minimums. `ingest_recovery_row` at L451–461 and `record_catchup` at L483–487 require at least 5 for quiet recovery and catch-up. `prepare_delivery` at L1191–1196 requires at least 4. `upgrade` at L1501–1528 preserves higher versions. Saved inviters and moderation controls require version 6 in `stage_invite` at L1618–1629 and `begin_control` at L1829–1838, respectively.

@@ -1750,7 +1750,7 @@ impl State {
             }
             Change::Kicked(channel) => notices.push(Notice {
                 critical: true,
-                text: format!("{channel}: removed by KICK; follow preference kept; quarantined until an explicit airc join or part or a new invitation"),
+                text: format!("Removed from {channel} by an operator. You won't rejoin it automatically: run airc join to return, or airc part to stop following it. A new invitation also brings you back."),
             }),
             Change::None => {}
         }
@@ -3084,7 +3084,7 @@ mod tests {
             assert_eq!(reopened.startup_channels().len(), count);
             if count == 127 {
                 assert!(
-                    status.contains("quarantined: interrupted part control"),
+                    status.contains("won't rejoin automatically: interrupted part control"),
                     "{status}"
                 );
                 assert!(
@@ -3094,7 +3094,7 @@ mod tests {
                     "{status}"
                 );
             } else {
-                assert!(!status.contains("quarantined"), "{status}");
+                assert!(!status.contains("won't rejoin automatically"), "{status}");
             }
         }
     }
@@ -3125,7 +3125,7 @@ mod tests {
             saved
                 .events
                 .iter()
-                .any(|e| e.text.contains("removed by KICK"))
+                .any(|e| e.text.starts_with("! Removed from #work by an operator."))
         );
         assert!(saved.startup_channels().is_empty());
         saved.validate().unwrap();

@@ -1,6 +1,6 @@
 # Shared message references
 
-Verification: `19a835c8c2ecde8242a781a27bc849912cbaba3d`.
+Verification: `3b70ad64d0579c42a8d0386389c61a48f6cd6590` and accompanying changes.
 
 [FACT] A canonical (lowercase, hyphenated) UUID msgid has one shared reference:
 `m:` plus the unpadded base64url encoding of its 16 bytes in display order, 24
@@ -76,8 +76,8 @@ retained and one fetched from server history; and refuse `@N` arguments.
 4. <a id="source-4"></a> [Delivery hint](../../src/agent_session/delivery.rs#L612-L618) — `record_reference` offers only shareable references. `prepare_delivery` chooses between a show hint and a read hint at `src/agent_session/state.rs:1143–1158`.
 5. <a id="source-5"></a> [Shared vectors](../../tests/data/message-references.json#L1-L53) — valid, invalid, uncompactable and opaque entries.
 6. <a id="source-6"></a> [State and argument tests](../../src/agent_session/state.rs#L2115-L2696) — shared headers and send outcomes, saved-number records, byte-preserved pending batches, combined receipt-hold restore. The CLI refusal test is at `src/agent_session/mod.rs:2792`.
-7. <a id="source-7"></a> [Named-session tests](../../tests/named_sessions.rs#L427-L534) — send/reply refusal and confirmation; two-client test at L4016–4093 and show chain at L4096–4173.
+7. <a id="source-7"></a> [Named-session tests](../../tests/named_sessions.rs#L427-L534) — send/reply refusal and confirmation; two-client test at L4022–4099 and show chain at L4102–4179.
 8. <a id="source-8"></a> [Saved-state version transitions](delivery-receipts.md#source-14).
 9. <a id="source-9"></a> [Store anchor lookup](../../src/store/history.rs#L95-L150) — Typed miss within the authorized channel and retention window. The actor matches it at `src/server/core.rs:2709–2727`.
 10. <a id="source-10"></a> [Show result handling](../../src/agent_session/mod.rs#L1945-L1992) — Typed lookup error and terminal note. The private parent path is at L459–473.
-11. <a id="source-11"></a> [Show gap and cursor regressions](../../tests/named_sessions.rs#L4096-L4284) — Unknown, expired and wrong-channel references, partial chain and cursor neutrality. The private ancestor test is at `src/agent_session/mod.rs:2830–2873`.
+11. <a id="source-11"></a> [Show gap and cursor regressions](../../tests/named_sessions.rs#L4102-L4290) — Unknown, expired and wrong-channel references, partial chain and cursor neutrality. The private ancestor test is at `src/agent_session/mod.rs:2830–2873`.

@@ -389,7 +389,7 @@ impl Channels {
             ensure!(
                 q.reason.len() <= MAX_REASON
                     && q.operation_id.as_deref().is_none_or(valid_operation_id),
-                "invalid channel quarantine"
+                "invalid saved state for a channel blocked from automatic rejoin"
             );
         }
         for (k, t) in &self.topics {
@@ -627,9 +627,11 @@ impl Channels {
             "operation_id={id} {} {channel}: {why}; outcome uncertain, nothing was retried{}",
             kind_name(kind),
             if quarantined {
-                "; the channel is quarantined until an explicit airc join or part or a new invitation"
+                format!(
+                    ". You won't rejoin {channel} automatically: run airc join or airc part, or wait for a new invitation."
+                )
             } else {
-                ""
+                String::new()
             }
         ))
     }
@@ -1590,7 +1592,10 @@ impl Channels {
                 ));
             }
             if let Some(q) = self.quarantine.get(&key) {
-                line.push_str(&format!("; quarantined: {}", safe(&q.reason)));
+                line.push_str(&format!(
+                    "; won't rejoin automatically: {}",
+                    safe(&q.reason)
+                ));
                 if let Some(id) = &q.operation_id {
                     line.push_str(&format!(" (operation_id={id})"));
                 }
@@ -2149,9 +2154,11 @@ mod tests {
         let notice = c
             .interrupt("connection ended before confirmation", "Alice")
             .unwrap();
-        assert!(
-            notice.contains(B) && notice.contains("quarantined"),
-            "{notice}"
+        assert_eq!(
+            notice,
+            format!(
+                "operation_id={B} part #work: connection ended before confirmation; outcome uncertain, nothing was retried. You won't rejoin #work automatically: run airc join or airc part, or wait for a new invitation."
+            )
         );
         assert_eq!(c.presence("#work"), Presence::Unknown);
         let (ok, text) = done(&mut c, request(&"4".repeat(32), Kind::Join, "#work", None));

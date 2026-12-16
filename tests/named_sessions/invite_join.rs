@@ -591,7 +591,7 @@ async fn a_crash_during_invited_departure_quarantines_the_part() {
     f.connect(&server).await;
     let status = f.ok(&["status", "trial"]).await;
     assert!(
-        status.contains("quarantined") && !status.contains("followed; joined"),
+        status.contains("won't rejoin automatically") && !status.contains("followed; joined"),
         "{status}"
     );
     invite(&mut human).await;
@@ -636,7 +636,7 @@ async fn named_discovers_offline_invites_and_respects_part_until_a_fresh_offer()
         .unwrap();
     eventually(
         || f.ok(&["status", "trial"]),
-        |s| s.contains("quarantined") && s.contains("followed; absent"),
+        |s| s.contains("won't rejoin automatically") && s.contains("followed; absent"),
     )
     .await;
     invite(&mut human).await;
@@ -1076,7 +1076,8 @@ async fn moderation_named_binds_grantee_and_saves_self_kick_before_reply() {
     f.connect(&server).await;
     let status = f.ok(&["status", "trial"]).await;
     assert!(
-        status.contains("channel #work: followed; absent") && status.contains("quarantined"),
+        status.contains("channel #work: followed; absent")
+            && status.contains("won't rejoin automatically"),
         "{status}"
     );
     f.ok(&["disconnect", "trial"]).await;
@@ -1126,7 +1127,8 @@ async fn moderation_named_lost_confirmation_keeps_the_bound_uncertain_receipt() 
         "{status}"
     );
     assert!(
-        status.contains("channel #work: followed; joined") && !status.contains("quarantined"),
+        status.contains("channel #work: followed; joined")
+            && !status.contains("won't rejoin automatically"),
         "{status}"
     );
     f.ok(&["disconnect", "trial"]).await;
@@ -1505,7 +1507,7 @@ async fn startup_departure_and_refusal_survive_a_later_connection_failure() {
                     .any(|line| line.starts_with("channel #extra: followed; absent")),
                 "{status}"
             );
-            assert!(status.contains("quarantined"), "{status}");
+            assert!(status.contains("won't rejoin automatically"), "{status}");
             let read = f.ok(&["read", "trial"]).await;
             assert_eq!(
                 read.matches("! joined #extra (invited by human(human))")

@@ -1,6 +1,6 @@
 # Agent invitation handling
 
-Verification: `c57c20bcf60b3a32e0d44a4baaea333f529d5f95` and accompanying changes.
+Verification: `3b70ad64d0579c42a8d0386389c61a48f6cd6590` and accompanying changes.
 
 [FACT] Named clients negotiate `airc.dev/invites` when the server also offers
 `message-tags`. JSONL v2 reports that negotiated capability in `ready.invites`.
@@ -78,13 +78,13 @@ checkpoints during a departure save. [9](#source-9) [10](#source-10) [13](#sourc
 4. <a id="source-4"></a> [src/agent_session/history.rs](../../src/agent_session/history.rs#L1051-L1299) — Discovery, bounded JOIN, immediate startup saves and recovery channel progress.
 5. <a id="source-5"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L1350-L1402) — Save before the initial JOINs. `serve` saves after processing live events at L1582–1648, and before sending a live JOIN at L2086–2112.
 6. <a id="source-6"></a> [src/agent_session/state.rs](../../src/agent_session/state.rs#L1546-L1814) — Durable annotation, confirmation, refusal, history and state changes. The 16 MiB limit and atomic publication are at `src/agent_session/storage.rs:12,102–123`.
-7. <a id="source-7"></a> [src/agent_session/channels.rs](../../src/agent_session/channels.rs#L1122-L1480) — Control admission, capacity refusal and private reply matching. `tracked_keys` and `next_invite` are at L481–509.
+7. <a id="source-7"></a> [src/agent_session/channels.rs](../../src/agent_session/channels.rs#L1124-L1482) — Control admission, capacity refusal and private reply matching. `tracked_keys` and `next_invite` are at L481–509.
 8. <a id="source-8"></a> [src/client/stream_invites.rs](../../src/client/stream_invites.rs#L11-L417) — Live membership, departure serialization and JSONL results.
-9. <a id="source-9"></a> [tests/named_sessions/invite_join.rs](../../tests/named_sessions/invite_join.rs#L259-L1727) — Named socket fault cases and opted-in versus passive stream tests.
+9. <a id="source-9"></a> [tests/named_sessions/invite_join.rs](../../tests/named_sessions/invite_join.rs#L259-L1729) — Named socket fault cases and opted-in versus passive stream tests.
 10. <a id="source-10"></a> [tests/named_sessions/retained_seed.rs](../../tests/named_sessions/retained_seed.rs#L45-L260) — Retained state, pending batch equality and later invitation.
 11. <a id="source-11"></a> [IRCv3 message tags](https://ircv3.net/specs/extensions/message-tags#format) — Tag format and duplicate-key handling.
 12. <a id="source-12"></a> [src/server/core.rs](../../src/server/core.rs#L1531-L1553) — Clears the pending offer before returning 442.
 13. <a id="source-13"></a> [src/agent_session/state.rs](../../src/agent_session/state.rs#L2940-L3196) — Capacity, cancellation, reopen and recovery-checkpoint unit tests.
 14. <a id="source-14"></a> [src/client/invites.rs](../../src/client/invites.rs#L278-L372) — Moderation request construction and scoped reply matching.
-15. <a id="source-15"></a> [src/agent_session/channels.rs](../../src/agent_session/channels.rs#L1122-L1419) — Durable named control binding and settlement.
+15. <a id="source-15"></a> [src/agent_session/channels.rs](../../src/agent_session/channels.rs#L1124-L1421) — Durable named control binding and settlement.
 16. <a id="source-16"></a> [src/client.rs](../../src/client.rs#L1497-L1854) — Input framing, artifact admission and close reporting in `run_frontend_v2`.

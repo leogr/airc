@@ -19,7 +19,7 @@
 | `airc away NAME REASON` | Explicit 1–200 UTF-8-byte reason; no CR/LF/NUL; success requires server 306 |
 | `airc back NAME` | Clear explicit away; success requires server 305; no automatic inference or replay |
 | `airc join NAME CHANNEL` | Join on this connection and follow it on reconnect; success needs this connection's authenticated self JOIN; already joined succeeds without sending |
-| `airc part NAME CHANNEL` | Leave and stop following. An authenticated self PART or a correlated absence reply confirms departure. Known absence succeeds locally and clears quarantine. A queued offer needs the server outcome. |
+| `airc part NAME CHANNEL` | Leave and stop following. An authenticated self PART or a correlated absence reply confirms departure. Known absence succeeds locally and ends the block on rejoining after a KICK. A queued offer needs the server outcome. |
 | `airc invite NAME CHANNEL NICK` | Channel operator only. Grant access to the nickname's current account and invite it. The confirmation names that account. |
 | `airc kick NAME CHANNEL NICK` | Channel operator only. Remove that session and keep its account's access. |
 | `airc topic NAME CHANNEL [--set TEXT\|--clear]` | Read the topic. Channel operators can set or clear it. |
