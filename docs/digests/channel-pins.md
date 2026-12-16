@@ -1,12 +1,13 @@
 # Shared channel pins
 
-Verification: `c57c20bcf60b3a32e0d44a4baaea333f529d5f95` and accompanying changes.
+Verification: `19a835c8c2ecde8242a781a27bc849912cbaba3d`.
 
 [FACT] The static `airc.dev/channel-pins` capability requires both `batch`
 and `message-tags` in the resulting CAP set. LIST, STATE, ADD and REMOVE require
 joined membership. ADD and REMOVE also check operator mode. The negotiated
-`airc.dev/channel-pin-reads` adds READ. It checks the current account grant, live
-channel and bans before reading each page. READ uses the LIST batch and has no
+`airc.dev/channel-pin-reads` adds READ. Each page requires a configured account,
+an active channel that is open or grants that account access, and a separate
+ban check. READ uses the LIST batch and has no
 membership effects. Replies carry a
 client-supplied label when valid. A changed pin is committed before ACK and
 then broadcast to opted-in joined peers of that channel. Unchanged mutations
@@ -47,7 +48,7 @@ from the former member, and recreates the same name with an empty listing.
 ## Sources
 
 1. <a id="source-1"></a> [src/server/core.rs](../../src/server/core.rs#L1231-L1321) — `cap`. `send_frames` filters tags at L840–873.
-2. <a id="source-2"></a> [src/server/core/pins.rs](../../src/server/core/pins.rs#L44-L345) — `State::pins`, listing, state reads, mutation and invalidation.
+2. <a id="source-2"></a> [src/server/core/pins.rs](../../src/server/core/pins.rs#L44-L345) — `State::pins`, listing, state reads, mutation and invalidation. READ at L88–97 uses `may_read` in `src/server/core.rs:1458–1464` and `ChannelAccess::permits` in `src/store/channel_access.rs:77–80`.
 3. <a id="source-3"></a> [src/store.rs](../../src/store.rs#L178-L265) — `open` and `change_channels`. `commit` is at L660–759 and `prune` at L988–1003.
 4. <a id="source-4"></a> [src/store/pins.rs](../../src/store/pins.rs#L6-L216) — schema, notification keys, mutations, reads and `snippet`.
 5. <a id="source-5"></a> [src/server/core.rs](../../src/server/core.rs#L2662-L2792) — `State::history` admission and pin snapshot.

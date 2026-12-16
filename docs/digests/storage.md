@@ -1,6 +1,6 @@
 # Storage, transport and server lifecycle
 
-Verification: `c57c20bcf60b3a32e0d44a4baaea333f529d5f95` and accompanying changes.
+Verification: `19a835c8c2ecde8242a781a27bc849912cbaba3d`.
 
 [FACT] Strict TOML configuration validates identifiers, account/channel references,
 resource limits and remote plaintext opt-ins before listeners start. Relative
@@ -29,12 +29,14 @@ the IDs of older SYSTEM rows. Schema 11 adds upload intents and receipts.
 Schema 12 stores invite-only mode, founding accounts and durable grants keyed
 by channel and account, with an optional pending offer. Opening an older store
 imports the complete applied rosters in the schema transaction. Archive clears
-grants and restore grants the founder. Startup and reload treat an unchanged
+grants and offers. Restore keeps the identity, closes access and grants only the eligible founder. Startup and reload treat an unchanged
 standalone founder as creation history. A new designation, a transfer or a
 managed founder requires an eligible grant. Applied account removal drops grants,
 open intents and stages. The offline remap records the destination and clears
 pending offers in one transaction. Its read-only status command observes that
-marker and the schema version in one SQLite snapshot. [37](#source-37) [38](#source-38)
+marker and the schema version in one SQLite snapshot.
+[37](#source-37) [38](#source-38) [44](#source-44) [45](#source-45)
+[46](#source-46) [47](#source-47)
 A live mode or grant mutation checks the stored channel incarnation before
 changing rows. A private close commits the current joined-account grants
 and the stored mode together. [39](#source-39) Closing removes open intents and stages for ungranted accounts.
@@ -151,7 +153,7 @@ tests acquire the same guard when launching processes.
 13. <a id="source-13"></a> [src/server/core.rs](../../src/server/core.rs#L145-L181) — Persisted channel and ban state loading.
 14. <a id="source-14"></a> [src/server/core.rs](../../src/server/core.rs#L2168-L2379) — Ban queries and persist-before-broadcast mode mutation.
 
-15. <a id="source-15"></a> [src/server/core.rs](../../src/server/core.rs#L840-L873) — Capability and reserved-tag output filtering. `relay` at L1602–1730 and the multiline input handlers strip or reject forged metadata. `tests/collaboration.rs:2716–2791` covers forgery and L3397–3485 covers atomic announcements and replay.
+15. <a id="source-15"></a> [src/server/core.rs](../../src/server/core.rs#L840-L873) — Capability and reserved-tag output filtering. `relay` at L1602–1730 and the multiline input handlers strip or reject forged metadata. `tests/collaboration.rs:2716–2791` covers forgery and L3409–3497 covers atomic announcements and replay after restart.
 16. <a id="source-16"></a> [src/store.rs](../../src/store.rs#L623-L908) — `publish`, `commit`, `sweep_staged`, `stage_upload`, `staged` and `published`. Schema 4 migration is in `open`.
 17. <a id="source-17"></a> [src/server/core.rs](../../src/server/core.rs#L1735-L1818) — Attachment publication checks, tag-count probe and `refuse_attachments`. `src/server/core/uploads.rs` checks staging permissions and calls the store. HTTP intake, refusal markers and lost PUT replies are at `src/server/http.rs:355–442`.
 18. <a id="source-18"></a> [src/attachments.rs](../../src/attachments.rs#L1-L210) — tag grammar, bounded offsets, marker positions, reserved encoding, record summary and detail.
@@ -180,3 +182,7 @@ tests acquire the same guard when launching processes.
 41. <a id="source-41"></a> [Pending invitation SQL](../../src/store/channel_access.rs#L293-L348) — Grant insertion and offer refresh, active-channel scope and non-consuming listing.
 42. <a id="source-42"></a> [Pending invitation transaction](../../src/store.rs#L378-L410) — `clear_pending_invite` clears the offer after checking channel identity.
 43. <a id="source-43"></a> [Invitation consumption before JOIN](../../src/server/core.rs#L1411-L1426) — JOIN including 474. PART clears before departure at L1531–1553 and KICK at L2447–2466.
+44. <a id="source-44"></a> [Interrupted schema upgrade test](../../src/store/channel_access/tests.rs#L99-L166) — restart around the schema commit.
+45. <a id="source-45"></a> [Offline remap tests](../../src/store/channel_access/tests.rs#L502-L566) — complete mapping, pending cleanup and one application.
+46. <a id="source-46"></a> [Import rollback test](../../src/store/channel_access/tests.rs#L694-L746) — failed insert preserves schema and rosters.
+47. <a id="source-47"></a> [Remap status tests](../../src/store/channel_access/tests.rs#L773-L830) — schema and room status including committed WAL data.

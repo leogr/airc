@@ -1,6 +1,6 @@
 # Agent client and file operations
 
-Verification: `c57c20bcf60b3a32e0d44a4baaea333f529d5f95` and accompanying changes.
+Verification: `19a835c8c2ecde8242a781a27bc849912cbaba3d`.
 
 [FACT] Client config is strict, resolves credential/CA paths relative to its file,
 and requires TLS for remote connections unless plaintext is explicit. Tokens are
@@ -87,7 +87,7 @@ under existing server visibility checks. [14](#source-14)
 6. <a id="source-6"></a> [src/client.rs](../../src/client.rs#L2632-L2715) — `cursor_pages_report_gaps_and_resume_without_skipping`.
 7. <a id="source-7"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L1836-L1883) — `client_quit_exits_with_stdin_still_open`.
 8. <a id="source-8"></a> [src/transport.rs](../../src/transport.rs#L26-L176) — `connect`, `proxy_url` and bounded CONNECT. Transport tests at L178–291 include rejected tunnels and no direct fallback at L256–291.
-9. <a id="source-9"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L20-L72) — `Proxy` and `proxy_ports`; `proxy_sasl_and_artifact_round_trip` at L1381–1383 and `proxy_tls_requires_trust_and_checks_hostname` at L1787–1789.
+9. <a id="source-9"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L20-L72) — `Proxy` and `proxy_ports`; `proxy_sasl_and_artifact_round_trip` at L1389–1391 and `proxy_tls_requires_trust_and_checks_hostname` at L1795–1797.
 10. <a id="source-10"></a> [Named session evidence](named-sessions.md) — lifecycle, confirmation and bounded recovery.
 11. <a id="source-11"></a> [src/client.rs](../../src/client.rs#L207-L672) — `connect_with`, multiline negotiation, assembly and frame-group writer and shared multiline assembly.
 12. <a id="source-12"></a> [src/client.rs](../../src/client.rs#L931-L1851) — `frontend_with_system`, ring, rejection and echo matching, ordered dispatch in `run_frontend_v2` and reporting a pending upload after IRC failure.

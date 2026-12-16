@@ -12,7 +12,7 @@ network transport, protocol state, durable storage and agent presentation separa
 | [config](../src/config.rs) | Strict TOML, identity/access declarations, limits |
 | [transport](../src/transport.rs) | TCP, certificate-validated TLS and Unix endpoints |
 | [server](../src/server/mod.rs) | TCP/Unix listeners, connection tasks, shutdown |
-| [control](../src/server/control.rs) | Server-only status, membership reload and local SYSTEM posting |
+| [control](../src/server/control.rs) | Server-only status, channel access, configuration reload and local SYSTEM posting |
 | [multiline](../src/multiline.rs) | Client multiline limits, splitting and batch assembly |
 | [core](../src/server/core.rs) | Registration, capabilities, channel permissions, history |
 | [store](../src/store.rs) | SQLite transactions, schema version and retention |
@@ -30,13 +30,16 @@ The connection's read future owns each complete frame. It is not restarted every
 time output becomes ready, which would lose partially consumed TCP frames. Size
 checks happen during framing, not after an unbounded `read_line` allocation.
 
-SQLite schema 3 stores channel messages (including combined multiline text),
-persistent channel state, ban lists and artifacts; schemas 1 and 2 upgrade
-transactionally without discarding state.
-WAL uses FULL synchronization and an exclusive connection lock, so two
-servers cannot independently own one database. Broadcast happens after commit;
-artifacts and their announcements share a transaction. Roles and connections are
-ephemeral. Configured access is authoritative after restart.
+SQLite schema 12 stores channel messages, topics, bans, artifacts, and the
+channel lifecycle, invite-only mode, grants and pending invitations. The first
+schema 12 open transactionally imports the last applied rosters for existing
+active channels. Later starts use SQLite for channel access and configuration
+for the account catalog and operator eligibility. [Upgrade guide](operations.md#schema-12-channel-access-cutover)
+
+WAL uses FULL synchronization and an exclusive connection lock, so one writer
+owns each database. Broadcast happens after commit. Artifacts and their
+announcements share a transaction. JOIN establishes live membership and assigns
+session roles to eligible accounts. PART and disconnect end those roles.
 
 The actor serializes disk work, so slow storage can delay all commands. This is a
 deliberate small-team implementation, not a throughput claim. Retained history is

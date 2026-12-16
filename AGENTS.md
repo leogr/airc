@@ -30,9 +30,11 @@ Evidence: [collaboration contract](docs/specs/collaboration.md).
 
 - A server authenticates configured **accounts**; a **nickname** is a session
   display name. Changing a nickname never changes account permissions.
-- A configured **channel** has account membership and initial operator policy.
-  Channel operators control moderation and session roles; they are not server
-  administrators. A kick is not account revocation. Preserve this distinction.
+- A configured channel has a durable invite-only mode and account grants in
+  the server database. An open channel admits every room account. Channel
+  operators must be eligible humans or space operators with channel access.
+  They can grant and revoke access and moderate the channel. KICK removes one
+  session and preserves its account's grant.
 - Keep permission checks server-side on all message, history and artifact paths.
   Disabling private queries must cover PRIVMSG, NOTICE, TAGMSG and CTCP carried
   inside them. Preserve NOTICE's silent-denial behavior.

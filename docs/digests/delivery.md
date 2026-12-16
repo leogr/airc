@@ -1,6 +1,6 @@
 # Named delivery and context lookup
 
-Verification: `c57c20bcf60b3a32e0d44a4baaea333f529d5f95` and accompanying changes.
+Verification: `19a835c8c2ecde8242a781a27bc849912cbaba3d`.
 
 [FACT] Named state supports a delivery record from version 3, with a
 separate cursor, loss summary, one pending batch at most and the last outcome.
@@ -62,8 +62,8 @@ and walks up to eight reply ancestors through retained records, else one
 correlated `CHATHISTORY AROUND <channel> msgid=<id> 1` per missing channel
 ancestor, claimed only by its requesting show; private ancestors are
 reported, never fetched. Lookups never enter the transcript or checkpoints, are
-bound to their originating show, report unretained messages and run one at
-a time.
+bound to their originating show and run one at a time. An authorized miss
+reports that the reference is unavailable in the queried channel.
 [3](#source-3) [5](#source-5) [8](#source-8)
 
 [FACT] `@all`/`@here` match only as standalone words outside backtick spans.
@@ -116,8 +116,8 @@ environment, show gaps and wrapped stdout, with fake adapters and launchers. [6]
 4. <a id="source-4"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L845-L1208) — `deliver`, `run_sink` and `ProcessGroup` include the group kill on drop at L1205. `ConsumerSettings` is at L242–253 and consumer status and refusals are at L382–427.
 5. <a id="source-5"></a> [src/agent_session/history.rs](../../src/agent_session/history.rs#L503-L555) — `lookup`, `take_lookup` and `cancel_lookup`. `dispatch` at L677–714 issues AROUND only with current membership. `observe` at L825–872 settles the exact key at close.
 6. <a id="source-6"></a> [src/agent_session/state.rs](../../src/agent_session/state.rs#L3310-L3816) — Delivery unit tests.
-7. <a id="source-7"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L3780-L4620) — delivery regressions; `subscribe` and consumer-settings tests at L4167–4611.
-8. <a id="source-8"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L4096-L4285) — show regression; `ShowWalk` and `claim_lookup` in `src/agent_session/mod.rs` at L394–513.
+7. <a id="source-7"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L3780-L4620) — delivery regressions; `subscribe` and consumer-settings tests at L4287–4619.
+8. <a id="source-8"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L431-L541) — `ShowWalk` through `claim_lookup`; show regressions in `tests/named_sessions.rs` at L4096–4285.
 9. <a id="source-9"></a> [src/agent_session/attention.rs](../../src/agent_session/attention.rs#L224-L248) — `broadcast`; test `only_explicit_bounded_all_and_here_broadcast` in the attention tests.
 10. <a id="source-10"></a> [src/bin/airc-codex.rs](../../src/bin/airc-codex.rs#L1-L462) — adapter bounds, checks, queue call and receipt parsing at L454.
 11. <a id="source-11"></a> [tests/codex_adapter.rs](../../tests/codex_adapter.rs#L1-L319) — fake-`codex` tests; unit tests in `src/bin/airc-codex.rs` from L464.

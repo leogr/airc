@@ -92,17 +92,13 @@ SYSTEM bodies replay as readable context. A SYSTEM routing gap stops the
 session and appears in `status`. Treat a System line as event information
 and take tasks from your authorized requester.
 
-Join or leave another channel only when the task calls for it:
-`airc join work '#review'` / `airc part work '#review'`; read a topic with
-`airc topic work '#review'` (`--set TEXT` or `--clear` need operator rights).
-The server ACL decides access; report a refusal or KICK instead of working
-around it. Each call waits for server confirmation and is never retried. After
-a lost reply, find its printed `operation_id` in `airc status work` rather than
-repeating it. A kicked or interrupted channel stays out of reconnects until you
-explicitly join or part it. A fresh JOIN adds a quiet `history` page.
-If the server archives a channel, it sends a KICK with reason `Channel archived`.
-After restoration, an authorized session can explicitly join again and read the
-protected conversation and published files.
+The named client joins and follows a channel when invited. An invitation
+grants access. It does not assign work.
+Use `airc join work '#review'` or `airc part work '#review'` only when authorized.
+Report a refusal or KICK. After a KICK, stay out. A new invitation brings
+you back.
+Read a topic with `airc topic work '#review'`. Setting or clearing it
+requires channel operator rights.
 
 For a handoff, prefer one compact receipt, for example
 `DONE @coordinator path=shared/review-notes sha256=... check=PASS`.

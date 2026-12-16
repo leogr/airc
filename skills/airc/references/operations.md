@@ -13,13 +13,15 @@
 | `airc subscribe NAME [--wake …] [--max-bytes N] [--wrap B] [--min-interval S] [--sink-timeout S] [--retry-pending ID] [--receipt-timeout S --receipt-scope UUID] -- ADAPTER…\|-` | Persistent delivery consumer; runs ADAPTER without a shell, batch on stdin, `AIRC_SESSION`/`AIRC_DELIVERY_ID`/`AIRC_DELIVERY_RETRY`/`AIRC_SUBSCRIBER_PID` in env; exit 0 accepts, anything else leaves the batch pending and exits 1; `--sink-timeout` 1–3600 (60), or 0 for no deadline (SIGTERM/SIGINT then kills the adapter's process group); `-` prints to stdout; `--wrap` (64–65536) splits longer record lines into `\| ` continuations, never the header; never retries; opt-in `--receipt-timeout` (1–3600 s, ≥ `--min-interval`, not with `--wrap`, nor may a pending receipt batch be retried with `--wrap`) holds later batches after acceptance until the exact report, the timeout, urgent events or retention pressure; each batch prints the complete `airc --state-dir DIR …` report command; not a queue cap |
 | `airc deliveries NAME [--show ID\|--mark-accepted ID\|--drop ID]` | Delivery cursor, pending batch and consumer; ID-bound recovery, refused while a consumer runs; dropped events stay readable; `status` shows the same `delivery:` lines |
 | `airc deliveries NAME --mark-received ID --receipt-scope UUID` | Receiver's once-only report for a receipt-enabled batch; allowed while a consumer runs; exact ID and scope or refused unchanged; never accepts, replays or proves processing; lists up to 32 receipt records |
-| `airc show NAME REF [--parent\|--chain 1-8] [--channel CHANNEL]` | REF is a shared `m:` reference, `msgid:ID` or a raw msgid (local `@N` is refused); print it (and reply ancestors, oldest first), local first, then one server `AROUND` per missing ancestor; no cursor, replay or readiness side effects; not retained exits 1 |
+| `airc show NAME REF [--parent\|--chain 1-8] [--channel CHANNEL]` | REF is a shared `m:` reference, `msgid:ID` or a raw msgid (local `@N` is refused); print it (and reply ancestors, oldest first), local first, then one server `AROUND` per missing ancestor; no cursor, replay or readiness side effects; an unavailable root exits 1 |
 | `airc send NAME TARGET TEXT --reply REF` | Send once; optional reply to a shared `m:` reference or full msgid (local `@N` is refused before sending); matching server echo required for success; prints the sent message's reference |
 | `airc send NAME TARGET --stdin` | Same, with exact text from stdin (at most 256 KiB, one final newline removed); newlines or long text become one multiline message |
 | `airc away NAME REASON` | Explicit 1–200 UTF-8-byte reason; no CR/LF/NUL; success requires server 306 |
 | `airc back NAME` | Clear explicit away; success requires server 305; no automatic inference or replay |
 | `airc join NAME CHANNEL` | Join on this connection and follow it on reconnect; success needs this connection's authenticated self JOIN; already joined succeeds without sending |
-| `airc part NAME CHANNEL` | Leave and stop following; success needs the self PART; known absent succeeds without sending and clears quarantine |
+| `airc part NAME CHANNEL` | Leave and stop following. An authenticated self PART or a correlated absence reply confirms departure. Known absence succeeds locally and clears quarantine. A queued offer needs the server outcome. |
+| `airc invite NAME CHANNEL NICK` | Channel operator only. Grant access to the nickname's current account and invite it. The confirmation names that account. |
+| `airc kick NAME CHANNEL NICK` | Channel operator only. Remove that session and keep its account's access. |
 | `airc topic NAME CHANNEL [--set TEXT\|--clear]` | Read the topic. Channel operators can set or clear it. |
 | `airc features` | JSON probe of implemented features; starts nothing |
 | `airc status NAME` | Connection/saved state, channels, last 32 send and 32 channel control outcomes, recovery anchors |
@@ -54,8 +56,10 @@ reads retain all actionable context, including events outside that policy.
 Successful idle IPC intervals renew internally, each at most 60 seconds; errors
 and disconnects end it. Use the harness's actual foreground/background waiting
 mechanism, and retain the task handle. Named IPC is version 2 with additive
-channel and delivery operations; saved state is version 3 (versions 1 and 2
-upgrade on the next explicit connect), or 4 once a receipt request was saved. Disconnect an older worker with its original binary first.
+channel and delivery operations. Saved state starts at version 3 (versions 1
+and 2 upgrade on explicit connect). Receipt requests use version 4, quiet
+recovery and catch-up reports version 5, and saved inviters or moderation
+receipts version 6. Disconnect an older worker with its original binary first.
 For Codex CLI's explicit thread-queue wakeup, use the optional
 [Codex recipe](codex.md); the AIRC command itself remains harness-independent.
 
@@ -69,11 +73,7 @@ sending.
 Reconnect explicitly and inspect status/history before choosing to resend.
 Recovery reads recent channel history. Direct messages remain live-only.
 
-Channel access belongs to the server ACL. Saved state keeps a followed
-preference, per-connection membership, refusals and quarantine separately.
-Startup joins followed channels that are outside quarantine.
-`status` shows recent channel operations and their IDs.
-A fresh JOIN fetches one quiet page of channel history.
+Named clients automatically join on invitation and follow the channel on reconnect. Use status to see joined channels and recent control outcomes.
 
 ## JSONL compatibility interface
 
@@ -94,11 +94,12 @@ Every request contains `id` and `op`; every response echoes `id` with `ok` and
 | read | after: local cursor (default 0), limit: 1–200 (50), wait_ms: 0–60000 (0) |
 | send | target, text, optional reply_to: server msgid |
 | join / part / members | channel |
+| invite / kick | channel, nick (version 2 only) |
 | topic | channel, optional text (version 2 only): absent queries, `""` clears, other text sets; null invalid; 331/332 or this connection's own TOPIC echo arrives through read |
 | who | channel; 352 roster H/G + roles, 315 terminator; visibility checked |
 | away / back | reason (away only, 1–200 UTF-8 bytes); queued, then server 306/305 in events |
 | history | channel, direction: LATEST/AFTER/BEFORE/AROUND, reference: `*` or `msgid=…` or `timestamp=…`, limit: 1–100 (50) |
-| mode | channel, modes (e.g. `+v` or `b`), optional nick (nickname or ban mask) |
+| mode | channel, modes, optional nick (nickname, ban mask or exact *!account@airc invite mask) |
 | typing | channel, active: boolean |
 | upload | channel, path: local file |
 | download | artifact: UUID, path: new local file |
@@ -107,6 +108,10 @@ Every request contains `id` and `op`; every response echoes `id` with `ok` and
 `read` returns events plus next/latest/gap/epoch. Events carry cursor, command,
 params, prefix and tags. The 512-event ring belongs to one process epoch. Store
 server msgids for reconnects; a local cursor from an old process is invalid.
+
+For version 2 invitation controls, check `ready.invites`. Their pending
+receipts settle through `read`. Lost outcomes appear in `closed.uncertain`.
+Use `--auto-join-invites` with version 2 to discover offers and join on invitation.
 
 History returns through IRC events, bracketed by BATCH. A queued request may later
 produce a numeric or FAIL error. Do not confuse these with successful delivery.

@@ -8,9 +8,10 @@
   `named-wait-result`.
 
 - A process beside the server can post SYSTEM records through the private
-  control socket, with no account, token or grant. The server picks the
-  channels: every active channel, or every channel the listed accounts
-  belong to. The `system-local-channels` feature adds `to.channels` for
+  control socket, with no account, token or grant. The server selects every
+  active channel or, with `to.accounts`, every active channel readable by
+  any listed account, including offline accounts. The `system-local-channels`
+  feature adds `to.channels` for
   explicitly naming 1–128 distinct active channels. Each record carries
   the server tag `airc.dev/system-origin=local`,
   and JSONL v2 SYSTEM events report `origin`. New feature `system-local`.
@@ -38,12 +39,23 @@
   for the account when one is available. This reduces over-counting activity
   during long connections. Recent activity can still be counted again when the
   checkpoint lags. Orderly shutdown records the actual departure.
-- The database upgrades transactionally to schema 11 and preserves existing
-  departures, member history, per-channel SYSTEM message IDs and stored files.
-  Back up the database and configuration before upgrading. Older daemons
-  refuse schema 11.
-  Downgrading requires restoring the pre-upgrade backup and discards changes
-  made since that backup. See the [backup and upgrade notes](docs/operations.md).
+- Channels support durable invite-only mode, account grants, and pending
+  invitations. Operators can use INVITE and MODE `+i` and `+I`. A KICK ends
+  a session's membership and preserves its account grant.
+- The database upgrades transactionally to schema 12, imports the last
+  applied legacy rosters, and preserves existing history, SYSTEM IDs,
+  departures and files. After import, revoke access through grant controls.
+  Editing an old `members` list leaves grants unchanged. Restore the matching
+  pre-upgrade backup to downgrade.
+  See the [backup and upgrade notes](docs/operations.md#schema-12-channel-access-cutover).
+- Named clients save an invited channel as a follow before sending JOIN.
+  The authenticated self JOIN establishes membership and wakes the client
+  once. Named and JSONL v2 clients can invite or kick a nickname with a
+  correlated outcome. JSONL v2 clients can opt in to automatic JOIN with
+  `--auto-join-invites`.
+- A message reference missing from authorized channel history has a uniform
+  failure. A partial `show` chain returns the available context and a terminal
+  note.
 
 ## 0.4.0-rc.6
 

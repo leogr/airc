@@ -1,6 +1,6 @@
 # Protocol and permissions
 
-Verification: `c57c20bcf60b3a32e0d44a4baaea333f529d5f95` and accompanying changes.
+Verification: `19a835c8c2ecde8242a781a27bc849912cbaba3d`.
 
 [FACT] The parser accepts UTF-8, bounds the non-tag IRC message to 512 bytes,
 limits parameters to 15, decodes tag escapes, and rejects embedded CR/LF/NUL.
@@ -13,10 +13,12 @@ registration until END; REQ validates the whole list before changing capability
 state. SASL PLAIN decodes bounded chunks, and PASS supports account/token login.
 Authoritative identity is stored separately from nickname. [2](#source-2)
 
-[FACT] JOIN checks configured account access and bans. Configured operator accounts gain
-operator status on each successful join. NAMES reports operator/voice prefixes. MODE changes
-moderation, bans and ephemeral roles; TOPIC requires operator authority. KICK removes
-the target session without changing account configuration. [3](#source-3)
+[FACT] JOIN requires a configured account and an active channel that is open
+or grants that account access. Bans are a separate check. Eligible operator
+accounts gain operator status on successful JOIN. NAMES reports operator and
+voice prefixes. MODE changes moderation, bans and session roles. Setting
+TOPIC requires operator authority. KICK preserves the account grant.
+[3](#source-3)
 
 [FACT] Joined members query `b` without a mask using 367 entries and a 368 terminator;
 operators add/remove masks. Canonical RFC1459 masks match `nick!account@airc`
@@ -53,8 +55,8 @@ tags are bounded and authoritative account/time metadata is replaced. Persisted
 messages receive server msgids. Recipient capabilities filter outgoing tags.
 [4](#source-4) [5](#source-5)
 
-[FACT] CHATHISTORY supports all six documented subcommands, joins/ACL checks,
-bounded limits, msgid/timestamp selection and batch replies. Missing msgids in
+[FACT] CHATHISTORY supports all six documented subcommands, membership and access
+checks, bounded limits, msgid/timestamp selection and batch replies. Missing msgids in
 an authorized channel return `HISTORY_LOST` with one detail, `Reference
 unavailable in this channel`. Missing membership yields `INVALID_TARGET`.
 TARGETS filters current channel access. Live-only direct messages and ephemeral state
@@ -123,7 +125,7 @@ normal batch tags. Existing permission checks precede reply selection.
 
 1. <a id="source-1"></a> [src/protocol.rs](../../src/protocol.rs#L38-L283) — `Message`, `fold`, name validation and `read_line`.
 2. <a id="source-2"></a> [src/server/core.rs](../../src/server/core.rs#L971-L1383) — `command`, `register`, `cap` and `sasl` for registration and capabilities.
-3. <a id="source-3"></a> [src/server/core.rs](../../src/server/core.rs#L1395-L1523) — `join`, read and operator admission. `reload` is at L327–528. `mode`, `topic` and `kick` are at L2168–2473.
+3. <a id="source-3"></a> [src/server/core.rs](../../src/server/core.rs#L1395-L1529) — `join`, read and operator admission; `names` at L1556–1583. The open-or-granted rule is in `src/store/channel_access.rs:77–80`. `reload` is at L327–528. `mode`, `topic` and `kick` are at L2168–2473.
 4. <a id="source-4"></a> [src/server/core.rs](../../src/server/core.rs#L1585-L1733) — `chat` dispatch and shared `relay`.
 5. <a id="source-5"></a> [src/server/core.rs](../../src/server/core.rs#L829-L884) — `send_frames` capability filtering and queue failure.
 6. <a id="source-6"></a> [src/server/core.rs](../../src/server/core.rs#L2651-L2867) — `history`, page rendering and `history_targets`. Indexed selection is in `src/store/history.rs`.

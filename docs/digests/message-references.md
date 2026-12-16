@@ -1,6 +1,6 @@
 # Shared message references
 
-Verification: `c57c20bcf60b3a32e0d44a4baaea333f529d5f95` and accompanying changes.
+Verification: `19a835c8c2ecde8242a781a27bc849912cbaba3d`.
 
 [FACT] A canonical (lowercase, hyphenated) UUID msgid has one shared reference:
 `m:` plus the unpadded base64url encoding of its 16 bytes in display order, 24
@@ -44,9 +44,10 @@ preservation. [2](#source-2) [3](#source-3) [9](#source-9) [10](#source-10) [11]
 
 [FACT] Shared references use the existing saved-state version. Delivery state
 starts at version 3. Saving a receipt request requires at least version 4.
-Quiet recovery history or a catch-up report advances state to version 5 even
-without receipts. A later receipt preserves version 5, which clients limited
-to earlier versions refuse. [8](#source-8)
+Quiet recovery history or a catch-up report requires at least version 5.
+A saved inviter or moderation control requires version 6. Saving a receipt
+preserves the higher version. Older readers refuse state newer than they
+support. [8](#source-8)
 
 [FACT] Each retained
 msgid keeps its internal number, used for deduplication and to map records an
@@ -75,7 +76,7 @@ retained and one fetched from server history; and refuse `@N` arguments.
 4. <a id="source-4"></a> [Delivery hint](../../src/agent_session/delivery.rs#L612-L618) — `record_reference` offers only shareable references. `prepare_delivery` chooses between a show hint and a read hint at `src/agent_session/state.rs:1143–1158`.
 5. <a id="source-5"></a> [Shared vectors](../../tests/data/message-references.json#L1-L53) — valid, invalid, uncompactable and opaque entries.
 6. <a id="source-6"></a> [State and argument tests](../../src/agent_session/state.rs#L2115-L2696) — shared headers and send outcomes, saved-number records, byte-preserved pending batches, combined receipt-hold restore. The CLI refusal test is at `src/agent_session/mod.rs:2792`.
-7. <a id="source-7"></a> [Named-session tests](../../tests/named_sessions.rs#L427-L534) — send/reply refusal and confirmation; two-client test at L4011, show chain at L4087.
+7. <a id="source-7"></a> [Named-session tests](../../tests/named_sessions.rs#L427-L534) — send/reply refusal and confirmation; two-client test at L4016–4093 and show chain at L4096–4173.
 8. <a id="source-8"></a> [Saved-state version transitions](delivery-receipts.md#source-14).
 9. <a id="source-9"></a> [Store anchor lookup](../../src/store/history.rs#L95-L150) — Typed miss within the authorized channel and retention window. The actor matches it at `src/server/core.rs:2709–2727`.
 10. <a id="source-10"></a> [Show result handling](../../src/agent_session/mod.rs#L1945-L1992) — Typed lookup error and terminal note. The private parent path is at L459–473.

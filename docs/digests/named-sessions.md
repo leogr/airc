@@ -1,6 +1,6 @@
 # Named agent sessions
 
-Verification: `c57c20bcf60b3a32e0d44a4baaea333f529d5f95` and accompanying changes.
+Verification: `19a835c8c2ecde8242a781a27bc849912cbaba3d`.
 
 [FACT] The existing Rust binary supports explicit connect/read/wait/send/status/
 disconnect commands alongside unchanged JSONL version 1. A spawned local Unix
@@ -45,8 +45,9 @@ wakeups. [1](#source-1) [2](#source-2) [6](#source-6) [8](#source-8)
 version 3 adds the separate [delivery cursor](delivery.md). Versions 1 and 2
 upgrade on explicit connect. Saving a [receipt request](delivery-receipts.md)
 requires at least version 4. Quiet recovery history or a catch-up report
-advances state to version 5 even without receipts. A later receipt preserves
-version 5. Clients limited to earlier versions refuse it.
+requires at least version 5. A saved inviter or moderation control requires
+version 6. Subsequent saves keep the higher version. Older readers refuse
+state newer than they support without rewriting it.
 [4](#source-4) [24](#source-24)
 
 [FACT] A buffer capped at 512 events and 4 MiB of rendered text retains
@@ -164,7 +165,7 @@ waiter is armed before the reader consumes the marker.
 21. <a id="source-21"></a> [src/agent_session/history.rs](../../src/agent_session/history.rs#L204-L388) — Bounded multi-frame grouping and fallback text charging. `fetched_message` at L933–963 and the application path at L1305–1337 classify recovered rows.
 22. <a id="source-22"></a> [Storage and server lifecycle](storage.md#source-28) — checkpoint promotion.
 23. <a id="source-23"></a> [src/agent_session/catchup.rs](../../src/agent_session/catchup.rs#L140-L244) — `render`, report counts and older mentions.
-24. <a id="source-24"></a> [src/agent_session/state.rs](../../src/agent_session/state.rs#L451-L487) — `ingest_recovery_row` and `record_catchup` advance the saved-state version. `ingest_classified` uses `Recovered` at L533–629. `validate` at L214–251 checks versions. `prepare_delivery` at L1191–1196 and `upgrade` at L1501–1528 preserve higher versions.
+24. <a id="source-24"></a> [src/agent_session/state.rs](../../src/agent_session/state.rs#L451-L487) — `ingest_recovery_row` and `record_catchup` advance the saved-state version. `ingest_classified` uses `Recovered` at L533–629. `validate` at L214–251 checks versions. `prepare_delivery` at L1191–1196 and `upgrade` at L1501–1528 preserve higher versions. `stage_invite` at L1618–1629 saves the inviter and `begin_control` at L1829–1838 handles moderation. Both require version 6.
 
 25. <a id="source-25"></a> [src/agent_session/history.rs](../../src/agent_session/history.rs#L978-L1758) — `RecoveryPages::system`, `recover_inner`, `recover_report` and `replay_live`.
 

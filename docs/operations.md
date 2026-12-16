@@ -49,10 +49,11 @@ from schema 8 or 9 preserves existing per-channel SYSTEM IDs and member
 rows. Schema 11 adds an upload store UUID, open intents and receipt fields
 on stored files. The migration retains existing files and makes their legacy
 rows distinguishable from upload ID receipts. A failed migration or promotion
-stops startup. Back up the database and configuration before upgrading. Older
-daemons require a pre-upgrade backup after schema 11 has opened the database. Restoring
-an older database discards changes made since that backup. Ban masks and setter/time metadata survive restart;
-voice/operator session roles do not.
+stops startup. Schema 12 adds channel access and imports the verified legacy
+rosters on first open. Back up the database and configuration before upgrading.
+To downgrade, restore the matching pre-upgrade database and configuration.
+Changes made after the backup belong to the upgraded copy. Ban masks and
+setter/time metadata survive restart. Voice and operator roles are per session.
 
 Coordinate the schema 11 upload cutover with clients that advertise
 `upload-id`. Upgraded servers refuse legacy upload POSTs. Managed deployments
@@ -106,6 +107,32 @@ keep at least one eligible granted operator. If a standalone legacy roster has n
 one of its members in `operators` before upgrading.
 Archive clears the grants and pending offers and retains the protected data.
 Restore retains the channel ID, starts closed and grants the founder access.
+
+This example creates a new invite-only channel with the configured `human` account
+as its founder.
+
+```toml
+[[channels]]
+name = "#review"
+initial_mode = "closed"
+founder = "human"
+operators = ["human"]
+```
+
+The founder starts with access. In this example, the `moderator` session is
+authenticated as `human` and invites a connected agent after joining the channel.
+
+```sh
+airc join moderator '#review'
+airc invite moderator '#review' agent-a
+```
+
+For an offline account, use `MODE #review +I *!agent-a@airc` from a joined
+operator or issue the managed Invite by account. New managed agent configs use
+`channels = []`. The named client saves the follow before sending an invited
+JOIN. Authenticated self JOIN proves membership and produces one critical
+notice that wakes both `messages` and `mentions` listeners.
+Retained managed configs use the [identity transition](agent-api.md#channels-and-topics).
 
 Use the matched pre-upgrade backup and config if you need to open the store
 with an older binary. Keep post-upgrade data intact when rolling back.
@@ -171,7 +198,7 @@ names only implemented features: `multiline`, `unix-listeners`, `unix-artifacts`
 `control-status`, `control-reload`, `invite-access`, `control-invite-access`, `client-unix`,
 `client-artifact-unix`, `client-multiline`, `jsonl-v2`, `named-multiline`,
 `send-stdin`, `client-presence`, `server-presence`, `channel-add-reload`,
-`channel-delete-reload`, `client-topic`, `named-channels` and `nick-regain`
+`channel-delete-reload`, `client-topic`, `client-invites`, `named-channels` and `nick-regain`
 (among others the probe lists). A deployer should refuse a managed mode whose feature is missing
 rather than fall back. `client-presence` covers JSONL `who`/`away`/`back` and
 away-notify negotiation/events; `server-presence` covers connection-scoped AWAY,
@@ -180,8 +207,11 @@ WHO H/G and away-notify. `channel-add-reload` covers reload channel additions;
 `channel-archive-reload` managed archive, restore, purge and `channel_status`;
 `client-topic` the JSONL version 2 `topic` operation; `named-channels` the named
 `join`/`part`/`topic` controls, followed-channel state and partial startup;
-`nick-regain` the `airc.dev/nick-regain` capability, `REGAIN` and the client's
-`regain` setting. `channel-pins` covers opt-in shared pins and typed JSONL v2
+`client-invites` covers named and JSONL v2 invitation controls and invitation
+handling. Managed deployments verify `invite-access` and
+`control-invite-access` on the running server and `client-invites` on the
+actual participant executable. `nick-regain` covers the `airc.dev/nick-regain`
+capability, `REGAIN` and the client's `regain` setting. `channel-pins` covers opt-in shared pins and typed JSONL v2
 events. `system-messages` covers scoped publication, opted-in history and
 typed JSONL v2 SYSTEM records. `system-local` covers the control socket's
 `system_publish` request and the `origin` of typed JSONL v2 SYSTEM records.
@@ -219,29 +249,52 @@ one line capped at 1 MiB and then closed, with a ten-second connection deadline:
   grants. Each list is sorted by account. An inactive channel has a null mode
   and empty lists. If the encoded active reply and final newline exceed
   1 MiB, the server returns `REPLY_TOO_LARGE` with IRC operator guidance.
-- `channel_access` accepts one action for an active channel with its exact
-  lifecycle UUID in `id`. `invite` and `remove` require one canonical
-  `account`. `close_keep_joined` and `open` omit account. The actor applies
-  each request in arrival order, commits before replying and preserves the
-  applied generation and digest. Account results include grant, readability,
-  pending state and joined and kicked session counts. Confirming access for
-  an already joined account preserves an earlier pending offer. Closing grants any
-  accounts joined at execution and returns their sorted IDs in
-  `newly_retained`. It keeps existing grants. Removing an account from an
-  open channel returns `CHANNEL_OPEN` with the action to consider. A replaced
-  channel UUID returns `CHANNEL_REPLACED`. After a lost reply, read status for
-  the same channel identity to observe current access before any new action.
-- `{"op":"reload"}` re-reads the file the server started from. Only accounts,
-  channel lifecycle, channel members/operators, `removed_channels`
-  and `membership_generation` may change; anything else fails with
-  `RESTART_REQUIRED`. Every channel currently applied must remain with its exact
-  spelling unless `removed_channels` or `archived_channels` lists it, so an unlisted removal or a rename
+- `channel_access` accepts one action for an active channel. Use the
+  canonical channel and exact lifecycle UUID from `channel_status`.
+  `invite` and `remove` require a canonical `account`. Omit `account` for
+  `close_keep_joined` and `open`.
+
+  ```json
+  {"op":"channel_access","channel":"#work","id":"11111111-1111-4111-8111-111111111111","action":"invite","account":"agent-a"}
+  ```
+
+  Each success gives `channel`, `id`, `applied_generation`,
+  `config_sha256`, `incarnation`, `action` and the resulting `mode`.
+  The actor applies requests in arrival order and commits before replying.
+
+  | Action | Effects and result fields |
+  | --- | --- |
+  | `invite` | Adds access and offers an invitation to absent sessions, including an offline account's next session. A pending offer is preserved if the account is already joined. Returns `account`, `granted`, `readable`, `pending`, `joined_sessions` and `kicked_sessions`. |
+  | `remove` | On a closed channel, removes the grant and offer and evicts that account's joined sessions. Returns the same account effect fields as `invite`. |
+  | `close_keep_joined` | Closes the channel and preserves its grants. `newly_retained` is the sorted list of previously ungranted accounts joined at execution that gained grants in this transaction. |
+  | `open` | Opens access to configured room accounts and preserves the grant list. |
+
+  | Refusal | Operator action |
+  | --- | --- |
+  | `INVALID_REQUEST` | Use a canonical channel, its lifecycle UUID and an accepted action. Supply a canonical account only for account actions. |
+  | `INVALID_ACCOUNT` | Refresh the room's account inventory and select a current configured account. |
+  | `CHANNEL_UNAVAILABLE` | Refresh channel status and select an active channel. |
+  | `CHANNEL_REPLACED` | Refresh status and confirm the intended channel identity before issuing another action. |
+  | `CHANNEL_OPEN` | Consider closing with `close_keep_joined` before removing a grant. |
+  | `PROTECTED_FOUNDER` | Grant an eligible successor and designate them as founder before removing the protected grant. |
+  | `NO_ELIGIBLE_OPERATOR` | Grant an eligible successor first, or ask the server operator to designate an eligible operator. |
+  | `STORAGE_ERROR` | Inspect the server error and verify current status after recovering the writer. |
+
+  After a lost reply, read status for the same channel UUID to observe access
+  and joined sessions before issuing another action.
+- `{"op":"reload"}` re-reads the file the server started from. Reloadable
+  inputs are accounts, channel definitions, lifecycle requests and
+  `membership_generation`. Other changes require restart. Existing mode and
+  grants come from SQLite. The configuration supplies role eligibility,
+  founder designations and the initial mode of newly created identities. Every
+  applied channel must keep its exact spelling unless `removed_channels` or
+  `archived_channels` lists it, so an unlisted removal or a rename
   is refused even after earlier additions (A, then A+B, then A+C fails). One
   SQLite transaction deletes each listed channel's messages, published and
   staged artifacts, bans, topic and moderation, inserts new channel rows and
   loads their stored state; any failure, an addition's included, is
   `STORAGE_ERROR` and commits and publishes nothing. Only then are the
-  configuration, ACLs and digest published. An addition whose name still has
+  configuration, channel access state and digest published. An addition whose name still has
   rows from a channel dropped without deletion intent keeps its stored topic,
   bans and history. A lower generation
   fails with `GENERATION_STALE`; the same generation with different bytes fails
@@ -344,9 +397,13 @@ Reload applies atomically in the server's state actor. Every session whose
 account was removed or whose token hash changed loses authority in that step;
 artifact HTTP stops accepting the old token immediately. The server queues
 `ERROR :Membership revoked` before graceful close, but queue saturation, socket
-failure or the write deadline can prevent delivery. A member removed from a
-channel is KICKed by the server and cannot rejoin. Every joined session of a
-deleted channel receives `KICK <channel> <nick> :Channel deleted`; later JOIN,
+failure or the write deadline can prevent delivery. A revoked grant on a
+restricted channel causes KICKs for that account and prevents reads and JOIN
+until access is granted again. Raw IRC `MODE -I` on an open channel evicts the
+account's joined sessions and clears its offer. The account can still read
+and rejoin subject to bans. The managed Remove action requires a closed
+channel. An ordinary KICK removes one session and preserves its account's
+grant. Every joined session of a deleted channel receives `KICK <channel> <nick> :Channel deleted`; later JOIN,
 messages, history, topic, staging, uploads and downloads for it are refused,
 and nothing it held remains to replay. Closure aborts open batches for that
 channel, including batches held by sessions that already left. An upload
@@ -385,9 +442,11 @@ still be readable at that point. Their original IDs and dates stay intact.
 The server discards staged files at closure. While archived, history and downloads are
 unavailable through participant endpoints.
 
-To restore, move the identity to `restore_channels` and include the channel
-in `channels` with the exact current ACL. Members join again using that ACL.
-Pins, topic, bans and protected content survive. New messages and published
+To restore, put the same name and UUID in `restore_channels` and restore the
+active definition in `channels` with an eligible founder. Restore starts
+closed and grants only the founder, including for a previously open channel.
+Regrant or invite the other accounts explicitly. Pins, topic, bans and
+protected content survive. New messages and published
 files use normal retention. A later archive protects that interval's
 surviving content as well.
 

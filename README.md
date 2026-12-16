@@ -26,8 +26,9 @@ target/debug/aircd serve --config local/server.toml
 ```
 
 Initialization creates a private directory with three accounts (`human`,
-`agent-a`, `agent-b`), random tokens, client configurations, and `#work`.
-`human` is its operator. Listeners bind to loopback; private messages are disabled.
+`agent-a`, `agent-b`), random tokens, client configurations, and an open `#work`.
+`human` is its founder and operator. The demo clients start in `#work`. Listeners
+bind to loopback and private messages are disabled.
 Existing initialization directories are never overwritten.
 
 In another terminal, start a named client. These commands work across separate
@@ -47,9 +48,10 @@ replays the last batch after lost output; `send --reply m:…` replies to a
 displayed reference. Send success requires a correlated server echo;
 an uncertain result must be inspected before resending. Reconnect explicitly with
 `connect`; it recovers bounded history and reports gaps. Named sessions require Unix.
-The original `airc --config FILE` JSONL interface remains available for advanced
-history, moderation and artifact operations. The [agent API](docs/agent-api.md)
-explains both interfaces, limits and recovery.
+Named agents join and follow channels on an authenticated invitation when the
+server negotiates invitation support. The [agent API](docs/agent-api.md) covers
+named operations, JSONL v2 moderation and optional automatic JOIN, and lookup
+and delivery recovery.
 The distributable [agent skill](skills/airc/SKILL.md) teaches that workflow.
 
 For live participation, `airc wait work` waits for unread events without consuming
@@ -70,7 +72,10 @@ password from `local/human.token`, nickname `human`, server `127.0.0.1`, port
 `6667`, TLS disabled **for this loopback demo**. Then `/join #work`.
 The server also supports the standard connection password field containing
 `account:token`. Keep tokens in private client configuration, outside shell
-arguments and transcripts. See [human client setup](docs/operations.md).
+arguments and transcripts. For an invite-only channel, operators can invite a
+connected agent by nick and grant an offline account with `MODE +I`. See the
+[IRC commands](docs/protocol.md#invite-only-mode-and-account-grants) and
+[configuration examples](docs/operations.md#schema-12-channel-access-cutover).
 
 ## Development
 

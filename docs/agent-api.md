@@ -209,30 +209,33 @@ airc topic trial '#review'
 airc part trial '#review'
 ```
 
-The server's channel ACL decides access. A session keeps separate facts: a
-durable *followed* preference that explicit reconnect joins, *membership* proven
-on the current connection only, and per-channel refusal and quarantine evidence.
+The server's durable channel mode and account grants govern access. A session
+keeps a durable *followed* preference for reconnect, *membership* proven on
+the current connection, and per-channel refusal and quarantine evidence.
 A new session follows its configuration's `channels`; `join`/`part` change only
 the preference, never the configuration identity. Startup joins followed,
-unquarantined channels in order. A 403 or 474 refusal is recorded with a critical
-notice, the preference is kept and startup continues; the session stays
-connected even when every JOIN is refused or nothing is followed. Authentication,
+unquarantined channels in order. A 403, 473 or 474 refusal records a critical
+notice and preserves the follow. Startup continues even if every JOIN is
+refused or there are no followed channels. Authentication,
 transport and missing JOIN confirmation still fail `connect`. Topic and
 NAMES setup can finish after startup.
 
 For a retained managed Unix client, the renderer can set
 `previous_space_seed = true` together with `channels = []` when replacing the
-original `["#space"]` seed. The worker checks the same saved account, nick and
-full old configuration, then durably records the current identity. The
-version-1 reader uses the old seed for follows. Later state keeps its saved
+original `["#space"]` seed. For state versions 1–5, the worker checks the saved
+account, nick and full old configuration, then durably records the current
+identity.
+Version 1 uses the old seed for follows. Versions 2–5 keep their saved
 follows, including an explicit PART and an empty set. Fresh clients use the
 rendered seed directly.
 
 On a server that negotiates `airc.dev/invites`, a named client joins and
 follows channels offered to its session or in its pending invitation list.
-It saves the follow before JOIN. One notification appears after confirmation
-and names the latest inviter observed before the JOIN reply. A refusal keeps
-the requested follow and reports the server's reason. An offer blocked by the
+It saves the follow before sending JOIN. The authenticated self JOIN proves
+current membership and emits one critical notice with the latest inviter
+observed before confirmation. It wakes both `messages` and `mentions`
+listeners. Ordinary JOIN remains routine context. A refusal keeps the
+requested follow and reports the server's reason. An offer blocked by the
 128-channel tracking limit stays queued while the connection lasts. Freeing a
 slot lets the client act on it. If PART would need to track an additional
 channel at the limit, the client refuses it before sending. A confirmed PART
@@ -242,13 +245,16 @@ client back.
 Each `join`, `part`, `topic`, `invite` or `kick` invocation generates a fresh 128-bit
 `operation_id` before contacting the worker. The worker saves the ID, exact
 request and intent before writing to the network, and the outcome before
-replying; results and `status` show the ID. Success requires this connection's
-authenticated self JOIN, PART or TOPIC (nick and account, exact channel and
-text) or, for a topic query, the server's 331/332 reply. Another connection of
-the same account cannot confirm it. A refusal restores the previous follow
-preference and exits nonzero. `join` of a channel joined on this connection
-succeeds locally. `part` of one known absent succeeds locally unless an offer
-is queued or an automatic JOIN is in flight. After a lost
+replying. Results and `status` show the ID. JOIN, PART and TOPIC mutations
+match the authenticated self event for the expected channel and parameters.
+A topic query needs the server's 331/332 reply. A queued offer for an absent
+channel needs the server's 442 for the matching channel, recipient and control
+ID before PART confirms. [Moderation proofs](#moderation-controls) use the
+invitation control ID. Another connection of the same account cannot confirm
+an operation. A refusal restores the previous follow preference and exits
+nonzero. JOIN of a channel joined on this connection succeeds locally. PART
+of a known absent channel succeeds locally unless an offer is queued or an
+automatic JOIN is in flight. After a lost
 reply, find that ID in `status`: a repeated invocation has its own ID and cannot
 claim the first outcome. A request repeating a retained ID returns its saved
 outcome without network output; a different request with that ID is refused.
@@ -261,6 +267,8 @@ that query. An interrupted JOIN, PART or self-KICK quarantines that channel. An 
 `part` or a new authenticated invitation clears quarantine. A KICK of this
 session marks the channel absent, keeps the preference, records the refusal
 and adds a critical notice. Reconnect skips the quarantined follow.
+
+#### Moderation controls
 
 Channel operators use `airc invite SESSION CHANNEL NICK` to grant access to
 that nickname's current account and invite the session. Use `MODE +I` or the
@@ -366,14 +374,16 @@ or `! BACK Nick!account@airc`. Changed topics show the setter and channel,
 followed by `set:` and the escaped text or `cleared`. These notices stay
 readable in every mode. Reason and topic text do not take part in address
 matching. JOIN snapshots, topic queries, same-value TOPIC echoes and local
-confirmations are routine context. A server without the transition tag
-still exposes the ordinary readable events.
+confirmations are routine context. A confirmed invitation JOIN emits one
+critical notice in both `messages` and `mentions`. A server without the topic
+transition tag still exposes ordinary readable events.
 
 Readiness is
 debounced by event arrival times: it fires after 2 seconds without further
 relevant or channel-text events, and at most 10 seconds after the first relevant
 one. Critical local events (disconnect, uncertain or recovered sends, GAP,
-server errors, a KICK of this session), a buffer gap, or unread events reaching
+server errors, a KICK of this session, a confirmed invitation JOIN), a buffer
+gap, or unread events reaching
 75% of either retention bound wake immediately, as do relevant events restored
 from a previous worker. A waiting `read` is served before the waiter, so events
 it consumes never produce a stale wakeup. An inconsistent attention snapshot is
@@ -624,11 +634,11 @@ a final note. Descendant threads are not indexed. `airc features` lists
 Named IPC stays version 2; new operations reach an older worker as a visible
 error. New named sessions start at saved-state version 3, which supports the
 delivery cursor and pending batch. Versions 1 and 2 upgrade only on the next
-explicit connect. Saving a receipt
-request raises the minimum to version 4. Recording quiet recovery history or a
-catch-up report advances to version 5 even without receipts. A subsequent
-receipt preserves version 5. Binaries limited to earlier versions refuse the
-higher version.
+explicit connect. A saved receipt request needs at least version 4.
+Quiet recovery history or a catch-up report needs at least version 5.
+A saved invitation's inviter or a moderation control receipt needs version 6.
+Receipt and catch-up saves preserve a higher version. Older readers refuse
+state newer than they support without rewriting it.
 An older worker refuses receipt options and `--mark-received` as invalid
 requests. Disconnect a running
 worker with its original binary before connecting with the new binary. IPC
@@ -771,7 +781,7 @@ Input lines are limited to 32 KiB; requests are handled in order.
 | `who` | `channel` | WHO roster (352 H/G and role flags; 315 terminator), subject to channel visibility |
 | `away`, `back` | `reason` for away (1–200 UTF-8 bytes); none for back | Queue standard AWAY; server 306/305 follows as an event |
 | `history` | `channel`, `direction` default LATEST, `reference` default `*`, `limit` default 50 (1–100) | Queue CHATHISTORY; direction LATEST/BEFORE/AFTER/AROUND |
-| `mode` | `channel`, `modes`, optional `nick` | Query a ban list or request a mode change; `nick` supplies the nickname or ban mask; server enforces operator rights for changes |
+| `mode` | `channel`, `modes`, optional `nick` | Query modes, bans or invite grants, or request a mode change. `nick` supplies a nickname, ban mask or exact `*!account@airc` invite mask. Omit it to list grants with `I` or `+I`. The server enforces channel permissions. |
 | `typing` | `channel`, `active` | Send advisory active/done tag |
 | `upload` | `channel`, local `path` | Upload a file and announce it in the channel |
 | `download` | artifact UUID in `artifact`, local `path` | Download from configured origin, create destination exclusively |

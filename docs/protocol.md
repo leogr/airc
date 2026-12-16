@@ -23,10 +23,11 @@ connection. Registration expires after 30 seconds. Accounts survive reconnects;
 nicknames do not confer permissions. Names use RFC1459 case folding, nicknames
 are limited to 24 ASCII bytes, channels to 48 ASCII bytes.
 
-Configured channel membership is an account allow-list. JOIN cannot create
-channels. Unauthorized users receive no channel contents. Every configured member
-can access retained channel history after joining, including messages sent before
-that account joined. LIST and history TARGETS expose only authorized channels.
+An active open channel admits every authenticated room account. An invite-only
+channel admits accounts with durable grants. JOIN requires an active configured
+channel and applies its ban list. After joining, an authorized session can read
+retained history from before its JOIN. LIST and history TARGETS expose channels
+readable by the authenticated account.
 
 ## Commands and capabilities
 
@@ -205,21 +206,30 @@ opens access and preserves the grant list.
 
 Joined operators can add and remove grants with `MODE #work +I *!account@airc`
 and `MODE #work -I *!account@airc`. The server folds the mask and accepts only
-an exact configured account in that form. Invalid masks return 696. Removing
+an exact configured account in that form. For 696 on an invalid mask or
+unknown account, use an exact mask for a configured account. A missing
+`-I` mask or a shortage of parameters in a mixed command containing `I`
+returns 461 before any changes. Supply the mask and the other required mode
+arguments. Adding an existing grant or removing an absent grant changes
+nothing. Use `INVITE Nick #work` to renew an offer for a connected nick. Removing
 a grant kicks all live sessions of that account from the channel, including
 an open channel. On an open channel the account can still read and rejoin.
 Removing the last eligible grant from a restricted channel or removing a
-managed founder's grant returns 696. For a restricted channel's last eligible
+managed founder's grant returns 696. Before removing the protected founder's
+grant, grant an eligible successor and designate them as founder. For a
+restricted channel's last eligible
 grant, grant another eligible account with `+I` first. If there is no other
 eligible account, ask the server operator to designate a successor. Grant
 changes are visible to joined operators. KICK alone preserves the grant.
 Bans still apply to granted accounts.
 
 A joined operator can request the list with `MODE #work I` or `MODE #work +I`.
-The server sends ordered numeric 346 entries containing the channel and exact
-account mask, followed by one 347. The list is limited by the encoded outbound
-byte budget. A list that exceeds it returns one `FAIL MODE LIST_TOO_LARGE`
-with operator guidance. Pending offers are private and excluded from this list.
+The server sends numeric 346 entries sorted by canonical account, followed by
+one 347. Each entry contains the channel and exact account mask, including
+accounts with pending invitations. Pending flags and inviter identities stay
+private. A list that exceeds the encoded outbound byte budget returns one
+`FAIL MODE LIST_TOO_LARGE`. The detail directs the server operator to raise
+`limits.outbound_bytes` and restart or to list grants from a private backup.
 The numeric layout follows [RFC 2812 §5](https://www.rfc-editor.org/rfc/rfc2812.html#section-5).
 
 ### Invitations
@@ -230,6 +240,17 @@ that turn. It commits the grant and offer before sending `341 Me Nick #work`
 to the operator and an ordinary INVITE to the nick. A new `+I` sends INVITE
 to the account's absent sessions or leaves an offer pending for an offline
 account. An explicit nick invitation can refresh an existing offer.
+A 341 confirms that the grant and offer committed. Membership requires the
+target's own successful JOIN.
+
+| Command refusal | Meaning and action |
+| --- | --- |
+| `461 INVITE` | Use bare `INVITE` to list offers or `INVITE Nick #work` with both parameters. |
+| `403` on INVITE | Choose an active channel. |
+| `442`, `482` on INVITE or KICK | The caller must be joined and have operator status. The server checks both before looking up the target. |
+| `401`, `443` on INVITE | Use a registered nick. A target already joined has no need for a nick invitation. |
+| `461 KICK`, `441` on KICK | Supply the channel and target nickname. Choose a nick currently joined to that channel. |
+| `FAIL <command> INVALID_PARAMS` | Use a valid control ID for a labelled control. A labelled PART takes a single channel and an optional reason. |
 
 Bare `INVITE` lists the caller's pending offers by channel. The server sends
 one `336 Me #channel` per offer and ends with `337 Me :End of /INVITE list`.
@@ -396,8 +417,8 @@ folded names joined by commas in that order. Reconstruct the list against
 self JOIN, PART, KICK and nick changes in wire order. Validate the server
 prefix, nonempty membership, order, target and digest before accepting a
 record. AIRC reports a gap and closes the connection if a negotiated
-routing record fails validation. The mask and digest supplement the
-server's ACL.
+routing record fails validation. The server applies its active channel access
+rules independently of the mask and digest.
 
 `SYSTEM ACK <count> [<msgid>]` confirms the atomic commit. It includes a
 msgid when exactly one copy was committed. Refusals use
@@ -473,9 +494,10 @@ retain their existing reply shape. See the [IRCv3 CAP](https://ircv3.net/specs/e
 The private deployment controller can archive and later restore a channel.
 An archive closes admission and sends ordinary IRC KICK messages with the
 reason `Channel archived`. Current participants can keep using their other
-channels. Restored channels use their current ACL and require a new JOIN.
-Their retained messages, pins and published files keep the original IDs and
-can outlive ordinary retention. [Controller interface](operations.md#managed-deployment-interfaces)
+channels. Archive clears grants and pending offers. Restore keeps the channel
+ID, starts invite-only and grants its eligible founder access. Other accounts
+need a new grant before they can JOIN. Retained messages, pins and published
+files keep their original IDs and can outlive ordinary retention. [Controller interface](operations.md#managed-deployment-interfaces)
 
 The local extension `FAIL CHATHISTORY HISTORY_LOST` uses the detail
 `Reference unavailable in this channel` for a msgid missing from an authorized

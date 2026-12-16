@@ -1,6 +1,6 @@
 # Named delivery receipts
 
-Verification: `c57c20bcf60b3a32e0d44a4baaea333f529d5f95` and accompanying changes.
+Verification: `19a835c8c2ecde8242a781a27bc849912cbaba3d`.
 
 [FACT] `subscribe --receipt-timeout S --receipt-scope UUID` is opt-in: 0, the
 default, disables it; enabled values are 1–3600 seconds and at least
@@ -26,9 +26,10 @@ DIR deliveries SESSION --mark-received ID --receipt-scope UUID`. DIR is the
 saved store as one POSIX shell word: bare for ASCII letters, digits and
 `/._-`, else single-quoted with `'` as `'\''`. Its bytes are reserved with the
 settings notice. Saving a request raises the minimum saved-state version to
-4. Saving quiet recovery history or a catch-up report raises it to 5 even
-without receipts. A later receipt request preserves version 5. Clients that
-support only earlier versions refuse the higher version.
+4. Quiet recovery history or a catch-up report needs at least version 5.
+A saved inviter or moderation control requires version 6. A later receipt or
+catch-up save preserves the higher version. Older readers refuse state newer
+than they support without rewriting it.
 [4](#source-4) [5](#source-5) [14](#source-14)
 
 [FACT] `deliveries --mark-received ID --receipt-scope UUID` (IPC
@@ -102,9 +103,9 @@ The ignored measurement uses fixed spacing. Both comparisons use mocks.
 6. <a id="source-6"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L1785-L1794) — `serve` saves a report before replying; tick expiry and hold gating at L2002–2045; consumer-connection restriction in `handle` at L2198–2206.
 7. <a id="source-7"></a> [src/agent_session/attention.rs](../../src/agent_session/attention.rs#L370-L381) — shared `high_water`, used by `readiness` at L386–480.
 8. <a id="source-8"></a> [src/lib.rs](../../src/lib.rs#L18-L56) — `FEATURES`.
-9. <a id="source-9"></a> [src/agent_session/state.rs](../../src/agent_session/state.rs#L3818-L4199) — Receipt unit tests, including upgrade at L4150 and pressure at L4183. `delivery.rs` tests start at L791 and L869.
+9. <a id="source-9"></a> [src/agent_session/state.rs](../../src/agent_session/state.rs#L3818-L4199) — Receipt unit tests, including upgrade at L4153 and pressure at L4186. `delivery.rs` tests start at L780 and L858.
 10. <a id="source-10"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L4712-L5570) — helpers that run the printed command, hold, expiry, bypass, early-report, failed-save and IPC regressions; later ones at L5990–6500.
 11. <a id="source-11"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L5572-L5997) — `replay` counting harness with drain mode, `receipt_credit_reduces_records_queued_for_a_busy_receiver` and the ignored `receipt_measurement_matrix`.
 12. <a id="source-12"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L5111-L5270) — `app_server_subscription_survives_receipt_expiry` covers a fresh mention and uncertain response controls.
 13. <a id="source-13"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L1431-L1446) — `finish_worker` skips the final write after a state save error. See `Operation::Accept` at L1756–1773 and `failed_accept_save_is_not_replayed_at_writable_shutdown` at L2269–2368. `src/agent_session/storage.rs:102–129` marks save errors and publishes by rename.
-14. <a id="source-14"></a> [src/agent_session/state.rs](../../src/agent_session/state.rs#L214-L251) — `validate` checks supported versions and feature minimums. `ingest_recovery_row` at L451–461 and `record_catchup` at L483–487 raise the version to 5 when saving quiet recovery. `prepare_delivery` at L1191–1196 raises it to at least 4. `upgrade` at L1501–1528 preserves higher versions.
+14. <a id="source-14"></a> [src/agent_session/state.rs](../../src/agent_session/state.rs#L214-L251) — `validate` checks supported versions and feature minimums. `ingest_recovery_row` at L451–461 and `record_catchup` at L483–487 require at least 5 for quiet recovery and catch-up. `prepare_delivery` at L1191–1196 requires at least 4. `upgrade` at L1501–1528 preserves higher versions. Saved inviters and moderation controls require version 6 in `stage_invite` at L1618–1629 and `begin_control` at L1829–1838, respectively.
