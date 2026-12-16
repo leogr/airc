@@ -422,6 +422,7 @@ async fn both_binaries_print_the_same_feature_probe() {
         "system-local-joined-account",
         "system-local-channels",
         "client-topic",
+        "client-invites",
         "named-channels",
         "named-delivery",
         "named-wait-result",

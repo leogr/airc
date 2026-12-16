@@ -1,11 +1,11 @@
 # Agent invitation handling
 
-Verification: `672dd4952f891f26eefa02416749df489f285e05` and accompanying changes.
+Verification: `b1ba5d00dec6c7dcff1f358e4c12ad341400fdc6` and accompanying changes.
 
 [FACT] Named clients negotiate `airc.dev/invites` when the server also offers
-`message-tags`. JSONL requires version 2 and explicit
-`--auto-join-invites`. Discovery starts after `ready`. Ordinary consumers
-retain their configured JOIN behavior. [1](#source-1) [2](#source-2)
+`message-tags`. JSONL v2 reports that negotiated capability in `ready.invites`.
+Discovery and automatic JOIN require explicit `--auto-join-invites` in JSONL;
+discovery starts after `ready`. Ordinary consumers use their configured JOINs. [1](#source-1) [2](#source-2)
 
 [FACT] The client requests one bare INVITE list. It accepts a 336 only while
 that list is open, from the registered server and for the current nick.
@@ -45,9 +45,21 @@ free a slot. Queue overflow makes absence alone insufficient to settle PART.
 [FACT] An opted-in JSONL v2 stream reports confirmed or refused invitation
 JOIN results through read. Confirmation carries the authenticated self JOIN.
 If a configured or explicit JOIN covers a queued offer, it consumes that offer
-and emits one invitation confirmation with the latest inviter. A duplicate JOIN is refused locally, and a confirmed self KICK can settle
+and emits one invitation confirmation with the latest inviter. A duplicate
+JOIN is refused locally, and a confirmed self KICK can settle
 a concurrent PART. The consumer supplies saved follows in the next epoch's
 configuration. [2](#source-2) [8](#source-8)
+
+[FACT] Named and JSONL v2 INVITE and KICK share a control-ID matcher. INVITE
+matches the registered server, recipient, target nick and channel in 341 and
+requires a single canonical account proof. KICK matches the issuer's
+own authenticated prefix and exact target. The named log binds the target to
+one durable receipt before writing and saves the outcome before reply. JSONL
+emits a correlated `receipt` event through read and carries unresolved IDs in
+`closed.uncertain`, including on a framing failure. The frontend refuses uploads
+and downloads while moderation awaits confirmation. Both frontends use one
+bounded control lane. [8](#source-8) [16](#source-16)
+[14](#source-14) [15](#source-15)
 
 [FACT] Isolated socket tests cover discovery timeout, arrival during recovery,
 save failure, crashes on either side of JOIN and notice publication, PART,
@@ -60,16 +72,19 @@ checkpoints during a departure save. [9](#source-9) [10](#source-10) [13](#sourc
 
 ## Sources
 
-1. <a id="source-1"></a> [src/client.rs](../../src/client.rs#L265-L452) — Named registration, capability selection and authenticated numerics.
-2. <a id="source-2"></a> [src/client.rs](../../src/client.rs#L942-L1052) — JSONL opt-in, ready and list ordering. Inbound routing and read dispatch are in `observe_with_system` and `run_frontend_v2`.
+1. <a id="source-1"></a> [src/client.rs](../../src/client.rs#L266-L454) — Named registration, capability selection and authenticated numerics.
+2. <a id="source-2"></a> [src/client.rs](../../src/client.rs#L952-L1068) — JSONL opt-in, ready and list ordering. Inbound routing and read dispatch are in `observe_with_system` and `run_frontend_v2`.
 3. <a id="source-3"></a> [src/client/invites.rs](../../src/client/invites.rs#L14-L275) — Bounded offers, authenticated discovery and shared JOIN and control-ID matching. `Message::parse` withholds repeated reserved proofs at `src/protocol.rs:71–108`.
 4. <a id="source-4"></a> [src/agent_session/history.rs](../../src/agent_session/history.rs#L1037-L1285) — Discovery, bounded JOIN, immediate startup saves and recovery channel progress.
-5. <a id="source-5"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L1307-L1359) — Save before the initial JOINs. `serve` saves after processing live events at L1539–1605, and before sending a live JOIN at L2035–2061.
-6. <a id="source-6"></a> [src/agent_session/state.rs](../../src/agent_session/state.rs#L1545-L1807) — Durable annotation, confirmation, refusal, history and state changes. The 16 MiB limit and atomic publication are at `src/agent_session/storage.rs:12,102–123`.
-7. <a id="source-7"></a> [src/agent_session/channels.rs](../../src/agent_session/channels.rs#L1075-L1380) — Control admission, capacity refusal and private reply matching. `tracked_keys` and `next_invite` are at L440–468.
-8. <a id="source-8"></a> [src/client/stream_invites.rs](../../src/client/stream_invites.rs#L16-L302) — Live membership, departure serialization and JSONL results.
-9. <a id="source-9"></a> [tests/named_sessions/invite_join.rs](../../tests/named_sessions/invite_join.rs#L230-L1258) — Named socket fault cases and opted-in versus passive stream tests.
+5. <a id="source-5"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L1350-L1402) — Save before the initial JOINs. `serve` saves after processing live events at L1582–1648, and before sending a live JOIN at L2078–2104.
+6. <a id="source-6"></a> [src/agent_session/state.rs](../../src/agent_session/state.rs#L1546-L1814) — Durable annotation, confirmation, refusal, history and state changes. The 16 MiB limit and atomic publication are at `src/agent_session/storage.rs:12,102–123`.
+7. <a id="source-7"></a> [src/agent_session/channels.rs](../../src/agent_session/channels.rs#L1122-L1480) — Control admission, capacity refusal and private reply matching. `tracked_keys` and `next_invite` are at L481–509.
+8. <a id="source-8"></a> [src/client/stream_invites.rs](../../src/client/stream_invites.rs#L11-L417) — Live membership, departure serialization and JSONL results.
+9. <a id="source-9"></a> [tests/named_sessions/invite_join.rs](../../tests/named_sessions/invite_join.rs#L259-L1727) — Named socket fault cases and opted-in versus passive stream tests.
 10. <a id="source-10"></a> [tests/named_sessions/retained_seed.rs](../../tests/named_sessions/retained_seed.rs#L45-L260) — Retained state, pending batch equality and later invitation.
 11. <a id="source-11"></a> [IRCv3 message tags](https://ircv3.net/specs/extensions/message-tags#format) — Tag format and duplicate-key handling.
 12. <a id="source-12"></a> [src/server/core.rs](../../src/server/core.rs#L1531-L1553) — Clears the pending offer before returning 442.
-13. <a id="source-13"></a> [src/agent_session/state.rs](../../src/agent_session/state.rs#L2928-L3181) — Capacity, cancellation, reopen and recovery-checkpoint unit tests.
+13. <a id="source-13"></a> [src/agent_session/state.rs](../../src/agent_session/state.rs#L2940-L3196) — Capacity, cancellation, reopen and recovery-checkpoint unit tests.
+14. <a id="source-14"></a> [src/client/invites.rs](../../src/client/invites.rs#L278-L372) — Moderation request construction and scoped reply matching.
+15. <a id="source-15"></a> [src/agent_session/channels.rs](../../src/agent_session/channels.rs#L1122-L1419) — Durable named control binding and settlement.
+16. <a id="source-16"></a> [src/client.rs](../../src/client.rs#L1497-L1854) — Input framing, artifact admission and close reporting in `run_frontend_v2`.

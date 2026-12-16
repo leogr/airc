@@ -85,6 +85,8 @@ async fn wait_joined(f: &Fixture) {
 enum Gate {
     OmitListEnd,
     ListEnd,
+    InviteReply,
+    LegacyCaps,
     RecoveryInvite,
     Offer,
     JoinRequest(&'static str),
@@ -99,6 +101,10 @@ impl Gate {
     fn matches(self, message: &Message) -> bool {
         match self {
             Self::OmitListEnd | Self::ListEnd => message.command == "337",
+            Self::InviteReply => message.command == "341",
+            Self::LegacyCaps => {
+                message.command == "CAP" && message.params.get(1).is_some_and(|verb| verb == "LS")
+            }
             Self::RecoveryInvite => {
                 message.command == "BATCH"
                     && message.params.first().is_some_and(|id| id.starts_with('-'))
@@ -120,12 +126,18 @@ impl Gate {
     }
 }
 
+#[derive(Default)]
+struct WireCounts {
+    joins: AtomicUsize,
+    moderation: AtomicUsize,
+}
+
 struct WireGate {
     port: u16,
     caught: mpsc::Receiver<()>,
     decision: watch::Sender<Option<bool>>,
     task: tokio::task::JoinHandle<()>,
-    joins: Arc<AtomicUsize>,
+    counts: Arc<WireCounts>,
     part_442: Arc<Notify>,
 }
 
@@ -141,21 +153,44 @@ async fn pump(
     mut gate: Option<Gate>,
     caught: mpsc::Sender<()>,
     mut decision: watch::Receiver<Option<bool>>,
-    joins: Option<Arc<AtomicUsize>>,
+    counts: Option<Arc<WireCounts>>,
     part_442: Arc<Notify>,
 ) {
     let mut rx = BufReader::new(rx);
     let mut held_history_end = None;
     while let Ok(Some(line)) = read_line(&mut rx, 4608).await {
         let frame = Message::parse(&line).unwrap();
-        if frame.command == "JOIN"
-            && let Some(joins) = &joins
-        {
-            joins.fetch_add(1, Ordering::Relaxed);
+        if let Some(counts) = &counts {
+            if frame.command == "JOIN" {
+                counts.joins.fetch_add(1, Ordering::Relaxed);
+            }
+            if matches!(frame.command.as_str(), "INVITE" | "KICK")
+                && frame.tags.contains_key("+airc.dev/control-id")
+            {
+                counts.moderation.fetch_add(1, Ordering::Relaxed);
+            }
         }
         if gate.is_some_and(|gate| gate.matches(&frame)) {
             if gate == Some(Gate::OmitListEnd) {
                 gate = None;
+                continue;
+            }
+            if gate == Some(Gate::LegacyCaps) {
+                gate = None;
+                let mut legacy = frame;
+                let caps = legacy.params.last_mut().unwrap();
+                *caps = caps
+                    .split_whitespace()
+                    .filter(|cap| *cap != "airc.dev/invites")
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                if tx
+                    .write_all(legacy.encode().unwrap().as_bytes())
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
                 continue;
             }
             if gate == Some(Gate::RecoveryInvite) {
@@ -213,7 +248,7 @@ async fn pump(
         if tx.write_all(line.as_bytes()).await.is_err() {
             break;
         }
-        if joins.is_none()
+        if counts.is_none()
             && frame.command == "442"
             && frame.tags.contains_key("airc.dev/control-id")
         {
@@ -382,8 +417,8 @@ async fn relay(server: &RunningServer, gate: Option<Gate>) -> WireGate {
     let endpoint = server.address.unwrap();
     let (caught_tx, caught) = mpsc::channel(1);
     let (decision, decision_rx) = watch::channel(None);
-    let joins = Arc::new(AtomicUsize::new(0));
-    let recorded = joins.clone();
+    let counts = Arc::new(WireCounts::default());
+    let recorded = counts.clone();
     let part_442 = Arc::new(Notify::new());
     let part_reply = part_442.clone();
     let task = tokio::spawn(async move {
@@ -416,7 +451,7 @@ async fn relay(server: &RunningServer, gate: Option<Gate>) -> WireGate {
         caught,
         decision,
         task,
-        joins,
+        counts,
         part_442,
     }
 }
@@ -522,7 +557,7 @@ async fn invitation_save_failure_leaves_the_offer_pending_without_a_join() {
     fs::remove_dir(&path).unwrap();
     fs::rename(&before, &path).unwrap();
     stopped.unwrap();
-    assert_eq!(gate.joins.load(Ordering::Relaxed), 0);
+    assert_eq!(gate.counts.joins.load(Ordering::Relaxed), 0);
     assert_eq!(fs::read(&path).unwrap(), old);
     eventually(
         || f.ok(&["status", "trial"]),
@@ -788,7 +823,7 @@ async fn jsonl_only_joins_on_invitation_for_an_opted_in_v2_stream() {
                 }
             }
             assert_eq!(confirmations, 2);
-            assert_eq!(gate.joins.load(Ordering::Relaxed), 2);
+            assert_eq!(gate.counts.joins.load(Ordering::Relaxed), 2);
         } else {
             // A valid pending grant remains for the opted-in client. A NAMES
             // probe by the joined peer proves neither passive client joined.
@@ -925,7 +960,7 @@ async fn jsonl_join_with_queued_offer(configured: bool) {
             .unwrap()
             .success()
     );
-    assert_eq!(gate.joins.load(Ordering::Relaxed), 1);
+    assert_eq!(gate.counts.joins.load(Ordering::Relaxed), 1);
     server.shutdown().await.unwrap();
 }
 
@@ -951,6 +986,440 @@ async fn read_through(
         }
     }
     panic!("expected stream evidence after {observed:?}");
+}
+
+fn operator_config(f: &Fixture, server: &RunningServer, port: Option<u16>) -> PathBuf {
+    let mut config = f.client(server, "human");
+    if let Some(port) = port {
+        config.port = port;
+        config.regain = true;
+    }
+    let path = f.dir.path().join("alice.toml");
+    write_private(&path, toml::to_string(&config).unwrap().as_bytes()).unwrap();
+    path
+}
+
+async fn guest(f: &Fixture, server: &RunningServer) -> client::Connection {
+    let mut config = f.client(server, "alice");
+    config.nick = "Guest".into();
+    config.channels.clear();
+    client::connect(&config).await.unwrap()
+}
+
+#[tokio::test]
+async fn moderation_named_binds_grantee_and_saves_self_kick_before_reply() {
+    let f = fixture();
+    let server = f.start().await;
+    operator_config(&f, &server, None);
+    f.connect(&server).await;
+    // The target nickname previously belonged to a different account.
+    let mut prior = f.client(&server, "human");
+    prior.nick = "Guest".into();
+    prior.channels.clear();
+    let mut prior = client::connect(&prior).await.unwrap();
+    prior
+        .outbound
+        .send(vec![Message::new("NICK", ["Earlier"])])
+        .await
+        .unwrap();
+    assert_eq!(next(&mut prior, "NICK").await.params, ["Earlier"]);
+    let mut guest = guest(&f, &server).await;
+
+    let invited = f.ok(&["invite", "trial", "#work", "gUeSt"]).await;
+    assert!(
+        invited.starts_with("Invited Guest(alice) to #work. operation_id="),
+        "{invited}"
+    );
+    let offer = next(&mut guest, "INVITE").await;
+    assert_eq!(offer.params, ["Guest", "#work"]);
+    guest
+        .outbound
+        .send(vec![Message::new("JOIN", ["#work"])])
+        .await
+        .unwrap();
+    assert_eq!(next(&mut guest, "JOIN").await.params, ["#work"]);
+    let kicked = f.ok(&["kick", "trial", "#work", "guest"]).await;
+    assert!(
+        kicked.starts_with("Kicked Guest from #work. operation_id="),
+        "{kicked}"
+    );
+    assert_eq!(
+        next(&mut guest, "KICK").await.params[..2],
+        ["#work", "Guest"]
+    );
+    assert!(
+        f.ok(&["status", "trial"])
+            .await
+            .contains("channel #work: followed; joined")
+    );
+
+    let self_kick = f.ok(&["kick", "trial", "#work", "human"]).await;
+    let id = self_kick.trim().split_once("operation_id=").unwrap().1;
+    let state = saved(&f);
+    assert_eq!(state["version"], 6);
+    assert!(
+        state["channels"]["quarantine"]["#work"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("removed by KICK")
+    );
+    assert!(
+        state["channels"]["receipts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|receipt| receipt["operation_id"] == id
+                && receipt["nick"] == "human"
+                && receipt["outcome"] == "confirmed")
+    );
+    f.ok(&["disconnect", "trial"]).await;
+    f.connect(&server).await;
+    let status = f.ok(&["status", "trial"]).await;
+    assert!(
+        status.contains("channel #work: followed; absent") && status.contains("quarantined"),
+        "{status}"
+    );
+    f.ok(&["disconnect", "trial"]).await;
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn moderation_named_lost_confirmation_keeps_the_bound_uncertain_receipt() {
+    use airc::agent_session::{Operation, call};
+
+    let f = fixture();
+    let server = f.start().await;
+    let mut gate = relay(&server, Some(Gate::InviteReply)).await;
+    operator_config(&f, &server, Some(gate.port));
+    f.connect(&server).await;
+    let mut guest = guest(&f, &server).await;
+    let operation = || Operation::Invite {
+        channel: "#work".into(),
+        nick: "Guest".into(),
+        operation_id: "01111111111111111111111111111111".into(),
+    };
+    let (reply, ()) = tokio::join!(call(&f.root, "trial", operation()), async {
+        await_gate(&mut gate).await;
+        assert_eq!(next(&mut guest, "INVITE").await.params, ["Guest", "#work"]);
+        assert_eq!(
+            saved(&f)["channels"]["pending"]["operation_id"],
+            "01111111111111111111111111111111"
+        );
+        gate.decision.send(Some(false)).unwrap();
+    });
+    assert!(!reply.unwrap().ok);
+    eventually(
+        || f.ok(&["status", "trial"]),
+        |status| status.contains("worker not running"),
+    )
+    .await;
+    f.connect(&server).await;
+    let reply = call(&f.root, "trial", operation()).await.unwrap();
+    assert!(
+        !reply.ok && reply.text.contains("outcome unknown"),
+        "{}",
+        reply.text
+    );
+    let status = f.ok(&["status", "trial"]).await;
+    assert!(
+        status.contains("invite #work Guest") && status.contains(": uncertain:"),
+        "{status}"
+    );
+    assert!(
+        status.contains("channel #work: followed; joined") && !status.contains("quarantined"),
+        "{status}"
+    );
+    f.ok(&["disconnect", "trial"]).await;
+    server.shutdown().await.unwrap();
+}
+
+async fn jsonl_command(
+    requests: &mut tokio::process::ChildStdin,
+    replies: &mut BufReader<tokio::process::ChildStdout>,
+    request: serde_json::Value,
+) -> serde_json::Value {
+    requests
+        .write_all(format!("{request}\n").as_bytes())
+        .await
+        .unwrap();
+    let reply = event(replies).await;
+    assert_eq!(reply["id"], request["id"], "{reply}");
+    reply
+}
+
+fn operator_stream(file: &std::path::Path) -> tokio::process::Child {
+    tokio::process::Command::new(env!("CARGO_BIN_EXE_airc"))
+        .arg("--config")
+        .arg(file)
+        .args(["--jsonl", "2"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap()
+}
+
+#[tokio::test]
+async fn moderation_jsonl_confirms_and_refuses_without_auto_join() {
+    let f = fixture();
+    let server = f.start().await;
+    let mut gate = relay(&server, Some(Gate::InviteReply)).await;
+    let config_file = operator_config(&f, &server, Some(gate.port));
+    let artifact_origin = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    artifact_origin.set_nonblocking(true).unwrap();
+    let mut config = ClientConfig::load(&config_file).unwrap();
+    config.artifact_url = Some(format!("http://{}", artifact_origin.local_addr().unwrap()));
+    fs::write(&config_file, toml::to_string(&config).unwrap()).unwrap();
+    let upload = f.dir.path().join("upload.txt");
+    let download = f.dir.path().join("download.txt");
+    fs::write(&upload, b"moderation fixture").unwrap();
+    let mut stream = operator_stream(&config_file);
+    let mut requests = stream.stdin.take().unwrap();
+    let mut replies = BufReader::new(stream.stdout.take().unwrap());
+    let ready = event(&mut replies).await;
+    assert_eq!(ready["invites"], true);
+    assert!(ready.get("auto_join_invites").is_none());
+    let mut cursor = 0;
+    let mut prior = f.client(&server, "human");
+    prior.nick = "Guest".into();
+    let prior = client::connect(&prior).await.unwrap();
+    read_through(&mut requests, &mut replies, &mut cursor, |frame| {
+        frame["command"] == "JOIN" && frame["prefix"] == "Guest!human@airc"
+    })
+    .await;
+    prior
+        .outbound
+        .send(vec![Message::new("NICK", ["Earlier"])])
+        .await
+        .unwrap();
+    read_through(&mut requests, &mut replies, &mut cursor, |frame| {
+        frame["command"] == "NICK"
+            && frame["prefix"] == "Guest!human@airc"
+            && frame["params"][0] == "Earlier"
+    })
+    .await;
+    let mut guest = guest(&f, &server).await;
+    for (id, op, state) in [
+        (25, "invite", "confirmed"),
+        (26, "kick", "rejected"),
+        (27, "kick", "confirmed"),
+    ] {
+        if id == 27 {
+            guest
+                .outbound
+                .send(vec![Message::new("JOIN", ["#work"])])
+                .await
+                .unwrap();
+            assert_eq!(next(&mut guest, "JOIN").await.params, ["#work"]);
+        }
+        let pending = jsonl_command(
+            &mut requests,
+            &mut replies,
+            json!({"id":id,"op":op,"channel":"#work","nick":"gUeSt"}),
+        )
+        .await;
+        assert_eq!(pending["result"]["state"], "pending", "{pending}");
+        let receipt = pending["result"]["receipt"].as_str().unwrap();
+        if op == "invite" {
+            await_gate(&mut gate).await;
+            for transfer in [
+                json!({"id":41,"op":"upload","channel":"#work","path":upload}),
+                json!({"id":42,"op":"download","artifact":"123e4567-e89b-42d3-a456-426614174000","path":download}),
+            ] {
+                let refused = jsonl_command(&mut requests, &mut replies, transfer).await;
+                assert_eq!(refused["ok"], false, "{refused}");
+                assert_eq!(
+                    refused["error"],
+                    "not sent: another channel control awaits confirmation"
+                );
+            }
+            assert_eq!(
+                artifact_origin.accept().unwrap_err().kind(),
+                std::io::ErrorKind::WouldBlock
+            );
+            assert!(!download.exists());
+            assert_eq!(fs::read(&upload).unwrap(), b"moderation fixture");
+            gate.decision.send(Some(true)).unwrap();
+        }
+        let events = read_through(&mut requests, &mut replies, &mut cursor, |frame| {
+            frame["receipt"] == receipt
+        })
+        .await;
+        let matches = events
+            .iter()
+            .filter(|frame| frame["receipt"] == receipt)
+            .collect::<Vec<_>>();
+        assert_eq!(matches.len(), 1, "{events:?}");
+        let outcome = matches[0];
+        assert_eq!(outcome["op"], op, "{outcome}");
+        assert_eq!(outcome["state"], state, "{outcome}");
+        assert_eq!(
+            outcome["nick"],
+            if state == "rejected" {
+                "gUeSt"
+            } else {
+                "Guest"
+            }
+        );
+        assert_eq!(outcome["channel"], "#work");
+        if op == "invite" {
+            assert_eq!(outcome["account"], "alice");
+            assert_eq!(outcome["target"], "Guest(alice)");
+            next(&mut guest, "INVITE").await;
+        } else if state == "rejected" {
+            assert_eq!(outcome["code"], "441");
+        } else {
+            assert_eq!(outcome["command"], "KICK");
+            assert_eq!(
+                next(&mut guest, "KICK").await.params[..2],
+                ["#work", "Guest"]
+            );
+        }
+    }
+    assert_eq!(
+        jsonl_command(&mut requests, &mut replies, json!({"id":99,"op":"quit"})).await["ok"],
+        true
+    );
+    assert!(
+        timeout(CLI_BUDGET, stream.wait())
+            .await
+            .unwrap()
+            .unwrap()
+            .success()
+    );
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn moderation_jsonl_reports_uncertainty_after_a_lost_reply() {
+    moderation_close_reports_uncertainty(None).await;
+}
+
+#[tokio::test]
+async fn moderation_jsonl_reports_uncertainty_after_truncated_input() {
+    moderation_close_reports_uncertainty(Some(b"{\"id\":3")).await;
+}
+
+#[tokio::test]
+async fn moderation_jsonl_reports_uncertainty_after_invalid_utf8() {
+    moderation_close_reports_uncertainty(Some(b"\xff\n")).await;
+}
+
+async fn moderation_close_reports_uncertainty(bad_input: Option<&[u8]>) {
+    let f = fixture();
+    let server = f.start().await;
+    let mut guest = guest(&f, &server).await;
+    let mut gate = relay(&server, Some(Gate::InviteReply)).await;
+    let mut stream = operator_stream(&operator_config(&f, &server, Some(gate.port)));
+    let mut requests = stream.stdin.take().unwrap();
+    let mut replies = BufReader::new(stream.stdout.take().unwrap());
+    assert_eq!(event(&mut replies).await["invites"], true);
+    let pending = jsonl_command(
+        &mut requests,
+        &mut replies,
+        json!({"id":1,"op":"invite","channel":"#work","nick":"Guest"}),
+    )
+    .await;
+    assert_eq!(pending["result"]["state"], "pending", "{pending}");
+    await_gate(&mut gate).await;
+    next(&mut guest, "INVITE").await;
+    let refused = jsonl_command(
+        &mut requests,
+        &mut replies,
+        json!({"id":2,"op":"kick","channel":"#work","nick":"Guest"}),
+    )
+    .await;
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert!(refused["error"].as_str().unwrap().starts_with("not sent:"));
+    if let Some(bad_input) = bad_input {
+        // Complete UTF-8 input with bad JSON is an ordinary request error.
+        requests.write_all(b"{bad JSON}\n").await.unwrap();
+        assert_eq!(
+            event(&mut replies).await,
+            json!({"id":null,"ok":false,"error":"invalid request"})
+        );
+        requests.write_all(bad_input).await.unwrap();
+        drop(requests);
+    } else {
+        gate.decision.send(Some(false)).unwrap();
+    }
+    let closed = event(&mut replies).await;
+    assert_eq!(closed["event"], "closed");
+    assert_eq!(
+        closed["error"],
+        if bad_input.is_some() {
+            "invalid JSONL input framing"
+        } else {
+            "IRC disconnected; reconnect explicitly"
+        }
+    );
+    assert_eq!(
+        closed["uncertain"],
+        json!([{"receipt":pending["result"]["receipt"],"op":"invite","channel":"#work","nick":"Guest"}])
+    );
+    assert!(
+        !timeout(CLI_BUDGET, stream.wait())
+            .await
+            .unwrap()
+            .unwrap()
+            .success()
+    );
+    assert!(
+        timeout(CLI_BUDGET, read_line(&mut replies, 262144))
+            .await
+            .unwrap()
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(gate.counts.moderation.load(Ordering::Relaxed), 1);
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn moderation_refuses_locally_when_the_capability_is_missing() {
+    let f = fixture();
+    let server = f.start().await;
+    let mut gate = relay(&server, Some(Gate::LegacyCaps)).await;
+    let path = operator_config(&f, &server, Some(gate.port));
+    let mut stream = operator_stream(&path);
+    let mut requests = stream.stdin.take().unwrap();
+    let mut replies = BufReader::new(stream.stdout.take().unwrap());
+    assert_eq!(event(&mut replies).await["invites"], false);
+    let refused = jsonl_command(
+        &mut requests,
+        &mut replies,
+        json!({"id":1,"op":"invite","channel":"#work","nick":"Guest"}),
+    )
+    .await;
+    assert_eq!(refused["ok"], false);
+    assert!(
+        refused["error"]
+            .as_str()
+            .unwrap()
+            .contains("did not negotiate airc.dev/invites")
+    );
+    assert_eq!(
+        jsonl_command(&mut requests, &mut replies, json!({"id":2,"op":"quit"})).await["ok"],
+        true
+    );
+    assert!(
+        timeout(CLI_BUDGET, stream.wait())
+            .await
+            .unwrap()
+            .unwrap()
+            .success()
+    );
+
+    gate = relay(&server, Some(Gate::LegacyCaps)).await;
+    let mut config = ClientConfig::load(&path).unwrap();
+    config.port = gate.port;
+    fs::write(&path, toml::to_string(&config).unwrap()).unwrap();
+    f.connect(&server).await;
+    let refused = f.cli(&["kick", "trial", "#work", "Guest"]).await;
+    assert!(!refused.status.success());
+    assert!(text(&refused).contains("did not negotiate airc.dev/invites"));
+    f.ok(&["disconnect", "trial"]).await;
+    server.shutdown().await.unwrap();
 }
 
 fn with_extra(mode: airc::config::InitialChannelMode) -> Fixture {
@@ -1141,7 +1610,7 @@ async fn latest_live_inviter_is_saved_before_confirmation_and_survives_restart()
         assert_eq!(read.matches(LATEST).count(), 1, "{read}");
         assert!(!read.contains(NOTICE), "{read}");
         assert_eq!(
-            gate.joins.load(Ordering::Relaxed),
+            gate.counts.joins.load(Ordering::Relaxed),
             if restart { 2 } else { 1 }
         );
         f.ok(&["disconnect", "trial"]).await;
@@ -1167,7 +1636,7 @@ async fn a_late_offer_for_a_saved_startup_follow_gets_one_notice() {
     wait_joined(&f).await;
     let read = f.ok(&["read", "trial"]).await;
     assert_eq!(read.matches(NOTICE).count(), 1, "{read}");
-    assert_eq!(gate.joins.load(Ordering::Relaxed), 2);
+    assert_eq!(gate.counts.joins.load(Ordering::Relaxed), 2);
     f.ok(&["disconnect", "trial"]).await;
     server.shutdown().await.unwrap();
 }

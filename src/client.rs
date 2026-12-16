@@ -212,6 +212,7 @@ pub async fn connect_with(config: &ClientConfig, multiline: bool) -> Result<Conn
 enum ConnectionMode {
     Passive,
     Named,
+    JsonlControls,
     AutoInvites,
 }
 
@@ -315,7 +316,7 @@ async fn open_connection(
     mode: ConnectionMode,
 ) -> Result<NamedStartup> {
     let partial = mode == ConnectionMode::Named;
-    let scoped_joins = mode != ConnectionMode::Passive;
+    let scoped_joins = matches!(mode, ConnectionMode::Named | ConnectionMode::AutoInvites);
     let stream = match &config.unix {
         Some(path) => transport::connect_unix(path).await?,
         None => {
@@ -400,7 +401,8 @@ async fn open_connection(
                                 && has("server-time")
                                 && has("batch")))
                         && (*c != CATCH_UP || (partial && has("batch")))
-                        && (*c != INVITES_CAP || (scoped_joins && has("message-tags")))
+                        && (*c != INVITES_CAP
+                            || (mode != ConnectionMode::Passive && has("message-tags")))
                         && (*c != READ_ID_CAP
                             || (scoped_joins && READ_ID_DEPENDENCIES.iter().all(|cap| has(*cap))))
                         && has(c)
@@ -803,6 +805,14 @@ enum Operation {
         #[serde(default, deserialize_with = "optional_text")]
         text: Option<String>,
     },
+    Invite {
+        channel: String,
+        nick: String,
+    },
+    Kick {
+        channel: String,
+        nick: String,
+    },
     Members {
         channel: String,
     },
@@ -981,16 +991,20 @@ async fn frontend_config(
     );
     let mode = if auto_join_invites {
         ConnectionMode::AutoInvites
+    } else if version == 2 {
+        ConnectionMode::JsonlControls
     } else {
         ConnectionMode::Passive
     };
     let mut connection =
         connect_options(&config, version == 2, version == 2, want_system, mode).await?;
-    let accepts_invites =
-        auto_join_invites && crate::protocol::invites_enabled(&connection.capabilities);
+    let supports_invites =
+        version == 2 && crate::protocol::invites_enabled(&connection.capabilities);
+    let accepts_invites = auto_join_invites && supports_invites;
     let epoch = uuid::Uuid::new_v4().to_string();
     let mut ready = json!({"event":"ready","version":version,"epoch":epoch,"nick":config.nick,"account":config.account});
     if version == 2 {
+        ready["invites"] = json!(supports_invites);
         ready["multiline"] = json!(connection.multiline);
         ready["listener"] = json!(connection.capabilities.contains(LISTENER_CAP));
         ready["channel_pins"] = json!(pins::enabled(&connection.capabilities));
@@ -1005,13 +1019,15 @@ async fn frontend_config(
     }
     output.write_all(format!("{ready}\n").as_bytes()).await?;
     output.flush().await?;
-    let invitations = if accepts_invites {
+    let invitations = if supports_invites {
         let reads = ReadIds::new(connection.capabilities.contains(READ_ID_CAP));
-        let (invitations, list) = StreamInvites::start(reads);
-        connection
-            .outbound
-            .try_send(vec![list])
-            .context("invitation list was not sent")?;
+        let (invitations, list) = StreamInvites::start(reads, accepts_invites);
+        if let Some(list) = list {
+            connection
+                .outbound
+                .try_send(vec![list])
+                .context("invitation list was not sent")?;
+        }
         Some(invitations)
     } else {
         None
@@ -1422,7 +1438,7 @@ async fn run_frontend_v2(
     let mut pending: Option<Pending> = None;
     let mut pending_system: Option<PendingSystem> = None;
     let mut upload = None;
-    if invitations.is_some() {
+    if invitations.as_ref().is_some_and(|stream| stream.automatic) {
         // Configured JOINs were confirmed before ready. Account for the
         // buffered evidence before a request can duplicate those JOINs.
         for _ in 0..512 {
@@ -1479,7 +1495,11 @@ async fn run_frontend_v2(
                 continue;
             }
             line = incoming.recv(), if upload.is_none() => match line {
-                Some(line) => line?,
+                Some(Ok(line)) => line,
+                Some(Err(_)) => break "invalid JSONL input framing",
+                None if invitations.as_ref().is_some_and(StreamInvites::moderation_pending) => {
+                    break "input closed with an unconfirmed channel control";
+                }
                 None => return Ok(()),
             },
         };
@@ -1499,6 +1519,12 @@ async fn run_frontend_v2(
                 write_json(output, &system.result("uncertain", Value::Null)).await?;
             }
             write_json(output, &json!({"id":request.id,"ok":true})).await?;
+            if invitations
+                .as_ref()
+                .is_some_and(StreamInvites::moderation_pending)
+            {
+                break "quit with an unconfirmed channel control";
+            }
             return Ok(());
         }
         let response = match request.op {
@@ -1537,7 +1563,10 @@ async fn run_frontend_v2(
                             }
                             Err(_) => {}
                         }
-                        if invitations.is_none() {
+                        if !invitations
+                            .as_ref()
+                            .is_some_and(|stream| stream.automatic || stream.moderation_pending())
+                        {
                             break;
                         }
                         if !advance_invites(
@@ -1588,8 +1617,18 @@ async fn run_frontend_v2(
                 if invitations.is_some() =>
             {
                 let sent = to_message(operation).and_then(|message| {
-                    let invites = invitations.as_mut().expect("opted-in stream");
-                    invites.user_control(message)
+                    let invites = invitations
+                        .as_mut()
+                        .expect("negotiated invitation controls");
+                    if invites.automatic {
+                        invites.user_control(message)
+                    } else {
+                        ensure!(
+                            !invites.busy(),
+                            "not sent: another channel control awaits confirmation"
+                        );
+                        Ok(Some(message))
+                    }
                 });
                 match sent {
                     Ok(message) => {
@@ -1603,6 +1642,30 @@ async fn run_frontend_v2(
                         )
                     }
                     Err(error) => Err(error),
+                }
+            }
+            operation @ (Operation::Invite { .. } | Operation::Kick { .. }) => {
+                if let Some(invites) = invitations.as_mut() {
+                    let (action, channel, nick) = match operation {
+                        Operation::Invite { channel, nick } => {
+                            (invites::Action::Invite, channel, nick)
+                        }
+                        Operation::Kick { channel, nick } => (invites::Action::Kick, channel, nick),
+                        _ => unreachable!(),
+                    };
+                    if pending.is_some() || pending_system.is_some() {
+                        Err(anyhow::anyhow!(
+                            "not sent: another request awaits confirmation"
+                        ))
+                    } else {
+                        invites
+                            .moderate(&connection.outbound, action, channel, nick)
+                            .map(|receipt| json!({"receipt":receipt,"state":"pending"}))
+                    }
+                } else {
+                    Err(anyhow::anyhow!(
+                        "not sent: server did not negotiate airc.dev/invites"
+                    ))
                 }
             }
             Operation::Send {
@@ -1679,6 +1742,13 @@ async fn run_frontend_v2(
                     Err(anyhow::anyhow!(
                         "not sent: another SYSTEM publish awaits confirmation"
                     ))
+                } else if invitations
+                    .as_ref()
+                    .is_some_and(StreamInvites::moderation_pending)
+                {
+                    Err(anyhow::anyhow!(
+                        "not sent: another channel control awaits confirmation"
+                    ))
                 } else {
                     match system_request(operation, request.id.clone()) {
                         Err(error) => Err(error),
@@ -1716,6 +1786,15 @@ async fn run_frontend_v2(
                     }
                 }
             }
+            Operation::Upload { .. } | Operation::Download { .. }
+                if invitations
+                    .as_ref()
+                    .is_some_and(StreamInvites::moderation_pending) =>
+            {
+                Err(anyhow::anyhow!(
+                    "not sent: another channel control awaits confirmation"
+                ))
+            }
             Operation::Upload { channel, path } => {
                 upload = Some(PendingUpload::start(
                     config,
@@ -1751,6 +1830,11 @@ async fn run_frontend_v2(
     let uncertain = pending
         .iter()
         .map(|p| json!({"receipt": p.receipt, "target": p.target}))
+        .chain(
+            invitations
+                .as_ref()
+                .and_then(StreamInvites::moderation_uncertain),
+        )
         .collect::<Vec<_>>();
     let mut closed = json!({"event":"closed","error":failure,"uncertain":uncertain});
     if let Some(system) = pending_system {
@@ -1860,8 +1944,10 @@ async fn run_frontend(
                 continue;
             }
             Operation::Download { artifact, path } => download(config, &artifact, &path).await,
-            // Version 1 stays unchanged; the topic operation is version 2 only.
             Operation::Topic { .. } => Err(anyhow::anyhow!("topic requires JSONL version 2")),
+            Operation::Invite { .. } | Operation::Kick { .. } => {
+                Err(anyhow::anyhow!("invite and kick require JSONL version 2"))
+            }
             operation => match to_message(operation) {
                 Ok(message) => {
                     connection

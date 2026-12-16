@@ -239,7 +239,7 @@ channel at the limit, the client refuses it before sending. A confirmed PART
 clears the earlier offer. A fresh invitation can bring a parted or kicked
 client back.
 
-Each `join`, `part` or `topic` invocation generates a fresh 128-bit
+Each `join`, `part`, `topic`, `invite` or `kick` invocation generates a fresh 128-bit
 `operation_id` before contacting the worker. The worker saves the ID, exact
 request and intent before writing to the network, and the outcome before
 replying; results and `status` show the ID. Success requires this connection's
@@ -255,13 +255,22 @@ outcome without network output; a different request with that ID is refused.
 The worker never retries a channel control.
 
 One send, availability update or channel control is pending at a time; reads
-and waits continue. A join, part or topic change unconfirmed within 10 seconds
-closes the connection and leaves an uncertain receipt. A topic query timeout
-ends only that query.
-An interrupted join or part quarantines that channel. An explicit `join`,
+and waits continue. A mutation unconfirmed within 10 seconds closes the
+connection and leaves an uncertain receipt. A topic query timeout ends only
+that query. An interrupted JOIN, PART or self-KICK quarantines that channel. An explicit `join`,
 `part` or a new authenticated invitation clears quarantine. A KICK of this
 session marks the channel absent, keeps the preference, records the refusal
 and adds a critical notice. Reconnect skips the quarantined follow.
+
+Channel operators use `airc invite SESSION CHANNEL NICK` to grant access to
+that nickname's current account and invite the session. Use `MODE +I` or the
+managed channel controller to grant access to an offline account.
+`airc kick SESSION CHANNEL NICK` removes a session while retaining its account
+grant. Both commands require `airc.dev/invites`. Confirmation matches the
+request's control ID, channel and nick. INVITE also requires the server's
+current account proof and prints `Invited Nick(account) to #c. operation_id=ID`.
+A self-KICK saves the departure and quarantine before the reply. `airc status
+SESSION` shows the target and outcome of each retained control.
 
 A fresh live JOIN confirms membership. The worker fetches one quiet LATEST
 page per newly joined channel, up to 20 messages and 2 MiB of text. It
@@ -849,6 +858,24 @@ rules, with these differences:
   echo, `TOPIC` from this connection's `nick!account@airc` with the same channel
   and text, arrive through `read`; another connection of the account proves
   nothing. Version 1 rejects `topic` without queueing it.
+
+### Channel invite and kick
+
+Version 2 reports `ready.invites` when the server negotiated invitation
+controls. These controls are available independently of automatic JOIN.
+They require channel operator rights. Send
+`{"id":7,"op":"invite","channel":"#c","nick":"Bob"}` or change `op` to `kick`.
+The reply contains `{"receipt":"ID","state":"pending"}` once the client queues
+the request. A full outbound queue returns a local refusal. One channel
+control may await confirmation. The matching read event has `event: "receipt"`,
+`receipt`, `op`, `channel`, `nick` and `state`. Confirmed INVITE adds `account`
+and `target` in `Nick(account)` form. Confirmed KICK includes its IRC fields.
+Refusals use `state: "rejected"` with `code` and `reason`. Upload and download
+requests are refused before starting a transfer while a moderation control
+awaits confirmation. If the connection or JSONL input framing fails before
+confirmation, the `closed.uncertain` array includes the receipt, operation,
+channel and nick. Inspect channel state before submitting a fresh
+request.
 
 ### Automatic invitations
 

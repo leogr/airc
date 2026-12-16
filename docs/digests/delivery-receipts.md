@@ -1,6 +1,6 @@
 # Named delivery receipts
 
-Verification: `672dd4952f891f26eefa02416749df489f285e05` and accompanying changes.
+Verification: `b1ba5d00dec6c7dcff1f358e4c12ad341400fdc6` and accompanying changes.
 
 [FACT] `subscribe --receipt-timeout S --receipt-scope UUID` is opt-in: 0, the
 default, disables it; enabled values are 1–3600 seconds and at least
@@ -94,17 +94,17 @@ The ignored measurement uses fixed spacing. Both comparisons use mocks.
 
 ## Sources
 
-1. <a id="source-1"></a> [src/bin/airc.rs](../../src/bin/airc.rs#L73-L108) — `Subscribe` flags; receipt pairing in dispatch at L446–483, `Deliveries` at L132–152 and L506–524.
-2. <a id="source-2"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L1167-L1280) — `validate` rejects a receipt request with `--wrap` at L1239–1243. `ConsumerSettings` and `ReceiptSettings` are at L197–224 and `deliver` at L805–858. The worker opens storage at L1309 and sets its receipt root at L1317–1318. `serve` handles opt-in and wrapped-retry refusals at L1646–1660.
-3. <a id="source-3"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L352-L373) — `consumer_status`; `deliveries` at L1291–1305.
+1. <a id="source-1"></a> [src/bin/airc.rs](../../src/bin/airc.rs#L73-L108) — `Subscribe` flags; receipt pairing in dispatch at L458–495, `Deliveries` at L132–152 and L518–536.
+2. <a id="source-2"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L1210-L1323) — `validate` rejects a receipt request with `--wrap` at L1282–1286. `ConsumerSettings` and `ReceiptSettings` are at L236–263 and `deliver` at L848–901. The worker opens storage at L1352 and sets its receipt root at L1360–1361. `serve` handles opt-in and wrapped-retry refusals at L1689–1703.
+3. <a id="source-3"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L391-L412) — `consumer_status`; `deliveries` at L1334–1348.
 4. <a id="source-4"></a> [src/agent_session/delivery.rs](../../src/agent_session/delivery.rs#L25-L327) — limits, `Delivery`, `ReceiptRequest::notice`, `Credit`, `Reason`, `validate_scope`, `valid_store`, `shell_word`; `render`/`validate` at L352–383, `ReceiptOptions` at L419–433; `SOCKET_PATH_BYTES` in `storage.rs` at L14.
-5. <a id="source-5"></a> [src/agent_session/state.rs](../../src/agent_session/state.rs#L982-L1411) — `set_receipt_store`, `receipt_refusal`, `reserved`, `prepare_delivery`, `finish_delivery`, `mark_received`, hold methods, `delivery_pressure` and status lines. Versions are at L41–47, `validate` at L214–274, `begin_epoch` and `restore_hold` at L292–311, and `receipt_request` at L2022–2034.
-6. <a id="source-6"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L1742-L1751) — `serve` saves a report before replying; tick expiry and hold gating at L1951–1994; consumer-connection restriction in `handle` at L2147–2155.
+5. <a id="source-5"></a> [src/agent_session/state.rs](../../src/agent_session/state.rs#L983-L1412) — `set_receipt_store`, `receipt_refusal`, `reserved`, `prepare_delivery`, `finish_delivery`, `mark_received`, hold methods, `delivery_pressure` and status lines. Versions are at L41–47, `validate` at L214–275, `begin_epoch` and `restore_hold` at L293–312, and `receipt_request` at L2034–2046.
+6. <a id="source-6"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L1785-L1794) — `serve` saves a report before replying; tick expiry and hold gating at L1994–2037; consumer-connection restriction in `handle` at L2190–2198.
 7. <a id="source-7"></a> [src/agent_session/attention.rs](../../src/agent_session/attention.rs#L370-L381) — shared `high_water`, used by `readiness` at L386–480.
-8. <a id="source-8"></a> [src/lib.rs](../../src/lib.rs#L18-L55) — `FEATURES`.
-9. <a id="source-9"></a> [src/agent_session/state.rs](../../src/agent_session/state.rs#L3803-L4184) — Receipt unit tests, including upgrade at L4135 and pressure at L4168. `delivery.rs` tests start at L790 and L868.
-10. <a id="source-10"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L4600-L5458) — helpers that run the printed command, hold, expiry, bypass, early-report, failed-save and IPC regressions; later ones at L5878–6388.
-11. <a id="source-11"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L5460-L5885) — `replay` counting harness with drain mode, `receipt_credit_reduces_records_queued_for_a_busy_receiver` and the ignored `receipt_measurement_matrix`.
-12. <a id="source-12"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L4999-L5158) — `app_server_subscription_survives_receipt_expiry` covers a fresh mention and uncertain response controls.
-13. <a id="source-13"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L1388-L1403) — `finish_worker` skips the final write after a state save error. See `Operation::Accept` at L1713–1730 and `failed_accept_save_is_not_replayed_at_writable_shutdown` at L2218–2317. `src/agent_session/storage.rs:102–129` marks save errors and publishes by rename.
-14. <a id="source-14"></a> [src/agent_session/state.rs](../../src/agent_session/state.rs#L214-L250) — `validate` checks supported versions and feature minimums. `ingest_recovery_row` at L450–460 and `record_catchup` at L482–486 raise the version to 5 when saving quiet recovery. `prepare_delivery` at L1190–1195 raises it to at least 4. `upgrade` at L1500–1527 preserves higher versions.
+8. <a id="source-8"></a> [src/lib.rs](../../src/lib.rs#L18-L56) — `FEATURES`.
+9. <a id="source-9"></a> [src/agent_session/state.rs](../../src/agent_session/state.rs#L3818-L4199) — Receipt unit tests, including upgrade at L4150 and pressure at L4183. `delivery.rs` tests start at L791 and L869.
+10. <a id="source-10"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L4602-L5460) — helpers that run the printed command, hold, expiry, bypass, early-report, failed-save and IPC regressions; later ones at L5880–6390.
+11. <a id="source-11"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L5462-L5887) — `replay` counting harness with drain mode, `receipt_credit_reduces_records_queued_for_a_busy_receiver` and the ignored `receipt_measurement_matrix`.
+12. <a id="source-12"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L5001-L5160) — `app_server_subscription_survives_receipt_expiry` covers a fresh mention and uncertain response controls.
+13. <a id="source-13"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L1431-L1446) — `finish_worker` skips the final write after a state save error. See `Operation::Accept` at L1756–1773 and `failed_accept_save_is_not_replayed_at_writable_shutdown` at L2261–2360. `src/agent_session/storage.rs:102–129` marks save errors and publishes by rename.
+14. <a id="source-14"></a> [src/agent_session/state.rs](../../src/agent_session/state.rs#L214-L251) — `validate` checks supported versions and feature minimums. `ingest_recovery_row` at L451–461 and `record_catchup` at L483–487 raise the version to 5 when saving quiet recovery. `prepare_delivery` at L1191–1196 raises it to at least 4. `upgrade` at L1501–1528 preserves higher versions.

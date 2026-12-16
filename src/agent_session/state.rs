@@ -216,8 +216,9 @@ impl State {
             (1, None) => {}
             (2..=INVITER_VERSION, Some(channels)) => {
                 ensure!(
-                    self.version >= INVITER_VERSION || channels.invited_by.is_empty(),
-                    "saved inviters require session state version {INVITER_VERSION}"
+                    self.version >= INVITER_VERSION
+                        || (channels.invited_by.is_empty() && !channels.has_moderation()),
+                    "saved invitations and moderation controls require session state version {INVITER_VERSION}"
                 );
                 channels.validate()?;
             }
@@ -1524,10 +1525,10 @@ impl State {
         }
         self.identity = current;
         self.version = self.version.max(VERSION);
-        if let Some(notice) = self
-            .channels_mut()
-            .interrupt("the previous worker ended before confirmation")
-        {
+        if let Some(notice) = self.channels_mut().interrupt(
+            "the previous worker ended before confirmation",
+            &config.nick,
+        ) {
             self.notice(notice);
         }
         Ok(transitioned)
@@ -1775,8 +1776,14 @@ impl State {
         if message.tags.contains_key(CONTROL_ID_REPLY) {
             // A private control response is never a setup/history terminal or
             // a refusal for an unrelated send.
+            let control = self.channels_mut().resolve(message);
+            if message.command == "KICK" && control.as_ref().is_some_and(|(ok, _)| *ok) {
+                // The issuer's private copy carries the same departure evidence
+                // as peers' ordinary KICK. Save it with the outcome before reply.
+                self.track(message);
+            }
             return Ok(LiveOutcome {
-                control: self.channels_mut().resolve(message),
+                control,
                 ..LiveOutcome::default()
             });
         }
@@ -1820,7 +1827,11 @@ impl State {
     }
 
     pub fn begin_control(&mut self, request: Request, busy: Option<&str>) -> Result<Begin> {
-        let (begin, notices) = self.channels_mut().begin(request, busy)?;
+        let channels = self.channels_mut();
+        let (begin, notices) = channels.begin(request, busy)?;
+        if channels.has_moderation() {
+            self.version = self.version.max(INVITER_VERSION);
+        }
         for notice in notices {
             self.notice(notice);
         }
@@ -1834,7 +1845,8 @@ impl State {
 
     /// The connection ends with a control unconfirmed: never replayed.
     pub fn interrupt_control(&mut self, why: &str) -> Option<String> {
-        let notice = self.channels_mut().interrupt(why)?;
+        let nick = self.nick.clone();
+        let notice = self.channels_mut().interrupt(why, &nick)?;
         self.notice(notice.clone());
         Some(notice)
     }
@@ -2949,6 +2961,7 @@ mod tests {
             kind: super::super::channels::Kind::Part,
             channel: channel.into(),
             topic: None,
+            nick: None,
             after_invited_join: false,
         };
         let blocked = state
@@ -3048,6 +3061,7 @@ mod tests {
                         kind: super::super::channels::Kind::Part,
                         channel: "#review".into(),
                         topic: None,
+                        nick: None,
                         after_invited_join: false,
                     },
                     None,
@@ -3147,6 +3161,7 @@ mod tests {
                     kind: super::super::channels::Kind::Part,
                     channel: "#follow-000".into(),
                     topic: None,
+                    nick: None,
                     after_invited_join: false,
                 },
                 None,

@@ -8,10 +8,10 @@ use super::history::{JoinHistory, Notice};
 use crate::{
     client::{
         ReadIds,
-        invites::{self, JOIN_REFUSALS, Join, Offer, Offers},
+        invites::{self, Action, JOIN_REFUSALS, Join, Moderation, ModerationReply, Offer, Offers},
         optional_text, own_prefix, server_numeric, topic_message,
     },
-    protocol::{Message, READ_ID_REPLY, fold, valid_channel, valid_inviter},
+    protocol::{Message, READ_ID_REPLY, fold, valid_channel, valid_inviter, valid_nick},
 };
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -37,6 +37,22 @@ pub(super) enum Kind {
     Join,
     Part,
     Topic,
+    Invite,
+    Kick,
+}
+
+impl Kind {
+    fn moderation(self) -> Option<Action> {
+        match self {
+            Self::Invite => Some(Action::Invite),
+            Self::Kick => Some(Action::Kick),
+            _ => None,
+        }
+    }
+
+    fn changes_membership(self) -> bool {
+        matches!(self, Self::Join | Self::Part)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -108,6 +124,12 @@ pub(super) struct Control {
         skip_serializing_if = "Option::is_none"
     )]
     pub topic: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "optional_text",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub nick: Option<String>,
     pub outcome: Outcome,
     pub detail: String,
 }
@@ -117,6 +139,7 @@ impl Control {
         self.kind == request.kind
             && fold(&self.channel) == fold(&request.channel)
             && self.topic == request.topic
+            && self.nick.as_deref().map(fold) == request.nick.as_deref().map(fold)
     }
 }
 
@@ -214,6 +237,7 @@ pub(super) struct Request {
     pub kind: Kind,
     pub channel: String,
     pub topic: Option<String>,
+    pub nick: Option<String>,
     /// An accepted PART waiting for the automatic JOIN to settle.
     pub after_invited_join: bool,
 }
@@ -229,7 +253,11 @@ impl Request {
             self.kind == Kind::Topic || self.topic.is_none(),
             "only topic controls carry text"
         );
-        topic_message(&self.channel, self.topic.as_deref())?;
+        ensure!(
+            self.kind.moderation().is_some() == self.nick.is_some(),
+            "only invite and kick controls require a nickname"
+        );
+        self.message()?.encode()?;
         Ok(())
     }
 
@@ -238,6 +266,11 @@ impl Request {
             Kind::Join => Ok(Message::new("JOIN", [&self.channel])),
             Kind::Part => Ok(Message::new("PART", [&self.channel])),
             Kind::Topic => topic_message(&self.channel, self.topic.as_deref()),
+            Kind::Invite | Kind::Kick => self
+                .kind
+                .moderation()
+                .unwrap()
+                .message(&self.channel, self.nick.as_deref().unwrap_or_default()),
         }
     }
 }
@@ -379,7 +412,9 @@ impl Channels {
                     && valid_epoch(&r.epoch)
                     && r.detail.len() <= MAX_DETAIL
                     && (r.kind == Kind::Topic || r.topic.is_none())
-                    && r.topic.as_deref().is_none_or(valid_topic),
+                    && r.topic.as_deref().is_none_or(valid_topic)
+                    && (r.kind.moderation().is_some() == r.nick.is_some())
+                    && r.nick.as_deref().is_none_or(valid_nick),
                 "invalid channel control receipt"
             );
         }
@@ -405,9 +440,15 @@ impl Channels {
         Ok(())
     }
 
+    pub fn has_moderation(&self) -> bool {
+        self.receipts
+            .iter()
+            .any(|receipt| receipt.kind.moderation().is_some())
+    }
+
     fn reserved_membership(&self) -> Option<&str> {
         self.pending_receipt()
-            .filter(|receipt| matches!(receipt.kind, Kind::Join | Kind::Part))
+            .filter(|receipt| receipt.kind.changes_membership())
             .map(|receipt| receipt.channel.as_str())
     }
 
@@ -538,7 +579,7 @@ impl Channels {
 
     /// Resolve a control left pending by an earlier process or connection.
     /// Its outcome is unknown; membership targets stay quarantined.
-    pub fn interrupt(&mut self, why: &str) -> Option<String> {
+    pub fn interrupt(&mut self, why: &str, own_nick: &str) -> Option<String> {
         let pending = self.pending.take()?;
         self.live.control_read = None;
         self.live.control_id = None;
@@ -554,7 +595,13 @@ impl Channels {
         );
         let (kind, channel) = (receipt.kind, receipt.channel.clone());
         let id = pending.operation_id;
-        if kind != Kind::Topic {
+        let self_kick = kind == Kind::Kick
+            && receipt
+                .nick
+                .as_ref()
+                .is_some_and(|nick| fold(nick) == fold(own_nick));
+        let quarantined = kind.changes_membership() || self_kick;
+        if quarantined {
             let key = fold(&channel);
             self.quarantine.insert(
                 key.clone(),
@@ -579,10 +626,10 @@ impl Channels {
         Some(format!(
             "operation_id={id} {} {channel}: {why}; outcome uncertain, nothing was retried{}",
             kind_name(kind),
-            if kind == Kind::Topic {
-                ""
-            } else {
+            if quarantined {
                 "; the channel is quarantined until an explicit airc join or part or a new invitation"
+            } else {
+                ""
             }
         ))
     }
@@ -1095,7 +1142,7 @@ impl Channels {
             return Ok((
                 Begin::Done {
                     ok,
-                    text: format!("{text}; operation_id={}", request.operation_id),
+                    text: control_result_text(ok, request.kind, &text, &request.operation_id),
                 },
                 Vec::new(),
             ));
@@ -1110,11 +1157,29 @@ impl Channels {
                     .invites
                     .as_ref()
                     .is_some_and(|offers| offers.may_contain(&channel)));
+        let moderation = request.kind.moderation();
+        let self_kick = request.kind == Kind::Kick
+            && request
+                .nick
+                .as_ref()
+                .is_some_and(|nick| fold(nick) == fold(&self.live.nick));
         let unknown = format!(
             "not sent: membership of {channel} is unknown on this connection; disconnect and reconnect explicitly to resolve it"
         );
         let decided = if let Some(why) = busy {
             Some((Outcome::Refused, format!("not sent: {why}")))
+        } else if moderation.is_some() && self.live.invites.is_none() {
+            Some((
+                Outcome::Refused,
+                "not sent: server did not negotiate airc.dev/invites".into(),
+            ))
+        } else if self_kick && !self.joined(&channel) {
+            Some((
+                Outcome::Refused,
+                format!("not sent: not joined to {channel} on this connection"),
+            ))
+        } else if moderation.is_some() {
+            None
         } else {
             match (request.kind, self.presence(&channel)) {
                 (Kind::Join, Presence::Joined) => {
@@ -1173,7 +1238,7 @@ impl Channels {
         let (message, label) = match decided {
             None => {
                 let mut message = request.message()?;
-                if offered_part {
+                if offered_part || moderation.is_some() {
                     invites::stamp_control(&mut message, &request.operation_id);
                 }
                 let label = if request.kind == Kind::Join
@@ -1212,6 +1277,7 @@ impl Channels {
             kind: request.kind,
             channel: channel.clone(),
             topic: request.topic,
+            nick: request.nick,
             outcome,
             detail: bounded(&detail, MAX_DETAIL),
         });
@@ -1227,7 +1293,7 @@ impl Channels {
         };
         // The intent is saved before any network write; a refusal restores it.
         self.live.control_read = label;
-        self.live.control_id = offered_part.then(|| id.clone());
+        self.live.control_id = (offered_part || moderation.is_some()).then(|| id.clone());
         self.live.control_topic_revision = (request.kind == Kind::Topic
             && message.params.len() == 1)
             .then(|| self.live.topic_revisions.get(&key).copied().unwrap_or(0));
@@ -1241,7 +1307,7 @@ impl Channels {
                 self.follow(&channel, true);
             }
             Kind::Part => self.follow(&channel, false),
-            Kind::Topic => {}
+            Kind::Topic | Kind::Invite | Kind::Kick => {}
         }
         Ok((Begin::Send(message), notices))
     }
@@ -1263,7 +1329,7 @@ impl Channels {
         receipt.outcome = outcome;
         receipt.detail = bounded(&detail, MAX_DETAIL);
         let (kind, channel) = (receipt.kind, receipt.channel.clone());
-        if kind != Kind::Topic {
+        if kind.changes_membership() {
             let key = fold(&channel);
             if outcome == Outcome::Confirmed {
                 self.refusals.remove(&key);
@@ -1276,7 +1342,12 @@ impl Channels {
         self.live.dirty = true;
         Some((
             outcome == Outcome::Confirmed,
-            format!("{detail}; operation_id={}", pending.operation_id),
+            control_result_text(
+                outcome == Outcome::Confirmed,
+                kind,
+                &detail,
+                &pending.operation_id,
+            ),
         ))
     }
 
@@ -1311,7 +1382,36 @@ impl Channels {
     /// Call after `track`, which records the membership change itself.
     pub fn resolve(&mut self, m: &Message) -> Option<(bool, String)> {
         if let Some(id) = self.live.control_id.as_deref() {
-            let channel = self.pending_receipt()?.channel.clone();
+            let receipt = self.pending_receipt()?;
+            if let Some(action) = receipt.kind.moderation() {
+                let request = Moderation {
+                    action,
+                    id,
+                    channel: &receipt.channel,
+                    nick: receipt.nick.as_deref()?,
+                };
+                let (outcome, detail) = match request.reply(
+                    m,
+                    &self.live.server,
+                    &self.live.nick,
+                    &self.live.account,
+                )? {
+                    ModerationReply::Invited { nick, account } => (
+                        Outcome::Confirmed,
+                        format!("Invited {nick}({account}) to {}", receipt.channel),
+                    ),
+                    ModerationReply::Kicked { nick } => (
+                        Outcome::Confirmed,
+                        format!("Kicked {nick} from {}", receipt.channel),
+                    ),
+                    ModerationReply::Refused { code, reason } => (
+                        Outcome::Refused,
+                        format!("refused by server {code}: {}", bounded(reason, MAX_REASON)),
+                    ),
+                };
+                return self.settle(outcome, detail);
+            }
+            let channel = receipt.channel.clone();
             if invites::absent_part(m, id, &channel, &self.live.server, &self.live.nick) {
                 if let Some(offers) = self.live.invites.as_mut() {
                     offers.cancel(&channel);
@@ -1511,8 +1611,12 @@ impl Channels {
                 Outcome::Refused => "refused",
                 Outcome::Uncertain => "uncertain",
             };
+            let target = r
+                .nick
+                .as_ref()
+                .map_or_else(String::new, |nick| format!(" {}", safe(nick)));
             out.push_str(&format!(
-                "operation_id={} {}{topic} {} (epoch={}): {outcome}: {}\n",
+                "operation_id={} {}{topic} {}{target} (epoch={}): {outcome}: {}\n",
                 r.operation_id,
                 kind_name(r.kind),
                 safe(&r.channel),
@@ -1528,7 +1632,18 @@ fn kind_name(kind: Kind) -> &'static str {
         Kind::Join => "join",
         Kind::Part => "part",
         Kind::Topic => "topic",
+        Kind::Invite => "invite",
+        Kind::Kick => "kick",
     }
+}
+
+fn control_result_text(ok: bool, kind: Kind, detail: &str, id: &str) -> String {
+    let separator = if ok && kind.moderation().is_some() {
+        '.'
+    } else {
+        ';'
+    };
+    format!("{detail}{separator} operation_id={id}")
 }
 
 #[cfg(test)]
@@ -1564,6 +1679,7 @@ mod tests {
             kind,
             channel: channel.into(),
             topic: topic.map(Into::into),
+            nick: None,
             after_invited_join: false,
         }
     }
@@ -1625,6 +1741,7 @@ mod tests {
             kind: Kind::Topic,
             channel: "#work".into(),
             topic: None,
+            nick: None,
             outcome: Outcome::Confirmed,
             detail: String::new(),
         })
@@ -2029,7 +2146,9 @@ mod tests {
         let mut c = live();
         join(&mut c, A, "#work");
         send(&mut c, request(B, Kind::Part, "#work", None));
-        let notice = c.interrupt("connection ended before confirmation").unwrap();
+        let notice = c
+            .interrupt("connection ended before confirmation", "Alice")
+            .unwrap();
         assert!(
             notice.contains(B) && notice.contains("quarantined"),
             "{notice}"

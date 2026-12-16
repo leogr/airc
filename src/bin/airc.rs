@@ -185,6 +185,18 @@ enum Command {
         #[arg(long)]
         clear: bool,
     },
+    /// Grant access to a nickname's current account and invite that session.
+    Invite {
+        session: String,
+        channel: String,
+        nick: String,
+    },
+    /// Remove a session from a channel without revoking its account access.
+    Kick {
+        session: String,
+        channel: String,
+        nick: String,
+    },
     /// Show connection state, channels, and the last 32 send and channel control outcomes.
     Status { session: String },
     /// Close only this named client, preserving local recovery state.
@@ -595,6 +607,38 @@ async fn run(args: Args) -> Result<()> {
                             channel,
                             operation_id,
                             text,
+                        },
+                    )
+                    .await?
+                }
+                Command::Invite {
+                    session,
+                    channel,
+                    nick,
+                } => {
+                    sessions::call(
+                        &root,
+                        &session,
+                        Operation::Invite {
+                            channel,
+                            nick,
+                            operation_id: sessions::operation_id(),
+                        },
+                    )
+                    .await?
+                }
+                Command::Kick {
+                    session,
+                    channel,
+                    nick,
+                } => {
+                    sessions::call(
+                        &root,
+                        &session,
+                        Operation::Kick {
+                            channel,
+                            nick,
+                            operation_id: sessions::operation_id(),
                         },
                     )
                     .await?

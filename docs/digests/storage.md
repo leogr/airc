@@ -1,6 +1,6 @@
 # Storage, transport and server lifecycle
 
-Verification: `17629643f40423f47d1b19dbc2391a9525fbf109` and accompanying changes.
+Verification: `b1ba5d00dec6c7dcff1f358e4c12ad341400fdc6` and accompanying changes.
 
 [FACT] Strict TOML configuration validates identifiers, account/channel references,
 resource limits and remote plaintext opt-ins before listeners start. Relative
@@ -168,7 +168,7 @@ tests acquire the same guard when launching processes.
 29. <a id="source-29"></a> [src/server/core/catchup.rs](../../src/server/core/catchup.rs#L14-L125) — `CHECKPOINT_INTERVAL`, `record_last_departure`, `finalize_departures`, `checkpoint` and `checkpoint_departures`.
 30. <a id="source-30"></a> [src/server/core.rs](../../src/server/core.rs#L581-L637) — `close` and `shutdown`. `handle` at L639–802 handles timeouts and output overflow. `input` records the last input at L804–827. `disconnect` passes the disposition to departure recording at L949–980. `register` seeds the first checkpoint at L1174–1194.
 31. <a id="source-31"></a> [src/store/catchup.rs](../../src/store/catchup.rs#L210-L224) — `finalize` upserts the exact or promoted departure and clears its checkpoint.
-32. <a id="source-32"></a> [src/server/mod.rs](../../src/server/mod.rs#L707-L723) — `socket_ownership_is_serialized_by_a_stable_lock`; shared `TEST_PROCESS_SPAWN` in `src/lib.rs:71`.
+32. <a id="source-32"></a> [src/server/mod.rs](../../src/server/mod.rs#L707-L723) — `socket_ownership_is_serialized_by_a_stable_lock`; shared `TEST_PROCESS_SPAWN` in `src/lib.rs:72`.
 33. <a id="source-33"></a> [src/server/core/catchup_tests.rs](../../src/server/core/catchup_tests.rs#L643-L656) — process-death parent acquires the guard for each child launch.
 34. <a id="source-34"></a> [src/agent_session/delivery.rs](../../src/agent_session/delivery.rs#L865-L876) — `shell_words_never_expand_split_or_execute` guards each shell invocation.
 35. <a id="source-35"></a> [src/server/core.rs](../../src/server/core.rs#L3341-L3373) — `catchup_write_timeout_keeps_messages_since_last_input_but_clean_close_does_not` covers the disconnect boundaries.

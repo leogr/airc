@@ -1,10 +1,10 @@
 //! Scoped invitation input shared by named sessions and opt-in JSONL.
 use super::{ReadIds, own_prefix, server_numeric};
 use crate::protocol::{
-    CONTROL_ID_REPLY, CONTROL_ID_REQUEST, INVITED_BY_TAG, Message, READ_ID_REPLY, fold,
-    valid_channel, valid_control_id, valid_inviter, valid_nick,
+    CONTROL_ID_REPLY, CONTROL_ID_REQUEST, INVITE_ACCOUNT_TAG, INVITED_BY_TAG, Message,
+    READ_ID_REPLY, fold, valid_channel, valid_control_id, valid_inviter, valid_nick,
 };
-use anyhow::Result;
+use anyhow::{Result, ensure};
 use std::{collections::VecDeque, time::Instant};
 
 const MAX_OFFERS: usize = 128;
@@ -274,9 +274,211 @@ pub(crate) fn absent_part(
             .is_some_and(|target| fold(target) == fold(channel))
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Action {
+    Invite,
+    Kick,
+}
+
+impl Action {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Invite => "invite",
+            Self::Kick => "kick",
+        }
+    }
+
+    pub(crate) fn message(self, channel: &str, nick: &str) -> Result<Message> {
+        ensure!(valid_channel(channel), "invalid channel");
+        ensure!(valid_nick(nick), "invalid nickname");
+        Ok(match self {
+            Self::Invite => Message::new("INVITE", [nick, channel]),
+            Self::Kick => Message::new("KICK", [channel, nick]),
+        })
+    }
+}
+
+pub(crate) struct Moderation<'a> {
+    pub action: Action,
+    pub id: &'a str,
+    pub channel: &'a str,
+    pub nick: &'a str,
+}
+
+pub(crate) enum ModerationReply<'a> {
+    Invited { nick: &'a str, account: &'a str },
+    Kicked { nick: &'a str },
+    Refused { code: &'a str, reason: &'a str },
+}
+
+impl Moderation<'_> {
+    pub(crate) fn reply<'a>(
+        &self,
+        message: &'a Message,
+        server: &str,
+        nick: &str,
+        account: &str,
+    ) -> Option<ModerationReply<'a>> {
+        if !control_reply(message, self.id) {
+            return None;
+        }
+        let target_channel = |channel: &str| fold(channel) == fold(self.channel);
+        let target_nick = |nick: &str| valid_nick(nick) && fold(nick) == fold(self.nick);
+        let command = message.command.as_str();
+        let params = message.params.as_slice();
+        if self.action == Action::Kick
+            && command == "KICK"
+            && own_prefix(message, nick, account)
+            && let [channel, target, _] = params
+            && target_channel(channel)
+            && target_nick(target)
+        {
+            return Some(ModerationReply::Kicked { nick: target });
+        }
+        if !server_numeric(message, server, nick) {
+            return None;
+        }
+        if self.action == Action::Invite
+            && command == "341"
+            && let [_, target, channel] = params
+            && target_nick(target)
+            && target_channel(channel)
+        {
+            let grantee = message.tags.get(INVITE_ACCOUNT_TAG)?;
+            return (valid_nick(grantee) && fold(grantee) == *grantee).then_some(
+                ModerationReply::Invited {
+                    nick: target,
+                    account: grantee,
+                },
+            );
+        }
+        let reason = match (self.action, command, params) {
+            (_, "400", [_, reason]) => reason,
+            (_, "403" | "442" | "482", [_, channel, reason]) if target_channel(channel) => reason,
+            (Action::Invite, "401", [_, target, reason]) if target_nick(target) => reason,
+            (Action::Invite, "443", [_, target, channel, reason])
+            | (Action::Kick, "441", [_, target, channel, reason])
+                if target_nick(target) && target_channel(channel) =>
+            {
+                reason
+            }
+            _ => return None,
+        };
+        Some(ModerationReply::Refused {
+            code: command,
+            reason,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn moderation_confirmation_requires_the_matching_actor_scope_and_one_grantee() {
+        let id = "a1234567890123456789012345678901";
+        let invite = Moderation {
+            action: Action::Invite,
+            id,
+            channel: "#work",
+            nick: "gUeSt",
+        };
+        for (tags, response) in [
+            (
+                "airc.dev/invite-account=alice",
+                ":other.airc 341 Human Guest #work",
+            ),
+            (
+                "airc.dev/invite-account=alice",
+                ":test.airc 341 Other Guest #work",
+            ),
+            (
+                "airc.dev/invite-account=alice",
+                ":test.airc 341 Human Else #work",
+            ),
+            (
+                "airc.dev/invite-account=alice",
+                ":test.airc 341 Human Guest #else",
+            ),
+            (
+                "airc.dev/invite-account=alice",
+                ":test.airc 341 Human #work Guest",
+            ),
+            (
+                "airc.dev/invite-account=Alice",
+                ":test.airc 341 Human Guest #work",
+            ),
+            (
+                "airc.dev/invite-account=",
+                ":test.airc 341 Human Guest #work",
+            ),
+            (
+                "airc.dev/invite-account=alice;airc.dev/invite-account=human",
+                ":test.airc 341 Human Guest #work",
+            ),
+            (
+                "airc.dev/invite-account=alice;batch=x",
+                ":test.airc 341 Human Guest #work",
+            ),
+            (
+                "airc.dev/invite-account=alice;airc.dev/control-id=11111111111111111111111111111111",
+                ":test.airc 341 Human Guest #work",
+            ),
+            ("time=now", ":test.airc 341 Human Guest #work"),
+        ] {
+            let frame =
+                Message::parse(&format!("@airc.dev/control-id={id};{tags} {response}")).unwrap();
+            assert!(
+                invite
+                    .reply(&frame, "test.airc", "human", "human")
+                    .is_none(),
+                "{response} {tags}"
+            );
+        }
+        let frame = Message::parse(&format!("@airc.dev/control-id={id};airc.dev/invite-account=alice :test.airc 341 Human Guest #Work")).unwrap();
+        assert!(matches!(
+            invite.reply(&frame, "test.airc", "human", "human"),
+            Some(ModerationReply::Invited {
+                nick: "Guest",
+                account: "alice"
+            })
+        ));
+        let kick = Moderation {
+            action: Action::Kick,
+            ..invite
+        };
+        for response in [
+            ":Other!human@airc KICK #work Guest :reason",
+            ":Human!alice@airc KICK #work Guest :reason",
+            ":Human!human@airc KICK #else Guest :reason",
+            ":Human!human@airc KICK #work Other :reason",
+            ":test.airc 441 Human #work Guest :reversed",
+            ":test.airc 482 Human #else :denied",
+        ] {
+            let frame = Message::parse(&format!("@airc.dev/control-id={id} {response}")).unwrap();
+            assert!(
+                kick.reply(&frame, "test.airc", "human", "human").is_none(),
+                "{response}"
+            );
+        }
+        let confirmed = Message::parse(&format!(
+            "@airc.dev/control-id={id} :Human!human@airc KICK #work Guest :removed"
+        ))
+        .unwrap();
+        assert!(matches!(
+            kick.reply(&confirmed, "test.airc", "human", "human"),
+            Some(ModerationReply::Kicked { nick: "Guest" })
+        ));
+        let refused = Message::parse(&format!(
+            "@airc.dev/control-id={id} :test.airc 441 Human Guest #work :User not in channel"
+        ))
+        .unwrap();
+        assert!(matches!(
+            kick.reply(&refused, "test.airc", "human", "human"),
+            Some(ModerationReply::Refused { code: "441", .. })
+        ));
+    }
 
     fn observed(offers: &mut Offers, frame: &str) -> bool {
         match offers.observe(

@@ -1,6 +1,6 @@
 # Shared message references
 
-Verification: `672dd4952f891f26eefa02416749df489f285e05` and accompanying changes.
+Verification: `b1ba5d00dec6c7dcff1f358e4c12ad341400fdc6` and accompanying changes.
 
 [FACT] A canonical (lowercase, hyphenated) UUID msgid has one shared reference:
 `m:` plus the unpadded base64url encoding of its 16 bytes in display order, 24
@@ -65,10 +65,10 @@ retained and one fetched from server history; and refuse `@N` arguments.
 ## Sources
 
 1. <a id="source-1"></a> [Codec](../../src/agent_session/reference.rs#L1-L247) — `compact`, `decode`, `resolve`, `present`, `exact`, `shareable` and their unit tests.
-2. <a id="source-2"></a> [Presentation](../../src/agent_session/state.rs#L364-L744) — `remember` at L364, `legacy`, `shown`, `header` at L687, `retained_show` at L720; `read` at L914, `prepare_delivery` at L1082, `describe` at L1897, `record_token` at L1979 and `local_number` at L1985.
-3. <a id="source-3"></a> [Show walk](../../src/agent_session/mod.rs#L404-L486) — `advance`, `push`; `validate` calls `reference::resolve` for reply at L1188 and show at L1264.
-4. <a id="source-4"></a> [Delivery hint](../../src/agent_session/delivery.rs#L612-L618) — `record_reference` offers only shareable references. `prepare_delivery` chooses between a show hint and a read hint at `src/agent_session/state.rs:1142–1157`.
+2. <a id="source-2"></a> [Presentation](../../src/agent_session/state.rs#L365-L745) — `remember` at L365, `legacy`, `shown`, `header` at L688, `retained_show` at L721; `read` at L915, `prepare_delivery` at L1083, `describe` at L1909, `record_token` at L1991 and `local_number` at L1997.
+3. <a id="source-3"></a> [Show walk](../../src/agent_session/mod.rs#L443-L525) — `advance`, `push`; `validate` calls `reference::resolve` for reply at L1231 and show at L1307.
+4. <a id="source-4"></a> [Delivery hint](../../src/agent_session/delivery.rs#L612-L618) — `record_reference` offers only shareable references. `prepare_delivery` chooses between a show hint and a read hint at `src/agent_session/state.rs:1143–1158`.
 5. <a id="source-5"></a> [Shared vectors](../../tests/data/message-references.json#L1-L53) — valid, invalid, uncompactable and opaque entries.
-6. <a id="source-6"></a> [State and argument tests](../../src/agent_session/state.rs#L2103-L2684) — shared headers and send outcomes, saved-number records, byte-preserved pending batches, combined receipt-hold restore. The CLI refusal test is at `src/agent_session/mod.rs:2741`.
-7. <a id="source-7"></a> [Named-session tests](../../tests/named_sessions.rs#L425-L532) — send/reply refusal and confirmation; two-client test at L4009, show chain at L4085.
+6. <a id="source-6"></a> [State and argument tests](../../src/agent_session/state.rs#L2115-L2696) — shared headers and send outcomes, saved-number records, byte-preserved pending batches, combined receipt-hold restore. The CLI refusal test is at `src/agent_session/mod.rs:2784`.
+7. <a id="source-7"></a> [Named-session tests](../../tests/named_sessions.rs#L427-L534) — send/reply refusal and confirmation; two-client test at L4011, show chain at L4087.
 8. <a id="source-8"></a> [Saved-state version transitions](delivery-receipts.md#source-14).

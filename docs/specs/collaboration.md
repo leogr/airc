@@ -94,7 +94,7 @@ history, without proving that absent messages were never sent. [2](#source-2)
 
 [FACT] Channel access is the server ACL. A named session separates its
 followed preference, membership proven on the current connection, refusals and
-quarantine. Join, part and topic controls carry caller-generated operation IDs,
+quarantine. Join, part, topic, invite and kick controls carry caller-generated operation IDs,
 need this connection's authenticated confirmation and never replay a control.
 Negotiated read IDs allow a separate topic query after confirmed membership.
 Older peers use the end of NAMES and drain a delayed read before continuing
@@ -103,7 +103,10 @@ explicit choice or a new authenticated invitation. [4](#source-4)
 
 [FACT] Named clients and opted-in JSONL v2 consumers act on authenticated
 offers. The named client saves its follow before JOIN. The server decides
-access and JOIN confirmation establishes membership. [9](#source-9)
+access and JOIN confirmation establishes membership. Named and JSONL v2
+operator controls use negotiated INVITE and KICK confirmation. An INVITE
+receipt names the account holding the requested nickname at execution.
+[9](#source-9)
 
 [DERIVED] Cooperative steering requires reading new participant messages before
 acting on an older view. A typing tag may inform a decision to wait, but cannot

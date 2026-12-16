@@ -121,6 +121,16 @@ pub enum Operation {
         )]
         text: Option<String>,
     },
+    Invite {
+        channel: String,
+        nick: String,
+        operation_id: String,
+    },
+    Kick {
+        channel: String,
+        nick: String,
+        operation_id: String,
+    },
     /// Register this connection as the single delivery consumer. Its later
     /// deliver/accept requests use the same connection; closing it releases.
     Consume {
@@ -170,20 +180,48 @@ pub enum Operation {
 
 impl Operation {
     fn control(&self) -> Option<channels::Request> {
-        let (kind, channel, operation_id, topic) = match self {
+        let (kind, channel, operation_id, topic, nick) = match self {
             Self::Join {
                 channel,
                 operation_id,
-            } => (channels::Kind::Join, channel, operation_id, None),
+            } => (channels::Kind::Join, channel, operation_id, None, None),
             Self::Part {
                 channel,
                 operation_id,
-            } => (channels::Kind::Part, channel, operation_id, None),
+            } => (channels::Kind::Part, channel, operation_id, None, None),
             Self::Topic {
                 channel,
                 operation_id,
                 text,
-            } => (channels::Kind::Topic, channel, operation_id, text.clone()),
+            } => (
+                channels::Kind::Topic,
+                channel,
+                operation_id,
+                text.clone(),
+                None,
+            ),
+            Self::Invite {
+                channel,
+                nick,
+                operation_id,
+            } => (
+                channels::Kind::Invite,
+                channel,
+                operation_id,
+                None,
+                Some(nick.clone()),
+            ),
+            Self::Kick {
+                channel,
+                nick,
+                operation_id,
+            } => (
+                channels::Kind::Kick,
+                channel,
+                operation_id,
+                None,
+                Some(nick.clone()),
+            ),
             _ => return None,
         };
         Some(channels::Request {
@@ -191,6 +229,7 @@ impl Operation {
             kind,
             channel: channel.clone(),
             topic,
+            nick,
             after_invited_join: false,
         })
     }
@@ -648,7 +687,11 @@ pub async fn call(root: &Path, name: &str, operation: Operation) -> Result<Respo
         Operation::Read { wait, .. } | Operation::Wait { wait, .. } => *wait + 5,
         Operation::Send { .. } | Operation::Show { .. } => 60,
         Operation::Away { .. } | Operation::Back => 20,
-        Operation::Join { .. } | Operation::Part { .. } | Operation::Topic { .. } => 20,
+        Operation::Join { .. }
+        | Operation::Part { .. }
+        | Operation::Topic { .. }
+        | Operation::Invite { .. }
+        | Operation::Kick { .. } => 20,
         _ => 5,
     };
     let control = operation.control().map(|request| request.operation_id);
@@ -1792,7 +1835,7 @@ async fn serve(
                             let _ = call.reply.send(Response::error("another read is waiting; reads are serialized, retry after it finishes"));
                         } else { reader = Some(WaitingRead { until: Instant::now() + Duration::from_secs(wait), limit, reply: call.reply }); }
                     }
-                    op @ (Operation::Join { .. } | Operation::Part { .. } | Operation::Topic { .. }) => {
+                    op @ (Operation::Join { .. } | Operation::Part { .. } | Operation::Topic { .. } | Operation::Invite { .. } | Operation::Kick { .. }) => {
                         let Some(mut request) = op.control() else { continue };
                         if let Some((deferred, _)) = &deferred_part
                             && deferred.operation_id == request.operation_id
