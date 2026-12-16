@@ -1,6 +1,6 @@
 # SYSTEM messages
 
-Verification: `c57c20bcf60b3a32e0d44a4baaea333f529d5f95` and accompanying changes.
+Verification: `23d99a41c1ca782b0924aa6cb7b70f83f00e9fde` and accompanying changes.
 
 [FACT] The SYSTEM CAP requires message tags, server time and batch.
 The routing CAP also requires SYSTEM. Account posts check their grant at
@@ -99,7 +99,7 @@ frame or stored row at any destination. [23](#source-23) [24](#source-24)
 11. <a id="source-11"></a> [src/agent_session/state.rs](../../src/agent_session/state.rs#L746-L843) — checkpoint, rendering and classification methods; `render_system` at L1965–1991.
 12. <a id="source-12"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L5186-L5723) — `system_single_delivery_follows_each_connection_and_current_joins`, `explicit_system_channels_scope_live_delivery_and_restarted_history`, `compact_channel_post`. SYSTEM CAP requirements are tested at L387–418.
 13. <a id="source-13"></a> [src/system.rs](../../src/system.rs#L359-L463) — exact-width literal and compact routing validation.
-14. <a id="source-14"></a> [src/store.rs](../../src/store.rs#L1615-L1852) — SYSTEM migration rollback, legacy ID survival, indexed lookup and twice-restarted high water.
+14. <a id="source-14"></a> [src/store.rs](../../src/store.rs#L1615-L1871) — SYSTEM migration rollback, legacy ID survival, indexed lookup and twice-restarted high water.
 15. <a id="source-15"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L2097-L2371) — `system_local_named_wakes_like_any_system_record_and_never_on_replay` and `system_mixed_rejoin_page_keeps_both_durable_channel_checkpoints`.
 16. <a id="source-16"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L5087-L5183) — `local_posts_fan_out_to_every_or_member_channels_with_a_local_origin` covers legacy primary delivery and secondary channel history under the same ID.
 17. <a id="source-17"></a> [src/agent_session/history.rs](../../src/agent_session/history.rs#L1906-L1950) — Duplicate SYSTEM checkpoint progress after ring eviction.

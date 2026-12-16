@@ -58,6 +58,12 @@
   failure. A partial `show` chain returns the available context and a terminal
   note.
 
+## 0.4.0-rc.8
+
+- The rc.7 release produced no assets. This candidate includes the same
+  channel access changes and makes the SYSTEM history reference test
+  deterministic by separating the fixture's timestamps.
+
 ## 0.4.0-rc.7
 
 ### Channel access and server upgrades
