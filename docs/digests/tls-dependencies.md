@@ -1,6 +1,6 @@
 # TLS verifier dependencies
 
-Verification: `47bce6621bdfb7f522149fc237a895a29d17e462` and accompanying changes.
+Verification: `17629643f40423f47d1b19dbc2391a9525fbf109` and accompanying changes.
 re-read cited symbols when behavior changes.
 
 [FACT] The committed lock selects rustls-webpki 0.103.16 and webpki-roots
@@ -43,13 +43,13 @@ or a probe of the incident website. [7](#source-7) [13](#source-13)
 3. <a id="source-3"></a> [RUSTSEC-2026-0382](https://rustsec.org/advisories/RUSTSEC-2026-0382.html) — affected paths and patched stable 0.103.16.
 4. <a id="source-4"></a> [RUSTSEC-2026-0381](https://rustsec.org/advisories/RUSTSEC-2026-0381.html) — root removal at 1.0.10 and compatibility-wrapper limits.
 5. <a id="source-5"></a> [src/transport.rs](../../src/transport.rs#L43-L107) — `connect_unix`, `connect_inner` and additive TLS roots.
-6. <a id="source-6"></a> [src/client.rs](../../src/client.rs#L1973-L2095) — `http_client` at L1973–1989; `download` and `download_with_unavailable` at L2055–2095.
-7. <a id="source-7"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L1752-L1795) — `tls_scenario`, direct and proxied trust/hostname tests.
+6. <a id="source-6"></a> [src/client.rs](../../src/client.rs#L1980-L2102) — `http_client` at L1980–1996; `download` and `download_with_unavailable` at L2062–2102.
+7. <a id="source-7"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L1753-L1796) — `tls_scenario`, direct and proxied trust/hostname tests.
 8. <a id="source-8"></a> [Cargo.lock](../../Cargo.lock#L2077-L2084) — `webpki-roots` version, dependency and checksum.
 9. <a id="source-9"></a> [Cargo.lock](../../Cargo.lock#L1761-L1769) — `tokio-rustls` version and dependencies.
 10. <a id="source-10"></a> [Cargo.lock](../../Cargo.lock#L1269-L1305) — `reqwest` version and TLS dependencies.
 11. <a id="source-11"></a> [Cargo.lock](../../Cargo.lock#L667-L681) — `hyper-rustls` version and TLS dependencies.
 12. <a id="source-12"></a> [Makefile](../../Makefile#L6-L17) — `lint`, `test` and `docs-check` use `--locked`.
 13. <a id="source-13"></a> [tests/tls_verifier.rs](../../tests/tls_verifier.rs#L11-L135) — `verification_time`, supplied-anchor distrust, unrelated-CA and compiled-root controls.
-14. <a id="source-14"></a> [tests/tls_verifier.rs](../../tests/tls_verifier.rs#L137-L318) — typed certificate error helper and `https_artifact_requires_trust_and_checks_hostname`.
+14. <a id="source-14"></a> [tests/tls_verifier.rs](../../tests/tls_verifier.rs#L137-L319) — typed certificate error helper and `https_artifact_requires_trust_and_checks_hostname`.
 15. <a id="source-15"></a> [Fixture provenance](../../tests/data/tls-verifier/README.txt#L1-L33) — exact upstream revision, hashes, Apache-2.0 license and notice.

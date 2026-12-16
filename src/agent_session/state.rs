@@ -42,6 +42,7 @@ const VERSION: u8 = 3;
 /// that never used receipts stays readable by it.
 const RECEIPTS_VERSION: u8 = 4;
 const CATCHUP_VERSION: u8 = 5;
+const INVITER_VERSION: u8 = 6;
 
 #[derive(Default)]
 pub(super) struct LiveOutcome {
@@ -210,7 +211,13 @@ impl State {
     pub fn validate(&self) -> Result<()> {
         match (self.version, &self.channels) {
             (1, None) => {}
-            (2..=CATCHUP_VERSION, Some(channels)) => channels.validate()?,
+            (2..=INVITER_VERSION, Some(channels)) => {
+                ensure!(
+                    self.version >= INVITER_VERSION || channels.invited_by.is_empty(),
+                    "saved inviters require session state version {INVITER_VERSION}"
+                );
+                channels.validate()?;
+            }
             _ => anyhow::bail!("unsupported or malformed session state version"),
         }
         ensure!(
@@ -1484,13 +1491,35 @@ impl State {
             .expect("named workers upgrade saved state before connecting")
     }
 
-    /// Upgrade only on an explicit connect. Version-1 state follows the
-    /// channels of the original configuration whose identity it already proved.
-    /// A control left pending by an earlier worker becomes uncertain.
-    pub fn upgrade(&mut self, config: &ClientConfig) -> Result<()> {
+    /// Verify the original configuration under the owner lock and upgrade on
+    /// explicit connect. A changed identity needs an immediate durable save.
+    pub fn upgrade(&mut self, config: &ClientConfig) -> Result<bool> {
+        const CONFIG_CHANGED: &str =
+            "session config changed; use a new session name to preserve old recovery state";
+        let current = identity(config)?;
+        let transitioned = self.identity != current;
+        let legacy = if transitioned {
+            ensure!(
+                config.previous_space_seed
+                    && config.unix.is_some()
+                    && config.channels.is_empty()
+                    && (1..=CATCHUP_VERSION).contains(&self.version)
+                    && self.account == config.account
+                    && self.nick == config.nick,
+                "{CONFIG_CHANGED}"
+            );
+            let mut original = config.clone();
+            original.channels.push("#space".into());
+            ensure!(self.identity == identity(&original)?, "{CONFIG_CHANGED}");
+            Some(original)
+        } else {
+            None
+        };
         if self.version == 1 {
-            self.channels = Some(Channels::seeded(&config.channels)?);
+            let original = legacy.as_ref().unwrap_or(config);
+            self.channels = Some(Channels::seeded(&original.channels)?);
         }
+        self.identity = current;
         self.version = self.version.max(VERSION);
         if let Some(notice) = self
             .channels_mut()
@@ -1498,7 +1527,7 @@ impl State {
         {
             self.notice(notice);
         }
-        Ok(())
+        Ok(transitioned)
     }
 
     /// Followed channels that startup joins; quarantined targets are skipped.
@@ -1837,7 +1866,7 @@ fn stamp(at: chrono::DateTime<chrono::Utc>) -> String {
     at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
 
-pub(super) fn identity(config: &ClientConfig) -> Result<String> {
+fn identity(config: &ClientConfig) -> Result<String> {
     Ok(format!("{:x}", Sha256::digest(serde_json::to_vec(config)?)))
 }
 
@@ -1923,6 +1952,7 @@ mod tests {
             unix: None,
             artifact_unix: None,
             regain: false,
+            previous_space_seed: false,
         }
     }
 
@@ -2485,6 +2515,243 @@ mod tests {
         restored.validate().unwrap();
         restored.upgrade(&config()).unwrap();
         assert!(restored.startup_channels().is_empty());
+    }
+
+    fn old_space_config() -> ClientConfig {
+        ClientConfig {
+            host: String::new(),
+            port: 0,
+            tls: false,
+            unix: Some("/room/irc.sock".into()),
+            token_file: "/room/token".into(),
+            channels: vec!["#space".into()],
+            ..config()
+        }
+    }
+
+    fn empty_managed_config() -> ClientConfig {
+        ClientConfig {
+            channels: Vec::new(),
+            previous_space_seed: true,
+            ..old_space_config()
+        }
+    }
+
+    #[test]
+    fn retained_space_transition_uses_the_old_seed_only_for_v1() {
+        let current = empty_managed_config();
+        let fresh = ClientConfig {
+            previous_space_seed: false,
+            ..current.clone()
+        };
+        assert_eq!(
+            serde_json::to_vec(&current).unwrap(),
+            serde_json::to_vec(&fresh).unwrap(),
+            "the renderer's input hint changes no identity bytes"
+        );
+        assert!(State::new(&fresh).unwrap().startup_channels().is_empty());
+        for version in 1..=CATCHUP_VERSION {
+            let mut state = State::new(&old_space_config()).unwrap();
+            state.version = version;
+            if version == 1 {
+                state.channels = None;
+            } else {
+                let channels = state.channels_mut();
+                channels.followed.clear();
+                channels.quarantine.insert(
+                    "#other".into(),
+                    super::super::channels::Quarantine {
+                        channel: "#other".into(),
+                        reason: "interrupted join control".into(),
+                        operation_id: None,
+                    },
+                );
+            }
+            state.checkpoints.insert("#space".into(), "anchor".into());
+            state.validate().unwrap();
+            assert!(state.upgrade(&current).unwrap(), "version {version}");
+            assert_eq!(state.version, version.max(VERSION));
+            assert_eq!(state.identity, identity(&fresh).unwrap());
+            assert_eq!(state.checkpoints["#space"], "anchor");
+            if version == 1 {
+                assert_eq!(state.startup_channels(), ["#space"]);
+            } else {
+                assert!(state.startup_channels().is_empty(), "version {version}");
+                assert!(state.channels_mut().quarantine.contains_key("#other"));
+            }
+            let bytes = serde_json::to_vec(&state).unwrap();
+            let mut saved: State = serde_json::from_slice(&bytes).unwrap();
+            saved.validate().unwrap();
+            assert!(!saved.upgrade(&current).unwrap());
+            assert_eq!(serde_json::to_vec(&saved).unwrap(), bytes);
+            assert!(saved.upgrade(&old_space_config()).is_err());
+        }
+    }
+
+    #[test]
+    fn retained_space_transition_refuses_unproven_identities() {
+        let old = old_space_config();
+        let current = empty_managed_config();
+        let mut state = State::new(&old).unwrap();
+        let previous = serde_json::to_vec(&state).unwrap();
+        for (change, config) in [
+            (
+                "missing hint",
+                ClientConfig {
+                    previous_space_seed: false,
+                    ..current.clone()
+                },
+            ),
+            (
+                "endpoint",
+                ClientConfig {
+                    unix: Some("/other/irc.sock".into()),
+                    ..current.clone()
+                },
+            ),
+            (
+                "token path",
+                ClientConfig {
+                    token_file: "/other/token".into(),
+                    ..current.clone()
+                },
+            ),
+            (
+                "artifact path",
+                ClientConfig {
+                    artifact_unix: Some("/room/http.sock".into()),
+                    ..current.clone()
+                },
+            ),
+            (
+                "nonempty seed",
+                ClientConfig {
+                    channels: vec!["#other".into()],
+                    ..current.clone()
+                },
+            ),
+            (
+                "account",
+                ClientConfig {
+                    account: "bob".into(),
+                    ..current.clone()
+                },
+            ),
+            (
+                "nick",
+                ClientConfig {
+                    nick: "Bob".into(),
+                    ..current.clone()
+                },
+            ),
+        ] {
+            assert_eq!(
+                state.upgrade(&config).unwrap_err().to_string(),
+                "session config changed; use a new session name to preserve old recovery state",
+                "{change}"
+            );
+            assert_eq!(serde_json::to_vec(&state).unwrap(), previous, "{change}");
+        }
+        let mut wrong_seed = State::new(&ClientConfig {
+            channels: vec!["#Space".into()],
+            ..old
+        })
+        .unwrap();
+        assert!(
+            wrong_seed.upgrade(&current).is_err(),
+            "identity binds the exact seed bytes"
+        );
+        state.nick = "Changed".into();
+        assert!(state.upgrade(&current).is_err(), "stored nick must match");
+        state.nick = current.nick.clone();
+        state.account = "other".into();
+        assert!(
+            state.upgrade(&current).is_err(),
+            "stored account must match"
+        );
+        state.account = current.account.clone();
+        state.version = INVITER_VERSION;
+        assert!(
+            state.upgrade(&current).is_err(),
+            "v6 cannot use the old seed fallback"
+        );
+    }
+
+    #[test]
+    fn retained_space_transition_keeps_the_receipt_ledger_and_hold() {
+        let mut state = State::new(&old_space_config()).unwrap();
+        state.begin_epoch();
+        state.set_receipt_store(std::path::Path::new("/room"));
+        state.begin_delivery();
+        let pending = requested(&mut state, 1);
+        state.mark_received(&pending, SCOPE).unwrap();
+        let previous = serde_json::to_value(&state).unwrap();
+        assert_eq!(state.version, RECEIPTS_VERSION);
+        assert!(state.upgrade(&empty_managed_config()).unwrap());
+        assert_eq!(
+            serde_json::to_value(&state).unwrap()["delivery"],
+            previous["delivery"]
+        );
+
+        // A separate store still has an active hold when the identity changes.
+        let mut state = State::new(&old_space_config()).unwrap();
+        state.begin_epoch();
+        state.set_receipt_store(std::path::Path::new("/room"));
+        state.begin_delivery();
+        let id = requested(&mut state, 2);
+        state.finish_delivery(&id, "accepted").unwrap();
+        assert!(state.holding());
+        let saved = serde_json::to_value(&state).unwrap();
+        let mut state: State = serde_json::from_value(saved.clone()).unwrap();
+        state.begin_epoch();
+        assert!(state.upgrade(&empty_managed_config()).unwrap());
+        assert_eq!(
+            serde_json::to_value(&state).unwrap()["delivery"],
+            saved["delivery"]
+        );
+        assert!(state.holding());
+    }
+
+    #[tokio::test]
+    async fn saved_inviter_requires_v6_and_a_valid_follow() {
+        use super::super::storage::Storage;
+
+        let directory = tempfile::tempdir().unwrap();
+        let store = Storage::open(&directory.path().join("private"), "trial").unwrap();
+        let _lock = store.lock().unwrap();
+        let state = State::new(&old_space_config()).unwrap();
+        store.save(&state).unwrap();
+        let mut saved = serde_json::to_value(store.load().unwrap().unwrap()).unwrap();
+        assert_eq!(saved["version"], VERSION);
+        assert!(saved["channels"].get("invited_by").is_none());
+        saved["channels"]["invited_by"] = serde_json::json!({"#space": "Human(human)"});
+        let read = |value| serde_json::from_value::<State>(value).unwrap();
+        assert!(
+            read(saved.clone()).validate().is_err(),
+            "v3 refuses the new field"
+        );
+        saved["version"] = INVITER_VERSION.into();
+        let state = read(saved.clone());
+        state.validate().unwrap();
+        store.save(&state).unwrap();
+        let mut restored = store.load().unwrap().unwrap();
+        assert!(!restored.upgrade(&old_space_config()).unwrap());
+        restored.start_channels("test.airc", ReadIds::new(false));
+        assert_eq!(restored.channels_mut().invited_by["#space"], "Human(human)");
+        assert_eq!(restored.startup_channels(), ["#space"]);
+        for (key, label) in [
+            ("#SPACE", "Human(human)"),
+            ("#other", "Human(human)"),
+            ("#space", "Human(Human)"),
+            ("#space", "Human\n"),
+            ("#space", "Axxxxxxxxxxxxxxxxxxxxxxxx"),
+        ] {
+            saved["channels"]["invited_by"] = serde_json::json!({key: label});
+            assert!(read(saved.clone()).validate().is_err(), "{key}: {label:?}");
+        }
+        restored.startup_refused("#space", "473", "invite only");
+        assert!(restored.channels_mut().invited_by.is_empty());
+        assert_eq!(restored.startup_channels(), ["#space"]);
     }
 
     #[test]
@@ -3444,7 +3711,7 @@ mod tests {
         }));
         // Version-3 state cannot carry receipts; unknown versions are refused.
         assert!(refused(&|v| v["version"] = 3.into()));
-        assert!(refused(&|v| v["version"] = (CATCHUP_VERSION + 1).into()));
+        assert!(refused(&|v| v["version"] = (INVITER_VERSION + 1).into()));
     }
 
     #[test]

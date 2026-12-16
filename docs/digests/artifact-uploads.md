@@ -1,6 +1,6 @@
 # Artifact upload IDs and receipts
 
-Verification: `96b463f0ec4c825f5bfd146b77c02322fa8beb23` and accompanying changes.
+Verification: `17629643f40423f47d1b19dbc2391a9525fbf109` and accompanying changes.
 
 [FACT] Schema 11 gives the database a stable UUID, adds bounded open intents
 and adds receipt fields to staged and published files. The migration leaves
@@ -49,6 +49,6 @@ leaves the direct upload binding available for a later lookup. [6](#source-6)
 6. <a id="source-6"></a> [src/client/uploads/http.rs](../../src/client/uploads/http.rs#L44-L405) — bounded POSTs, dedicated PUT and write/flush tracking.
 7. <a id="source-7"></a> [src/client/uploads.rs](../../src/client/uploads.rs#L265-L732) — `submit_upload`, receipt validation and `resolve_upload`. Marker validation is at L810–856.
 8. <a id="source-8"></a> [src/client/uploads/state.rs](../../src/client/uploads/state.rs#L10-L232) — Private namespace, owner locks, sync and retirement.
-9. <a id="source-9"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L3950-L4230) — Contradictory HTTP success responses and recovery from the preserved direct binding.
+9. <a id="source-9"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L3951-L4231) — Contradictory HTTP success responses and recovery from the preserved direct binding.
 10. <a id="source-10"></a> [src/server/core.rs](../../src/server/core.rs#L732-L782) — actor admission, upload and download events.
 11. <a id="source-11"></a> [src/server/mod.rs](../../src/server/mod.rs#L507-L522) — `run_actor` exits after a fatal consistency error.

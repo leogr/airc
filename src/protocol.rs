@@ -195,6 +195,18 @@ pub fn valid_nick(s: &str) -> bool {
         })
 }
 
+/// An authenticated nick and canonical account, or a server-supplied label.
+pub(crate) fn valid_inviter(inviter: &str) -> bool {
+    if let Some((nick, account)) = inviter
+        .strip_suffix(')')
+        .and_then(|label| label.split_once('('))
+    {
+        valid_nick(nick) && valid_nick(account) && fold(account) == account
+    } else {
+        valid_nick(inviter)
+    }
+}
+
 pub fn valid_channel(s: &str) -> bool {
     s.starts_with('#')
         && (2..=48).contains(&s.len())

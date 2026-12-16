@@ -109,6 +109,11 @@ and bounded control receipts; it binds each control's operation ID and intent
 before network output and its outcome before the reply. Partial startup stays
 connected when channels are refused. [6](#source-6)
 
+[FACT] A retained managed client can transition from the original `#space`
+seed to an empty configured seed after proving its old config identity. The
+worker saves the new identity with the retained state before joining channels.
+[6](#source-6)
+
 [FACT] Named readiness waits do not consume events or replace read replay.
 Delivery uses a separate durable cursor and one connection-bound consumer:
 batches are pending before any sink sees them, are accepted only on sink

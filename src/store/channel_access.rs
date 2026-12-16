@@ -1,6 +1,6 @@
 use crate::{
     config::{Channel, Config},
-    protocol::{fold, valid_channel, valid_nick},
+    protocol::{fold, valid_channel, valid_inviter, valid_nick},
     upload::canonical_uuid,
 };
 use anyhow::{Context, Result, ensure};
@@ -349,17 +349,6 @@ pub(super) fn pending_invites(
 
 fn canonical_account(account: &str) -> bool {
     valid_nick(account) && fold(account) == account
-}
-
-fn valid_inviter(inviter: &str) -> bool {
-    if let Some((nick, account)) = inviter
-        .strip_suffix(')')
-        .and_then(|label| label.split_once('('))
-    {
-        valid_nick(nick) && canonical_account(account)
-    } else {
-        valid_nick(inviter)
-    }
 }
 
 pub(super) fn validate(db: &Connection) -> Result<()> {

@@ -113,6 +113,7 @@ fn member(dir: &Path, config: &Config, name: &str) -> ClientConfig {
         unix: config.listen_unix.clone(),
         artifact_unix: config.artifacts.as_ref().unwrap().listen_unix.clone(),
         regain: false,
+        previous_space_seed: false,
     }
 }
 

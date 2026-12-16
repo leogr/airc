@@ -15,7 +15,7 @@ use crate::{
 use anyhow::{Context, Result, bail, ensure};
 use delivery::Rendering;
 use serde::{Deserialize, Serialize};
-use state::{SEND_TAG, State, identity, safe};
+use state::{SEND_TAG, State, safe};
 use std::{
     fs,
     os::unix::{fs::PermissionsExt, process::CommandExt},
@@ -1308,14 +1308,18 @@ pub async fn worker(root: &Path, name: &str, config: &Path) -> Result<()> {
         let store = Storage::open(root, name)?;
         let lock = store.lock()?;
         let config = ClientConfig::load(config)?;
-        let mut state = store.load()?.unwrap_or(State::new(&config)?);
+        let mut state = match store.load()? {
+            Some(saved) => saved,
+            None => State::new(&config)?,
+        };
         state.begin_epoch();
         // `connect` passes the canonical root that both Storage::open calls validated.
         state.set_receipt_store(root);
-        // The ORIGINAL configuration is the identity; only connection setup
-        // uses the saved followed channels.
-        ensure!(state.identity == identity(&config)?, "session config changed; use a new session name to preserve old recovery state");
-        state.upgrade(&config)?;
+        // A seed transition and its new identity must survive together before
+        // this worker can send a JOIN or consume an invitation.
+        if state.upgrade(&config)? {
+            store.save(&state)?;
+        }
         let registration_until = Instant::now() + Duration::from_secs(20);
         let startup = tokio::time::timeout_at(registration_until, client::connect_named(&config))
             .await
@@ -2158,6 +2162,7 @@ operators = ["fixture-op"]
             unix: None,
             artifact_unix: None,
             regain: false,
+            previous_space_seed: false,
         };
         let mut connection = client::connect(&config).await.unwrap();
         let mut state = State::new(&config).unwrap();
@@ -2696,6 +2701,7 @@ operators = ["fixture-op"]
             unix: None,
             artifact_unix: None,
             regain: false,
+            previous_space_seed: false,
         };
         let mut state = State::new(&config).unwrap();
         state.begin_epoch();

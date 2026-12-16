@@ -131,6 +131,7 @@ fn init(directory: PathBuf) -> Result<()> {
             unix: None,
             artifact_unix: None,
             regain: false,
+            previous_space_seed: false,
         };
         config::write_private(
             &directory.join(format!("{name}.toml")),

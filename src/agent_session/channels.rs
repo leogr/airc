@@ -7,7 +7,7 @@
 use super::history::{JoinHistory, Notice};
 use crate::{
     client::{ReadIds, optional_text, own_prefix, server_numeric, topic_message},
-    protocol::{Message, READ_ID_REPLY, fold, valid_channel},
+    protocol::{Message, READ_ID_REPLY, fold, valid_channel, valid_inviter},
 };
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -285,6 +285,9 @@ fn key(keys: &mut BTreeSet<String>, key: &str, channel: &str) -> Result<()> {
 pub(super) struct Channels {
     /// Display spellings sorted by IRC fold; an explicit empty list stays empty.
     pub followed: Vec<String>,
+    /// Inviter of a saved follow awaiting its first confirmed self JOIN (v6).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub invited_by: BTreeMap<String, String>,
     pub membership: BTreeMap<String, Membership>,
     pub refusals: BTreeMap<String, Refusal>,
     pub quarantine: BTreeMap<String, Quarantine>,
@@ -317,6 +320,12 @@ impl Channels {
             );
             keys.insert(folded.clone());
             previous = Some(folded);
+        }
+        for (key, inviter) in &self.invited_by {
+            ensure!(
+                keys.contains(key) && valid_inviter(inviter),
+                "invalid saved channel inviter"
+            );
         }
         for (k, m) in &self.membership {
             key(&mut keys, k, &m.channel)?;
@@ -412,6 +421,8 @@ impl Channels {
         if on {
             self.followed.push(channel.to_owned());
             self.followed.sort_by_cached_key(|c| fold(c));
+        } else {
+            self.invited_by.remove(&key);
         }
     }
 
@@ -565,6 +576,7 @@ impl Channels {
 
     fn refuse(&mut self, channel: &str, code: &str, reason: &str) {
         let key = fold(channel);
+        self.invited_by.remove(&key);
         self.set_presence(channel, Presence::Absent);
         self.refusals.insert(
             key,
@@ -580,6 +592,7 @@ impl Channels {
     /// Absent on this connection: setup, topic evidence and history end.
     fn leave(&mut self, channel: &str) -> Option<Notice> {
         let key = fold(channel);
+        self.invited_by.remove(&key);
         self.set_presence(channel, Presence::Absent);
         self.topics.remove(&key);
         self.live.topic_revisions.remove(&key);

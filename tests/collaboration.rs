@@ -143,6 +143,7 @@ impl Fixture {
             unix: None,
             artifact_unix: None,
             regain: false,
+            previous_space_seed: false,
         }
     }
 }

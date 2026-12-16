@@ -1,6 +1,6 @@
 # Named delivery and context lookup
 
-Verification: `96b463f0ec4c825f5bfd146b77c02322fa8beb23` and accompanying changes.
+Verification: `17629643f40423f47d1b19dbc2391a9525fbf109` and accompanying changes.
 
 [FACT] Named state supports a delivery record from version 3, with a
 separate cursor, loss summary, one pending batch at most and the last outcome.
@@ -110,21 +110,21 @@ environment, show gaps and wrapped stdout, with fake adapters and launchers. [6]
 
 ## Sources
 
-1. <a id="source-1"></a> [src/agent_session/state.rs](../../src/agent_session/state.rs#L946-L1401) — Delivery methods. `reserved` at L1012–1032 budgets notices. `prepare_delivery` counts skipped records at L1096–1116 and selects a truncation hint at L1132–1147. `VERSION`, `notice_due` and `upgrade` are at L39, L92 and L1490–1503.
+1. <a id="source-1"></a> [src/agent_session/state.rs](../../src/agent_session/state.rs#L953-L1408) — Delivery methods. `reserved` at L1019–1039 budgets notices. `prepare_delivery` counts skipped records at L1103–1123 and selects a truncation hint at L1139–1154. `VERSION`, `notice_due` and `upgrade` are at L39, L93 and L1497–1532.
 2. <a id="source-2"></a> [src/agent_session/delivery.rs](../../src/agent_session/delivery.rs#L1-L961) — Batch, `Compact`, `Settings`, `Rendering`, header, `wrap` and tests.
-3. <a id="source-3"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L1574-L1715) — `serve` delivery and show operations; `revert_delivery` on delivery reply failure at L1943–1948.
+3. <a id="source-3"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L1578-L1719) — `serve` delivery and show operations; `revert_delivery` on delivery reply failure at L1947–1952.
 4. <a id="source-4"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L801-L1164) — `deliver`, `run_sink` and `ProcessGroup` include the group kill on drop at L1161. `ConsumerSettings` is at L202–213 and consumer status and refusals are at L342–387.
 5. <a id="source-5"></a> [src/agent_session/history.rs](../../src/agent_session/history.rs#L496-L548) — `lookup`, `take_lookup` and `cancel_lookup`. `dispatch` at L664–701 issues AROUND only with current membership. `observe` at L812–857 settles the exact key at close.
-6. <a id="source-6"></a> [src/agent_session/state.rs](../../src/agent_session/state.rs#L2611-L3117) — Delivery unit tests.
-7. <a id="source-7"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L3777-L4507) — delivery regressions; `subscribe` and consumer-settings tests at L4165–4498.
-8. <a id="source-8"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L4093-L4172) — show regression; `ShowWalk` and `claim_lookup` in `src/agent_session/mod.rs` at L391–510.
+6. <a id="source-6"></a> [src/agent_session/state.rs](../../src/agent_session/state.rs#L2878-L3384) — Delivery unit tests.
+7. <a id="source-7"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L3778-L4508) — delivery regressions; `subscribe` and consumer-settings tests at L4166–4499.
+8. <a id="source-8"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L4094-L4173) — show regression; `ShowWalk` and `claim_lookup` in `src/agent_session/mod.rs` at L391–510.
 9. <a id="source-9"></a> [src/agent_session/attention.rs](../../src/agent_session/attention.rs#L224-L248) — `broadcast`; test `only_explicit_bounded_all_and_here_broadcast` in the attention tests.
 10. <a id="source-10"></a> [src/bin/airc-codex.rs](../../src/bin/airc-codex.rs#L1-L462) — adapter bounds, checks, queue call and receipt parsing at L454.
 11. <a id="source-11"></a> [tests/codex_adapter.rs](../../tests/codex_adapter.rs#L1-L319) — fake-`codex` tests; unit tests in `src/bin/airc-codex.rs` from L464.
 12. <a id="source-12"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L769-L787) — `DeliverOptions::wrap`; checked at L851–856, applied at L964–967.
 13. <a id="source-13"></a> [integrations/claude-plugin/scripts/airc-delivery](../../integrations/claude-plugin/scripts/airc-delivery#L1-L103) — launcher and its resubscribe loop, run by `monitors/monitors.json`.
 14. <a id="source-14"></a> [tests/claude_plugin.rs](../../tests/claude_plugin.rs#L1-L637) — launcher tests with a fake `airc`: reconnect, same-epoch refusals, unreadable epoch, termination during a marked reconnect nap or busy-consumer grace.
-15. <a id="source-15"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L4509-L4595) — `subscribe_wrap_splits_long_stdout_lines_into_continuations`.
+15. <a id="source-15"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L4510-L4596) — `subscribe_wrap_splits_long_stdout_lines_into_continuations`.
 16. <a id="source-16"></a> [src/server/core/catchup.rs](../../src/server/core/catchup.rs#L127-L236) — `catchup` and `catchup_frames`.
 17. <a id="source-17"></a> [src/server/core.rs](../../src/server/core.rs#L2738-L2749) — History-side departure marker.
-18. <a id="source-18"></a> [src/agent_session/catchup.rs](../../src/agent_session/catchup.rs#L140-L244) — Short notice and full report rendering. `src/agent_session/state.rs:472–515` implements report storage and lookup, with retry coverage at L2876. The two-reconnect CLI test starts at `tests/named_sessions.rs:1222`.
+18. <a id="source-18"></a> [src/agent_session/catchup.rs](../../src/agent_session/catchup.rs#L140-L244) — Short notice and full report rendering. `src/agent_session/state.rs:479–522` implements report storage and lookup, with retry coverage at L3143. The two-reconnect CLI test starts at `tests/named_sessions.rs:1223`.

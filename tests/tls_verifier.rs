@@ -246,6 +246,7 @@ async fn https_artifact_requires_trust_and_checks_hostname() {
             unix: None,
             artifact_unix: None,
             regain: false,
+            previous_space_seed: false,
         };
         let destination = dir.path().join("download");
         let mut phase = "download";

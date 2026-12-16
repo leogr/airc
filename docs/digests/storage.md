@@ -1,6 +1,6 @@
 # Storage, transport and server lifecycle
 
-Verification: `96b463f0ec4c825f5bfd146b77c02322fa8beb23` and accompanying changes.
+Verification: `17629643f40423f47d1b19dbc2391a9525fbf109` and accompanying changes.
 
 [FACT] Strict TOML configuration validates identifiers, account/channel references,
 resource limits and remote plaintext opt-ins before listeners start. Relative
@@ -143,19 +143,19 @@ tests acquire the same guard when launching processes.
 5. <a id="source-5"></a> [src/server/core/uploads.rs](../../src/server/core/uploads.rs#L26-L324) — begin, PUT and resolve enforce upload and receipt permissions. PUT persists the artifact before broadcasting.
 6. <a id="source-6"></a> [src/transport.rs](../../src/transport.rs#L11-L107) — TLS acceptor and verified connection.
 7. <a id="source-7"></a> [src/server/http.rs](../../src/server/http.rs#L34-L486) — Routes, authentication, transfer limits. `dispatch` and `actor_failure` are at L384–434.
-8. <a id="source-8"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L1278-L1346) — Artifact ACL, moderation and size tests.
-9. <a id="source-9"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L1752-L1796) — Direct and proxied TLS trust and hostname rejection.
+8. <a id="source-8"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L1279-L1347) — Artifact ACL, moderation and size tests.
+9. <a id="source-9"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L1753-L1797) — Direct and proxied TLS trust and hostname rejection.
 10. <a id="source-10"></a> [src/server/core.rs](../../src/server/core.rs#L2973-L3036) — `slow_output_disconnects_only_that_client`.
-11. <a id="source-11"></a> [src/bin/aircd.rs](../../src/bin/aircd.rs#L98-L179) — `init` private directory, credentials and configuration creation.
-12. <a id="source-12"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L2027-L2104) — Schema-1 migration retains history, topic/moderation and artifacts. Newer schema refusal preserves data.
+11. <a id="source-11"></a> [src/bin/aircd.rs](../../src/bin/aircd.rs#L98-L180) — `init` private directory, credentials and configuration creation.
+12. <a id="source-12"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L2028-L2105) — Schema-1 migration retains history, topic/moderation and artifacts. Newer schema refusal preserves data.
 13. <a id="source-13"></a> [src/server/core.rs](../../src/server/core.rs#L145-L181) — Persisted channel and ban state loading.
 14. <a id="source-14"></a> [src/server/core.rs](../../src/server/core.rs#L2168-L2379) — Ban queries and persist-before-broadcast mode mutation.
 
-15. <a id="source-15"></a> [src/server/core.rs](../../src/server/core.rs#L840-L873) — Capability and reserved-tag output filtering. `relay` at L1602–1730 and the multiline input handlers strip or reject forged metadata. `tests/collaboration.rs:2678–2753` covers forgery and L3396–3484 covers atomic announcements and replay.
+15. <a id="source-15"></a> [src/server/core.rs](../../src/server/core.rs#L840-L873) — Capability and reserved-tag output filtering. `relay` at L1602–1730 and the multiline input handlers strip or reject forged metadata. `tests/collaboration.rs:2679–2754` covers forgery and L3397–3485 covers atomic announcements and replay.
 16. <a id="source-16"></a> [src/store.rs](../../src/store.rs#L623-L908) — `publish`, `commit`, `sweep_staged`, `stage_upload`, `staged` and `published`. Schema 4 migration is in `open`.
 17. <a id="source-17"></a> [src/server/core.rs](../../src/server/core.rs#L1735-L1818) — Attachment publication checks, tag-count probe and `refuse_attachments`. `src/server/core/uploads.rs` checks staging permissions and calls the store. HTTP intake, refusal markers and lost PUT replies are at `src/server/http.rs:355–442`.
 18. <a id="source-18"></a> [src/attachments.rs](../../src/attachments.rs#L1-L210) — tag grammar, bounded offsets, marker positions, reserved encoding, record summary and detail.
-19. <a id="source-19"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L3371-L4332) — Publication, refusals, multiline offsets, worst-case tag size, CLI staging and typed refusals.
+19. <a id="source-19"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L3372-L4333) — Publication, refusals, multiline offsets, worst-case tag size, CLI staging and typed refusals.
 20. <a id="source-20"></a> [src/store.rs](../../src/store.rs#L1038-L1048) — `purge`, called by `open` and `change_channels` through the lifecycle transition.
 21. <a id="source-21"></a> [src/store.rs](../../src/store.rs#L2019-L2097) — Reopening schema 5 and count-before-age retention.
 22. <a id="source-22"></a> [src/store/history.rs](../../src/store/history.rs#L6-L361) — ordinal backfill, insert trigger, `history_page`, reference resolution and indexed selection.
@@ -173,8 +173,8 @@ tests acquire the same guard when launching processes.
 34. <a id="source-34"></a> [src/agent_session/delivery.rs](../../src/agent_session/delivery.rs#L865-L876) — `shell_words_never_expand_split_or_execute` guards each shell invocation.
 35. <a id="source-35"></a> [src/server/core.rs](../../src/server/core.rs#L3341-L3373) — `catchup_write_timeout_keeps_messages_since_last_input_but_clean_close_does_not` covers the disconnect boundaries.
 36. <a id="source-36"></a> [Upload table migration](../../src/store/uploads.rs#L11-L43) — `migrate` and `identity`.
-37. <a id="source-37"></a> [Channel access storage](../../src/store/channel_access.rs#L19-L429) — schema, legacy import, grant initialization, founder reconciliation, pruning and validation.
-38. <a id="source-38"></a> [Offline grant remap](../../src/store/channel_access.rs#L427-L597) — private map intake, read-only status snapshot and remap transaction.
+37. <a id="source-37"></a> [Channel access storage](../../src/store/channel_access.rs#L19-L418) — schema, legacy import, grant initialization, founder reconciliation, pruning and validation.
+38. <a id="source-38"></a> [Offline grant remap](../../src/store/channel_access.rs#L416-L586) — private map intake, read-only status snapshot and remap transaction.
 39. <a id="source-39"></a> [Live access transaction](../../src/store.rs#L265-L410) — `change_channel_access` checks identity, enforces an eligible operator and commits access with upload cleanup.
 40. <a id="source-40"></a> [Access application](../../src/server/core/channel_modes.rs#L162-L209) — Updated access mirror, account-scoped eviction and cancellation of matching batches.
 41. <a id="source-41"></a> [Pending invitation SQL](../../src/store/channel_access.rs#L293-L348) — Grant insertion and offer refresh, active-channel scope and non-consuming listing.

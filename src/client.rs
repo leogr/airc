@@ -51,6 +51,9 @@ pub struct ClientConfig {
     /// (`REGAIN`), instead of failing with NICK_HELD. Off unless configured.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub regain: bool,
+    /// Input-only hint for an existing managed participant's old #space seed.
+    #[serde(default, skip_serializing)]
+    pub previous_space_seed: bool,
 }
 fn yes() -> bool {
     true
@@ -79,6 +82,10 @@ impl ClientConfig {
         ensure!(
             self.channels.len() <= 128 && self.channels.iter().all(|c| valid_channel(c)),
             "invalid channels"
+        );
+        ensure!(
+            !self.previous_space_seed || self.unix.is_some(),
+            "previous_space_seed requires unix"
         );
         if let Some(path) = &self.unix {
             // Unix mode has no network fallback: every TCP setting is refused.
@@ -2365,6 +2372,7 @@ mod tests {
             unix: None,
             artifact_unix: None,
             regain: false,
+            previous_space_seed: false,
         };
         let (to_client, inbound) = mpsc::channel(16);
         let (outbound, _unused) = mpsc::channel(1);

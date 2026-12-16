@@ -220,6 +220,14 @@ connected even when every JOIN is refused or nothing is followed. Authentication
 transport and missing JOIN confirmation still fail `connect`. Topic and
 NAMES setup can finish after startup.
 
+For a retained managed Unix client, the renderer can set
+`previous_space_seed = true` together with `channels = []` when replacing the
+original `["#space"]` seed. The worker checks the same saved account, nick and
+full old configuration, then durably records the current identity. The
+version-1 reader uses the old seed for follows. Later state keeps its saved
+follows, including an explicit PART and an empty set. Fresh clients use the
+rendered seed directly.
+
 Each `join`, `part` or `topic` invocation generates a fresh 128-bit
 `operation_id` before contacting the worker. The worker saves the ID, exact
 request and intent before writing to the network, and the outcome before

@@ -162,6 +162,7 @@ impl Fixture {
             unix: None,
             artifact_unix: None,
             regain: false,
+            previous_space_seed: false,
         }
     }
     fn path(&self, server: &RunningServer) -> PathBuf {
@@ -6899,3 +6900,6 @@ async fn renewal_distinguishes_matching_refusal_text_and_accepts_one_raw_batch()
         assert!(timeout(Duration::ZERO, listener.accept()).await.is_err());
     }
 }
+
+#[path = "named_sessions/retained_seed.rs"]
+mod retained_seed;
