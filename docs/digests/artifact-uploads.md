@@ -1,6 +1,6 @@
 # Artifact upload IDs and receipts
 
-Verification: `c8e9d97126a6d94d1d9e9a8f135b2fae2c676052` and accompanying changes.
+Verification: `96b463f0ec4c825f5bfd146b77c02322fa8beb23` and accompanying changes.
 
 [FACT] Schema 11 gives the database a stable UUID, adds bounded open intents
 and adds receipt fields to staged and published files. The migration leaves
@@ -42,7 +42,7 @@ leaves the direct upload binding available for a later lookup. [6](#source-6)
 ## Sources
 
 1. <a id="source-1"></a> [src/store/uploads.rs](../../src/store/uploads.rs#L11-L285) — `migrate`, `reserve_upload`, `resolve_upload` and owner-bound `lookup`.
-2. <a id="source-2"></a> [src/store.rs](../../src/store.rs#L177-L205) — `open` migration and UUID load; `commit` and stage effects at L605–824.
+2. <a id="source-2"></a> [src/store.rs](../../src/store.rs#L178-L206) — `open` migration and UUID load; `commit` and stage effects at L635–854.
 3. <a id="source-3"></a> [src/store/channel_lifecycle.rs](../../src/store/channel_lifecycle.rs#L63-L153) — archive and purge; `purge` in `src/store.rs`.
 4. <a id="source-4"></a> [src/server/core/uploads.rs](../../src/server/core/uploads.rs#L26-L324) — credential, scope, speaker and receipt decisions in the actor.
 5. <a id="source-5"></a> [src/server/http.rs](../../src/server/http.rs#L32-L484) — route dispatch, intake, refusal markers and authenticated download.
@@ -50,5 +50,5 @@ leaves the direct upload binding available for a later lookup. [6](#source-6)
 7. <a id="source-7"></a> [src/client/uploads.rs](../../src/client/uploads.rs#L265-L732) — `submit_upload`, receipt validation and `resolve_upload`. Marker validation is at L810–856.
 8. <a id="source-8"></a> [src/client/uploads/state.rs](../../src/client/uploads/state.rs#L10-L232) — Private namespace, owner locks, sync and retirement.
 9. <a id="source-9"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L3950-L4230) — Contradictory HTTP success responses and recovery from the preserved direct binding.
-10. <a id="source-10"></a> [src/server/core.rs](../../src/server/core.rs#L745-L795) — actor admission, upload and download events.
-11. <a id="source-11"></a> [src/server/mod.rs](../../src/server/mod.rs#L490-L505) — `run_actor` exits after a fatal consistency error.
+10. <a id="source-10"></a> [src/server/core.rs](../../src/server/core.rs#L732-L782) — actor admission, upload and download events.
+11. <a id="source-11"></a> [src/server/mod.rs](../../src/server/mod.rs#L507-L522) — `run_actor` exits after a fatal consistency error.

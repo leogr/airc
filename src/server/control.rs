@@ -4,7 +4,9 @@
 //! Replies stay under 1 MiB: status lists connected accounts only, reload
 //! caps per-channel kick details while reporting exact counts, and a post
 //! lists at most one record per channel.
-use super::{ControlOp, Event, LocalPublish, LocalTarget, OwnedSocket};
+use super::{
+    AccessAction, ControlOp, Event, LocalPublish, LocalTarget, MAX_CONTROL_REPLY, OwnedSocket,
+};
 use crate::{
     config::Config,
     protocol::{fold, read_line, valid_channel, valid_nick},
@@ -26,7 +28,6 @@ use tokio::{
 };
 
 const MAX_REQUEST: usize = 16 * 1024;
-const MAX_REPLY: usize = 1024 * 1024;
 
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
@@ -34,6 +35,13 @@ enum Request {
     Status,
     ChannelStatus {
         channel: String,
+    },
+    ChannelAccess {
+        channel: String,
+        id: String,
+        action: AccessAction,
+        #[serde(default, deserialize_with = "supplied")]
+        account: Option<String>,
     },
     Reload,
     SystemPublish {
@@ -82,10 +90,10 @@ impl<'de> Deserialize<'de> for Member {
     }
 }
 
-fn supplied<'de, D: serde::Deserializer<'de>>(
+fn supplied<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
     value: D,
-) -> std::result::Result<Option<Value>, D::Error> {
-    Value::deserialize(value).map(Some)
+) -> std::result::Result<Option<T>, D::Error> {
+    T::deserialize(value).map(Some)
 }
 
 pub(super) async fn serve(
@@ -134,14 +142,17 @@ async fn handle(
             },
             Err(_) => failure(
                 "INVALID_REQUEST",
-                "expected a status, channel_status, reload, or system_publish request",
+                "expected a status, channel_status, channel_access, reload, or system_publish request",
             ),
         },
         _ => failure("INVALID_REQUEST", "request exceeds 16 KiB or is incomplete"),
     };
     let mut line = serde_json::to_vec(&reply)?;
     // The actor bounds every reply; this cap only guards that invariant.
-    anyhow::ensure!(line.len() < MAX_REPLY, "control reply exceeds its bound");
+    anyhow::ensure!(
+        line.len() < MAX_CONTROL_REPLY,
+        "control reply exceeds its bound"
+    );
     line.push(b'\n');
     stream.get_mut().write_all(&line).await?;
     stream.get_mut().shutdown().await?;
@@ -157,6 +168,17 @@ fn operation(request: Request, source: Option<&Path>) -> std::result::Result<Con
     Ok(match request {
         Request::Status => ControlOp::Status,
         Request::ChannelStatus { channel } => ControlOp::ChannelStatus(channel),
+        Request::ChannelAccess {
+            channel,
+            id,
+            action,
+            account,
+        } => ControlOp::ChannelAccess {
+            channel,
+            id,
+            action,
+            account,
+        },
         Request::Reload => ControlOp::Reload(match source {
             Some(path) => Config::load_with_digest(path)
                 .map(Box::new)

@@ -16,7 +16,7 @@ use std::{
 #[cfg(test)]
 mod tests;
 
-pub(super) const VERSION: i64 = 12;
+pub(crate) const VERSION: i64 = 12;
 pub(super) const LEGACY_WARNING: &str =
     "Channel access is stored in the database. Remove members from the configuration.";
 const LEGACY_REQUIRED: &str =
@@ -25,6 +25,10 @@ const LEGACY_REQUIRED: &str =
 #[derive(Clone, Copy)]
 pub(crate) enum ChannelAccessChange<'a> {
     InviteOnly(bool),
+    CloseKeeping {
+        accounts: &'a [&'a str],
+        setter: &'a str,
+    },
     Grant {
         account: &'a str,
         setter: &'a str,
@@ -308,6 +312,24 @@ pub(super) fn write_grant(
             refresh_offer,
         ],
     )?)
+}
+
+/// Visit explicit grants in canonical account order without materializing the list.
+pub(super) fn visit_grants(
+    db: &Connection,
+    channel: &str,
+    mut visit: impl FnMut(&str, bool) -> Result<bool>,
+) -> Result<bool> {
+    let mut statement = db
+        .prepare("SELECT account,pending FROM channel_invites WHERE channel=?1 ORDER BY account")?;
+    let mut rows = statement.query([channel])?;
+    while let Some(row) = rows.next()? {
+        let account: String = row.get(0)?;
+        if !visit(&account, row.get(1)?)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 pub(super) fn pending_invites(

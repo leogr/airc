@@ -1,6 +1,6 @@
 # Managed transport and membership control
 
-Verification: `c8e9d97126a6d94d1d9e9a8f135b2fae2c676052` and accompanying changes.
+Verification: `96b463f0ec4c825f5bfd146b77c02322fa8beb23` and accompanying changes.
 
 [FACT] Server configuration takes exactly one of `listen` and `listen_unix`, and
 for artifacts exactly one of `listen` and `listen_unix`. Unix IRC refuses TLS,
@@ -28,10 +28,27 @@ most 16 KiB with a ten-second deadline, re-reads the source file for reload and
 passes the operation to the state actor. Replies are capped at 1 MiB.
 [2](#source-2) [4](#source-4) [1](#source-1)
 
-[FACT] Status reports protocol 1, the feature list, a process incarnation,
-applied generation and digest, listener kinds, configured account count and
-connected accounts with connection counts. `channel_status` reports one
-channel's persisted ID, lifecycle state and applied proof. Reload excludes
+[FACT] Room status reports protocol 1, the committed schema version, features,
+a process incarnation, applied generation and digest, listener kinds, the
+configured account count and connected accounts with connection counts.
+[5](#source-5) [9](#source-9)
+
+[FACT] `channel_status` reports one
+channel's persisted ID, lifecycle state and applied proof. Active status adds
+the stored mode, ordered grants with pending flags and ordered joined-account
+counts, including unlisted sessions. Oversized status returns one
+`REPLY_TOO_LARGE` error, counting the encoded JSON and newline. [17](#source-17) [18](#source-18)
+
+[FACT] Private `channel_access` uses the same serialized actor and store
+transition as IRC. It validates the active lifecycle UUID and the target
+account. A managed close grants accounts joined at execution in the same
+transaction that closes the channel. [19](#source-19)
+The result gives the committed mode, account or retention effects and the
+applied proof. Confirming access for a fully joined account preserves a
+pending invitation and reports its stored flag. Control Remove refuses
+open channels. [15](#source-15) [16](#source-16) [17](#source-17)
+
+[FACT] Reload excludes
 accounts, channels, lifecycle arrays and generation from the invariant baseline.
 A changed baseline or unlisted live channel removal returns `RESTART_REQUIRED`.
 Lower generations fail, and the same generation requires the same digest.
@@ -110,18 +127,21 @@ artifact access, durable purge, and a new identity on recreation.
 ## Sources
 
 1. <a id="source-1"></a> [src/config.rs](../../src/config.rs#L14-L49) — `MAX_REMOVED_CHANNELS`, `Config` fields; `load_with_digest` at L186–215, `validate` (Unix/control and `removed_channels` rules) at L217–444, and `unix_path` at L465–476.
-2. <a id="source-2"></a> [src/server/mod.rs](../../src/server/mod.rs#L70-L296) — `ControlOp`, `Listener`, `OwnedSocket` and locked Unix path reservation and no-replace publication. `start_file` and `start_inner` are at L311–499. `session` is at L519–593, with graceful-close and socket-lock tests at L601–701.
+2. <a id="source-2"></a> [src/server/mod.rs](../../src/server/mod.rs#L72-L313) — `ControlOp`, `Listener`, `OwnedSocket` and locked Unix path reservation and no-replace publication. `start_file` and `start_inner` are at L328–516. `session` is at L536–610, with graceful-close and socket-lock tests at L618–718.
 3. <a id="source-3"></a> [src/server/http.rs](../../src/server/http.rs#L34-L78) — generic `serve` uses the same router for either listener. `request_scope` starts at L290.
-4. <a id="source-4"></a> [src/server/control.rs](../../src/server/control.rs#L1-L178) — bounded control listener, request handling, reply cap and the reload re-read in `operation`.
-5. <a id="source-5"></a> [src/server/core.rs](../../src/server/core.rs#L133-L617) — `reloadable_baseline`, `status`, `reload`, `reloaded` and `close`.
+4. <a id="source-4"></a> [src/server/control.rs](../../src/server/control.rs#L1-L200) — bounded control listener, request handling, reply cap and the reload re-read in `operation`.
+5. <a id="source-5"></a> [src/server/core.rs](../../src/server/core.rs#L134-L604) — `reloadable_baseline`, `status`, `reload`, `reloaded` and `close`.
 6. <a id="source-6"></a> [src/client.rs](../../src/client.rs#L26-L138) — Unix endpoint fields, absolute-base loading and `validate`. `artifact_origin` and `http_client` are at L1959–1987.
 7. <a id="source-7"></a> [src/transport.rs](../../src/transport.rs#L42-L59) — `connect_unix`.
-8. <a id="source-8"></a> [src/lib.rs](../../src/lib.rs#L19-L64) — `FEATURES` and `feature_probe`. Both binary entry points implement the `features` command.
-9. <a id="source-9"></a> [tests/managed.rs](../../tests/managed.rs#L127-L1368) — Transport, sockets, configuration, probe, control, roster-free addition and deletion tests. Stale-socket replacement and refusal are at L265–302.
-10. <a id="source-10"></a> [src/store.rs](../../src/store.rs#L177-L535) — `open`, `channel_status`, `change_channels` and `initialize_database`. `src/store/channel_lifecycle.rs` implements the persisted lifecycle.
-11. <a id="source-11"></a> [tests/managed.rs](../../tests/managed.rs#L1381-L1636) — `channel_archive_restores_the_original_history_and_purges_by_identity`. `an_upload_admitted_before_deletion_never_lands_in_a_recreated_channel` is at L1756–1834.
-12. <a id="source-12"></a> [src/server/core/system.rs](../../src/server/core/system.rs#L201-L302) — `local_system_publish` resolves channel targets and commits the publication. `tests/managed.rs:2041–2240` exercises the applied catalog and ACL around reloads.
+8. <a id="source-8"></a> [src/lib.rs](../../src/lib.rs#L19-L65) — `FEATURES` and `feature_probe`. Both binary entry points implement the `features` command.
+9. <a id="source-9"></a> [tests/managed.rs](../../tests/managed.rs#L127-L1375) — Transport, sockets, configuration, probe, control, roster-free addition and deletion tests. Stale-socket replacement and refusal are at L265–302.
+10. <a id="source-10"></a> [src/store.rs](../../src/store.rs#L178-L565) — `open`, `channel_status`, `change_channels` and `initialize_database`. `src/store/channel_lifecycle.rs` implements the persisted lifecycle.
+11. <a id="source-11"></a> [tests/managed.rs](../../tests/managed.rs#L1388-L1643) — `channel_archive_restores_the_original_history_and_purges_by_identity`. `an_upload_admitted_before_deletion_never_lands_in_a_recreated_channel` is at L1763–1841.
+12. <a id="source-12"></a> [src/server/core/system.rs](../../src/server/core/system.rs#L201-L302) — `local_system_publish` resolves channel targets and commits the publication. `tests/managed.rs:2048–2247` exercises the applied catalog and ACL around reloads.
 13. <a id="source-13"></a> [src/server/core/uploads.rs](../../src/server/core/uploads.rs#L54-L219) — PUT admission, incarnation and closed-intent checks. Archive clears intents in `src/store/channel_lifecycle.rs:63–87`.
 14. <a id="source-14"></a> [src/client/uploads/http.rs](../../src/client/uploads/http.rs#L115-L135) — `post_client` establishes the Unix metadata path. `put_stream` opens the Unix socket directly at L270–307.
-15. <a id="source-15"></a> [Live access application](../../src/server/core/channel_modes.rs#L145-L190) — `change_channel_access` evicts only affected sessions and cancels their channel batches.
-16. <a id="source-16"></a> [Live grant removal](../../tests/managed.rs#L2241-L2327) — Held HTTP requests and live SYSTEM routing in two channels around a raw grant revoke.
+15. <a id="source-15"></a> [Live access application](../../src/server/core/channel_modes.rs#L162-L209) — `change_channel_access` evicts only affected sessions and cancels their channel batches.
+16. <a id="source-16"></a> [Live grant removal](../../tests/managed.rs#L2248-L2334) — Held HTTP requests and live SYSTEM routing in two channels around a raw grant revoke.
+17. <a id="source-17"></a> [Private controller wire](../../src/server/core/channel_control.rs#L14-L302) — Status budget, identity-bound actions, applied proof and mutation results.
+18. <a id="source-18"></a> [Controller socket tests](../../tests/managed/channel_control.rs#L124-L608) — Actual close, invite, removal, lifecycle replacement, rollback and status size boundaries.
+19. <a id="source-19"></a> [Channel access transaction](../../src/store.rs#L265-L355) — Stores the retained grants and mode together. `finish_access_change` commits or rolls back at L401–412.

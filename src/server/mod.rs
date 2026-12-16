@@ -28,6 +28,8 @@ use tokio::{
     task::{JoinHandle, JoinSet},
 };
 
+const MAX_CONTROL_REPLY: usize = 1024 * 1024;
+
 enum Event {
     /// `out` carries pre-encoded frame groups; `queued` counts their unwritten bytes.
     Connect {
@@ -72,8 +74,23 @@ enum Event {
 pub(super) enum ControlOp {
     Status,
     ChannelStatus(String),
+    ChannelAccess {
+        channel: String,
+        id: String,
+        action: AccessAction,
+        account: Option<String>,
+    },
     Reload(std::result::Result<Box<(Config, String)>, String>),
     SystemPublish(Box<LocalPublish>),
+}
+
+#[derive(Clone, Copy, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum AccessAction {
+    Invite,
+    Remove,
+    CloseKeepJoined,
+    Open,
 }
 
 /// A SYSTEM post from the control socket, with its envelope already checked.

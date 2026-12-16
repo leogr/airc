@@ -97,7 +97,7 @@ impl State {
             },
         )?;
         if changed && let Some(inviter) = inviter.as_deref() {
-            self.notify_granted_sessions(id, key, &account, inviter);
+            self.notify_granted_sessions(key, &account, &setter, inviter);
         }
         Ok(())
     }
@@ -111,7 +111,9 @@ impl State {
         change: ChannelAccessChange<'_>,
     ) -> Result<bool> {
         let mode = match change {
-            ChannelAccessChange::InviteOnly(true) => "+i",
+            ChannelAccessChange::InviteOnly(true) | ChannelAccessChange::CloseKeeping { .. } => {
+                "+i"
+            }
             ChannelAccessChange::InviteOnly(false) => "-i",
             ChannelAccessChange::Grant { .. } => "+I",
             ChannelAccessChange::Revoke(_) => "-I",
@@ -131,15 +133,30 @@ impl State {
             }
             Ok(true) => {}
         }
-        let mut message = Message::new("MODE", [name, mode].into_iter().chain(mask));
-        message.prefix = Some(self.prefix(id));
+        self.broadcast_access_mode(key, mode, mask, &self.prefix(id));
+        Ok(true)
+    }
+
+    pub(super) fn broadcast_access_mode(
+        &mut self,
+        key: &str,
+        mode: &str,
+        mask: Option<&str>,
+        prefix: &str,
+    ) {
+        let mut message = Message::new(
+            "MODE",
+            [self.channels[key].name.as_str(), mode]
+                .into_iter()
+                .chain(mask),
+        );
+        message.prefix = Some(prefix.to_owned());
         let recipients = self.channels[key]
             .members
             .iter()
             .filter_map(|(&session, role)| (mask.is_none() || role.op).then_some(session))
             .collect::<Vec<_>>();
         self.broadcast(recipients, message);
-        Ok(true)
     }
 
     pub(super) fn change_channel_access(
@@ -167,7 +184,9 @@ impl State {
         self.access.insert(key.to_owned(), updated);
         if matches!(
             change,
-            ChannelAccessChange::InviteOnly(true) | ChannelAccessChange::Revoke(_)
+            ChannelAccessChange::InviteOnly(true)
+                | ChannelAccessChange::CloseKeeping { .. }
+                | ChannelAccessChange::Revoke(_)
         ) {
             let affected = |state: &Self, account: Option<&str>| match change {
                 ChannelAccessChange::Revoke(revoked) => account == Some(revoked),

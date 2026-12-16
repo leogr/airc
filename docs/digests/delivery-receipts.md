@@ -1,6 +1,6 @@
 # Named delivery receipts
 
-Verification: `6382886d29d110fcdb96e27811d96ce5a5854c2c` and accompanying changes.
+Verification: `96b463f0ec4c825f5bfd146b77c02322fa8beb23` and accompanying changes.
 
 [FACT] `subscribe --receipt-timeout S --receipt-scope UUID` is opt-in: 0, the
 default, disables it; enabled values are 1–3600 seconds and at least
@@ -101,7 +101,7 @@ The ignored measurement uses fixed spacing. Both comparisons use mocks.
 5. <a id="source-5"></a> [src/agent_session/state.rs](../../src/agent_session/state.rs#L972-L1401) — `set_receipt_store`, `receipt_refusal`, `reserved`, `prepare_delivery`, `finish_delivery`, `mark_received`, hold methods, `delivery_pressure` and status lines. Versions are at L38–44, `validate` at L210–264, `begin_epoch` and `restore_hold` at L282–301, and `receipt_request` at L1822–1834.
 6. <a id="source-6"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L1685-L1694) — `serve` saves a report before replying; tick expiry and hold gating at L1896–1939; consumer-connection restriction in `handle` at L2051–2059.
 7. <a id="source-7"></a> [src/agent_session/attention.rs](../../src/agent_session/attention.rs#L370-L381) — shared `high_water`, used by `readiness` at L386–480.
-8. <a id="source-8"></a> [src/lib.rs](../../src/lib.rs#L18-L54) — `FEATURES`.
+8. <a id="source-8"></a> [src/lib.rs](../../src/lib.rs#L18-L55) — `FEATURES`.
 9. <a id="source-9"></a> [src/agent_session/state.rs](../../src/agent_session/state.rs#L3119-L3500) — Receipt unit tests, including upgrade at L3451 and pressure at L3484. `delivery.rs` tests start at L780 and L858.
 10. <a id="source-10"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L4599-L5457) — helpers that run the printed command, hold, expiry, bypass, early-report, failed-save and IPC regressions; later ones at L5877–6387.
 11. <a id="source-11"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L5459-L5884) — `replay` counting harness with drain mode, `receipt_credit_reduces_records_queued_for_a_busy_receiver` and the ignored `receipt_measurement_matrix`.

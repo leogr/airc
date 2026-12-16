@@ -49,8 +49,16 @@ explicitly delete active channels, and archive, restore or purge a specific
 channel ID. The store commits the lifecycle operation before access changes.
 Startup applies the same intent. A restore keeps the channel ID, clears the archived access state and grants
 the eligible founder before accepting a new JOIN.
-[5](#source-5) The actor checks every explicit local SYSTEM destination
-against the applied active catalog. An unavailable name refuses the whole
+[5](#source-5)
+
+[FACT] The private channel controller binds writes to an active lifecycle UUID
+and a canonical account or mode action. It commits before reporting applied
+access. Status includes grant and live JOIN evidence for one channel and
+returns a bounded refusal when the full reply exceeds the transport limit.
+[5](#source-5)
+
+[FACT] The actor checks every explicit local SYSTEM destination against
+the applied active catalog. An unavailable name refuses the whole
 post before charging. A joined-account post selects the distinct readable
 channels that the account's registered sessions have joined when the actor
 runs the post. A known account with no eligible joins receives

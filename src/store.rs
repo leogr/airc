@@ -13,6 +13,7 @@ mod uploads;
 
 use crate::upload::{Reservation, Scope};
 pub(crate) use catchup::Departure;
+pub(crate) use channel_access::VERSION as SCHEMA_VERSION;
 pub(crate) use channel_access::{ChannelAccess, ChannelAccessChange, ChannelAccessRefusal};
 pub use channel_access::{RemapStatus, channel_remap_status, remap_channel_grants};
 pub(crate) use history::{HistoryVisibility, Trim, timestamp};
@@ -281,6 +282,18 @@ impl Store {
                     "UPDATE channels SET invite_only=?2 WHERE name=?1 AND invite_only!=?2",
                     params![key, enabled],
                 )?,
+                ChannelAccessChange::CloseKeeping { accounts, setter } => {
+                    let mut changed = 0;
+                    for account in accounts {
+                        changed +=
+                            channel_access::write_grant(&tx, key, account, setter, None, false)?;
+                    }
+                    changed
+                        + tx.execute(
+                            "UPDATE channels SET invite_only=1 WHERE name=?1 AND invite_only=0",
+                            [key],
+                        )?
+                }
                 ChannelAccessChange::Grant {
                     account,
                     setter,
@@ -328,7 +341,8 @@ impl Store {
                     _ => refusal,
                 })?;
             match change {
-                ChannelAccessChange::InviteOnly(true) => {
+                ChannelAccessChange::InviteOnly(true)
+                | ChannelAccessChange::CloseKeeping { .. } => {
                     channel_access::discard_ungranted_uploads(&tx, key, None)?
                 }
                 ChannelAccessChange::Revoke(account) => {
@@ -339,6 +353,22 @@ impl Store {
             Ok(Some(updated))
         })();
         Self::finish_access_change(tx, result)
+    }
+
+    pub(crate) fn visit_channel_grants(
+        &self,
+        key: &str,
+        visit: impl FnMut(&str, bool) -> Result<bool>,
+    ) -> Result<bool> {
+        channel_access::visit_grants(&self.db, key, visit)
+    }
+
+    pub(crate) fn has_pending_invite(&self, key: &str, account: &str) -> Result<bool> {
+        Ok(self.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM channel_invites WHERE channel=?1 AND account=?2 AND pending=1)",
+            params![key, account],
+            |row| row.get(0),
+        )?)
     }
 
     pub(crate) fn pending_invites(&self, account: &str) -> Result<Vec<(String, Option<String>)>> {

@@ -1,6 +1,6 @@
 # Agent client and file operations
 
-Verification: `47bce6621bdfb7f522149fc237a895a29d17e462` and accompanying changes.
+Verification: `96b463f0ec4c825f5bfd146b77c02322fa8beb23` and accompanying changes.
 
 [FACT] Client config is strict, resolves credential/CA paths relative to its file,
 and requires TLS for remote connections unless plaintext is explicit. Tokens are
@@ -91,7 +91,7 @@ under existing server visibility checks. [14](#source-14)
 10. <a id="source-10"></a> [Named session evidence](named-sessions.md) — lifecycle, confirmation and bounded recovery.
 11. <a id="source-11"></a> [src/client.rs](../../src/client.rs#L195-L637) — `connect_with`, multiline negotiation, assembly and frame-group writer and shared multiline assembly.
 12. <a id="source-12"></a> [src/client.rs](../../src/client.rs#L888-L1573) — `frontend_with_system`, ring, rejection and echo matching, ordered dispatch in `run_frontend_v2` and reporting a pending upload after IRC failure.
-13. <a id="source-13"></a> [tests/managed.rs](../../tests/managed.rs#L696-L791) — JSONL v2 receipts and version 1 fallback.
+13. <a id="source-13"></a> [tests/managed.rs](../../tests/managed.rs#L703-L798) — JSONL v2 receipts and version 1 fallback.
 14. <a id="source-14"></a> [src/client.rs](../../src/client.rs#L1716-L1958) — `away_message` and `to_message`. `explicit_presence_and_roster_operations_validate_before_queueing` starts at L2514.
 15. <a id="source-15"></a> [src/bin/airc.rs](../../src/bin/airc.rs#L198-L312) — `ArtifactCommand`, `upload_failure` and early HTTP dispatch. `tests/managed.rs:128–256` exercises Unix artifact commands.
 16. <a id="source-16"></a> [src/agent_session/state.rs](../../src/agent_session/state.rs#L677-L704) — header rendering; `artifact_metadata` at L1870–1900 and replay regression at L2079–2121.

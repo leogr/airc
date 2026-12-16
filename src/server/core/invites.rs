@@ -161,13 +161,12 @@ impl State {
 
     pub(super) fn notify_granted_sessions(
         &mut self,
-        id: u64,
         key: &str,
         account: &str,
+        prefix: &str,
         inviter: &str,
     ) {
         let name = self.channels[key].name.clone();
-        let prefix = self.prefix(id);
         let recipients = self
             .clients
             .iter()
@@ -180,7 +179,7 @@ impl State {
             .collect::<Vec<_>>();
         for (peer, nick) in recipients {
             let mut invitation = Message::new("INVITE", [nick.as_str(), &name]);
-            invitation.prefix = Some(prefix.clone());
+            invitation.prefix = Some(prefix.to_owned());
             invitation
                 .tags
                 .insert(INVITED_BY_TAG.into(), inviter.into());

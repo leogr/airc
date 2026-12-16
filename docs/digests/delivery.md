@@ -1,6 +1,6 @@
 # Named delivery and context lookup
 
-Verification: `c8e9d97126a6d94d1d9e9a8f135b2fae2c676052` and accompanying changes.
+Verification: `96b463f0ec4c825f5bfd146b77c02322fa8beb23` and accompanying changes.
 
 [FACT] Named state supports a delivery record from version 3, with a
 separate cursor, loss summary, one pending batch at most and the last outcome.
@@ -126,5 +126,5 @@ environment, show gaps and wrapped stdout, with fake adapters and launchers. [6]
 14. <a id="source-14"></a> [tests/claude_plugin.rs](../../tests/claude_plugin.rs#L1-L637) — launcher tests with a fake `airc`: reconnect, same-epoch refusals, unreadable epoch, termination during a marked reconnect nap or busy-consumer grace.
 15. <a id="source-15"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L4509-L4595) — `subscribe_wrap_splits_long_stdout_lines_into_continuations`.
 16. <a id="source-16"></a> [src/server/core/catchup.rs](../../src/server/core/catchup.rs#L127-L236) — `catchup` and `catchup_frames`.
-17. <a id="source-17"></a> [src/server/core.rs](../../src/server/core.rs#L2751-L2762) — History-side departure marker.
+17. <a id="source-17"></a> [src/server/core.rs](../../src/server/core.rs#L2738-L2749) — History-side departure marker.
 18. <a id="source-18"></a> [src/agent_session/catchup.rs](../../src/agent_session/catchup.rs#L140-L244) — Short notice and full report rendering. `src/agent_session/state.rs:472–515` implements report storage and lookup, with retry coverage at L2876. The two-reconnect CLI test starts at `tests/named_sessions.rs:1222`.

@@ -168,7 +168,7 @@ access is not.
 **Feature probe.** `aircd features` and `airc features` print
 `{"protocol":1,"version":"…","features":[…]}` without starting anything. The list
 names only implemented features: `multiline`, `unix-listeners`, `unix-artifacts`,
-`control-status`, `control-reload`, `acl-revoke`, `client-unix`,
+`control-status`, `control-reload`, `invite-access`, `control-invite-access`, `client-unix`,
 `client-artifact-unix`, `client-multiline`, `jsonl-v2`, `named-multiline`,
 `send-stdin`, `client-presence`, `server-presence`, `channel-add-reload`,
 `channel-delete-reload`, `client-topic`, `named-channels` and `nick-regain`
@@ -206,11 +206,31 @@ protocol is one JSON request line per connection (16 KiB at most), answered by
 one line capped at 1 MiB and then closed, with a ten-second connection deadline:
 
 - `{"op":"status"}` returns `{"ok":true,"result":{...}}` with `protocol`,
-  `features`, `incarnation` (random per server process), `applied_generation`,
+  `schema` (the committed SQLite version), `features`, `incarnation` (random
+  per server process), `applied_generation`,
   `config_sha256` (SHA-256 hex of the exact configuration file bytes applied),
   `listeners` (`irc`/`artifacts`: `unix` or `tcp`), `configured_accounts` (a
   count) and `accounts`, which lists connected accounts only, with connection
   counts. It is bounded by `limits.connections`, never truncated.
+- `{"op":"channel_status","channel":"#work"}` returns the channel's lifecycle
+  UUID and applied proof. An active channel has mode `open` or `closed`.
+  `grants` lists explicit account grants with their pending flags. `joined`
+  lists accounts and their joined session counts, including joins without
+  grants. Each list is sorted by account. An inactive channel has a null mode
+  and empty lists. If the encoded active reply and final newline exceed
+  1 MiB, the server returns `REPLY_TOO_LARGE` with IRC operator guidance.
+- `channel_access` accepts one action for an active channel with its exact
+  lifecycle UUID in `id`. `invite` and `remove` require one canonical
+  `account`. `close_keep_joined` and `open` omit account. The actor applies
+  each request in arrival order, commits before replying and preserves the
+  applied generation and digest. Account results include grant, readability,
+  pending state and joined and kicked session counts. Confirming access for
+  an already joined account preserves an earlier pending offer. Closing grants any
+  accounts joined at execution and returns their sorted IDs in
+  `newly_retained`. It keeps existing grants. Removing an account from an
+  open channel returns `CHANNEL_OPEN` with the action to consider. A replaced
+  channel UUID returns `CHANNEL_REPLACED`. After a lost reply, read status for
+  the same channel identity to observe current access before any new action.
 - `{"op":"reload"}` re-reads the file the server started from. Only accounts,
   channel lifecycle, channel members/operators, `removed_channels`
   and `membership_generation` may change; anything else fails with

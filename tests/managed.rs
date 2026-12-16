@@ -426,10 +426,16 @@ async fn both_binaries_print_the_same_feature_probe() {
         "named-wait-result",
         "named-show",
         "nick-regain",
+        "invite-access",
+        "control-invite-access",
     ] {
         assert!(features.iter().any(|f| f == feature), "{feature}");
     }
-    assert!(!features.iter().any(|f| f == "system-local-channel"));
+    assert!(
+        !features
+            .iter()
+            .any(|f| f == "system-local-channel" || f == "acl-revoke")
+    );
 }
 
 async fn control(socket: &Path, request: &str) -> serde_json::Value {
@@ -492,6 +498,7 @@ async fn control_reload_applies_generations_and_revokes_live_identities() {
     assert_eq!(status["ok"], true, "{status}");
     let result = &status["result"];
     assert_eq!(result["protocol"], 1);
+    assert_eq!(result["schema"], 12);
     assert!(
         result["features"]
             .as_array()
@@ -508,7 +515,7 @@ async fn control_reload_applies_generations_and_revokes_live_identities() {
             .as_array()
             .unwrap()
             .iter()
-            .any(|f| f == "acl-revoke")
+            .any(|f| f == "control-invite-access")
     );
     let mut alice = client::connect(&member(dir.path(), &config, "alice"))
         .await
@@ -2325,3 +2332,6 @@ async fn wire_grant_removal_refuses_held_puts_and_keeps_other_system_routes() {
     }
     server.shutdown().await.unwrap();
 }
+
+#[path = "managed/channel_control.rs"]
+mod channel_control;

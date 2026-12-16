@@ -27,6 +27,7 @@ use std::{
 use tokio::sync::{mpsc, watch};
 
 mod catchup;
+mod channel_control;
 mod channel_modes;
 mod invites;
 mod pins;
@@ -274,6 +275,12 @@ impl State {
         match op {
             ControlOp::Status => serde_json::json!({"ok": true, "result": self.status()}),
             ControlOp::ChannelStatus(channel) => self.channel_status(&channel),
+            ControlOp::ChannelAccess {
+                channel,
+                id,
+                action,
+                account,
+            } => self.control_channel_access(&channel, &id, action, account.as_deref()),
             ControlOp::Reload(Err(error)) => control_failure("INVALID_CONFIG", &error),
             ControlOp::Reload(Ok(loaded)) => {
                 let (config, digest) = *loaded;
@@ -301,6 +308,7 @@ impl State {
         let kind = |unix: bool| if unix { "unix" } else { "tcp" };
         serde_json::json!({
             "protocol": 1,
+            "schema": crate::store::SCHEMA_VERSION,
             "features": crate::FEATURES,
             "incarnation": self.incarnation,
             "applied_generation": self.config.membership_generation,
@@ -312,27 +320,6 @@ impl State {
             "configured_accounts": self.config.accounts.len(),
             "accounts": accounts,
         })
-    }
-
-    fn channel_status(&self, channel: &str) -> serde_json::Value {
-        if !valid_channel(channel) || channel != fold(channel) {
-            return control_failure("INVALID_REQUEST", "expected a canonical channel name");
-        }
-        let current = match self.store.channel_status(channel) {
-            Ok(current) => current,
-            Err(error) => return control_failure("STORAGE_ERROR", &error.to_string()),
-        };
-        let (id, state) = current
-            .filter(|(_, state)| state != "active" || self.channels.contains_key(channel))
-            .map_or((None, "absent".into()), |(id, state)| (Some(id), state));
-        serde_json::json!({"ok": true, "result": {
-            "channel": channel,
-            "id": id,
-            "state": state,
-            "applied_generation": self.config.membership_generation,
-            "config_sha256": self.digest,
-            "incarnation": self.incarnation,
-        }})
     }
 
     /// Apply accounts and channel membership atomically, then revoke live
