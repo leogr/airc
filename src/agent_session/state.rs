@@ -258,7 +258,8 @@ impl State {
                         .last
                         .as_ref()
                         .is_none_or(|last| delivery::validate_id(&last.id).is_ok())
-                    && delivery.credits_valid(),
+                    && delivery.credits_valid()
+                    && delivery::skip::valid(delivery),
                 "invalid delivery state"
             );
         }
@@ -1046,6 +1047,34 @@ impl State {
         self.delivery.as_ref()?.pending.as_ref()
     }
 
+    /// Replace the saved batch without changing its range or the read cursor.
+    /// The caller saves the replacement and outcome together before issuing it.
+    pub fn skip_pending_delivery(&mut self, session: &str, options: Options) -> Result<bool> {
+        let Some(delivery) = self.delivery.as_mut() else {
+            return Ok(false);
+        };
+        let settings = Settings::new(safe(&self.account), safe(&self.nick), options);
+        let receipt = options.receipt.map(|receipt| {
+            let store = self
+                .receipt_store
+                .as_deref()
+                .expect("receipt opt-in was validated");
+            receipt_request(store, session, receipt)
+        });
+        let Some((outcome, batch)) =
+            delivery::skip::replace(delivery, session, settings, receipt, now())?
+        else {
+            return Ok(false);
+        };
+        if batch.receipt.is_some() {
+            self.version = self.version.max(RECEIPTS_VERSION);
+        }
+        delivery.last = Some(outcome);
+        delivery.pending = Some(batch);
+        self.notice_due = false;
+        Ok(true)
+    }
+
     /// Readiness above the delivery cursor (or the in-memory scan floor); a lost
     /// relevant event is ready at once. Reads never affect it.
     pub fn delivery_readiness(
@@ -1111,7 +1140,7 @@ impl State {
         let budget = max_bytes.saturating_sub(reserved);
         let mut records = String::new();
         if gap {
-            records.push_str("! GAP: undelivered events relevant to this consumer were evicted from the 512-event buffer; context is incomplete.\n");
+            records.push_str(delivery::GAP_LINE);
         }
         let (mut events, mut context, mut more, mut through) = (0, 0, false, after);
         for event in self.events.iter().filter(|e| e.sequence > after) {
@@ -1344,6 +1373,10 @@ impl State {
     /// The losses and the settings notice it carried are due again.
     pub fn revert_delivery(&mut self, id: &str) {
         if let Some(delivery) = &mut self.delivery
+            && delivery
+                .last
+                .as_ref()
+                .is_none_or(|last| last.kind != "skipped")
             && let Some(batch) = delivery.pending.take_if(|batch| batch.id == id)
         {
             delivery.lost.merge(batch.lost);
@@ -3506,6 +3539,167 @@ mod tests {
         assert!(header_of(&text).ends_with(" session=trial]"), "{text}");
         // The complete original stays retained for show.
         assert!(s.events.back().unwrap().text.ends_with(&"é".repeat(3000)));
+    }
+
+    #[test]
+    fn skip_uses_only_saved_record_references_and_preserves_receipt_and_range_on_reissue() {
+        let session = "-trial";
+        let mut s = delivering();
+        s.set_receipt_store(std::path::Path::new("/tmp/airc state"));
+        s.begin_delivery();
+        s.ingest(&chat("@Alice pending", "kept"), false);
+        s.ingest(&chat("unaddressed context", "quiet"), false);
+        s.ingest(&chat("@Alice unsafe", "shell$word"), false);
+        let mut options = opts(WakeMode::Mentions, 8192);
+        let scope = uuid::Uuid::new_v4();
+        options.receipt = Some(delivery::ReceiptOptions { scope, timeout: 60 });
+        let (original, _) = s.prepare_delivery(session, options).unwrap();
+        s.mark_received(&original, &scope.to_string()).unwrap();
+        s.version = INVITER_VERSION;
+        s.channels_mut()
+            .invited_by
+            .insert("#work".into(), "Human(human)".into());
+        let old_range = s
+            .pending_delivery()
+            .map(|batch| (batch.after, batch.through))
+            .unwrap();
+        s.delivery.as_mut().unwrap().lost = Lost::everything();
+        let read = s.read(50);
+        let read_floor = s.cursor;
+
+        let mut restored: State = serde_json::from_slice(&serde_json::to_vec(&s).unwrap()).unwrap();
+        restored.validate().unwrap();
+        assert_eq!(restored.pending_delivery().unwrap().id, original);
+        restored.set_receipt_store(std::path::Path::new("/tmp/airc state"));
+        restored.begin_delivery();
+        assert!(restored.skip_pending_delivery(session, options).unwrap());
+        let staged = restored.pending_delivery().unwrap();
+        let staged_id = staged.id.clone();
+        let skipped_at = restored
+            .delivery
+            .as_ref()
+            .unwrap()
+            .last
+            .as_ref()
+            .unwrap()
+            .at
+            .clone();
+        let staged_notice = staged.records.clone();
+        assert_eq!((staged.after, staged.through), old_range);
+        assert!(staged.records.starts_with(&format!(
+            "! Skipped pending batch {original}. Receipt reported "
+        )));
+        assert!(staged.records.ends_with(
+            " Use airc show -- -trial REF for each reference. msgid:kept +1 omitted.\n"
+        ));
+        assert_ne!(staged_id, original);
+        assert!(staged.receipt.as_ref().unwrap().received.is_none());
+        assert!(!restored.holding());
+        assert!(
+            restored
+                .mark_received(&original, &scope.to_string())
+                .is_err()
+        );
+        assert!(restored.finish_delivery(&original, "accepted").is_err());
+        restored
+            .mark_received(&staged_id, &scope.to_string())
+            .unwrap();
+        restored.revert_delivery(&staged_id);
+        let saved = serde_json::to_value(&restored).unwrap();
+        let mut invalid = saved.clone();
+        invalid["delivery"]["pending"]["records"] =
+            format!("! Skipped pending batch {staged_id}. No usable message references.\n").into();
+        assert!(
+            serde_json::from_value::<State>(invalid)
+                .unwrap()
+                .validate()
+                .is_err()
+        );
+
+        let mut restored: State = serde_json::from_value(saved).unwrap();
+        restored.validate().unwrap();
+        restored.begin_delivery();
+        assert!(
+            restored
+                .skip_pending_delivery(session, opts(WakeMode::All, 1024))
+                .unwrap()
+        );
+        let fresh = restored.pending_delivery().unwrap();
+        assert_ne!(fresh.id, staged_id);
+        let last = restored.delivery.as_ref().unwrap().last.as_ref().unwrap();
+        assert_eq!(last.at, skipped_at);
+        assert_eq!(last.id, original);
+        assert_eq!(fresh.records, staged_notice);
+        assert!(fresh.records.contains("msgid:kept +1 omitted."));
+        assert!(!fresh.records.contains(&staged_id));
+        assert!(fresh.receipt.is_none());
+        let fresh_id = fresh.id.clone();
+        assert!(
+            restored
+                .mark_received(&staged_id, &scope.to_string())
+                .is_err()
+        );
+        restored.finish_delivery(&fresh_id, "accepted").unwrap();
+        let delivery = restored.delivery.as_ref().unwrap();
+        assert_eq!(delivery.cursor, old_range.1);
+        assert_eq!(delivery.lost, Lost::everything());
+        assert!(delivery.credits.is_empty());
+        assert_eq!(restored.channels_mut().invited_by["#work"], "Human(human)");
+        assert_eq!(
+            (restored.cursor, restored.version, &restored.last_read),
+            (read_floor, INVITER_VERSION, &read)
+        );
+        restored.validate().unwrap();
+    }
+
+    #[test]
+    fn skip_recovers_a_cut_first_reference_from_the_worker_truncation_marker() {
+        let session = "abcdefghijklmnopqrstuvwxyzabcdef";
+        let compact = "m:Ej5FZ-ibQtOkVkJmFBdAAA";
+        for (msgid, token, cut) in [
+            (reference::decode(compact).unwrap(), compact, "m:E"),
+            ("abcdefghij".into(), "msgid:abcdefghij", "msgid:abcde"),
+        ] {
+            let mut s = delivering();
+            s.account = "alice".into();
+            s.nick = "alice".into();
+            s.set_receipt_store(std::path::Path::new(&format!("/tmp/{}", "'".repeat(48))));
+            s.begin_delivery();
+            s.delivery.as_mut().unwrap().lost = Lost::everything();
+            let text = format!("{token} #work Bob(bob): @alice ");
+            let record = format!("{text}{}", "x".repeat(1234 - text.len()));
+            s.record(record, Classification::Critical);
+            assert_eq!(reference::resolve(token).unwrap(), msgid);
+            let mut options = opts(WakeMode::Mentions, 1024);
+            options.receipt = Some(delivery::ReceiptOptions {
+                scope: uuid::Uuid::new_v4(),
+                timeout: 3600,
+            });
+            assert!(s.receipt_refusal(session, options).is_none());
+            s.prepare_delivery(session, options).unwrap();
+            let pending = s.pending_delivery().unwrap();
+            assert!(
+                pending
+                    .records
+                    .starts_with(&format!("{}{cut}\n", delivery::GAP_LINE)),
+                "{}",
+                pending.records
+            );
+            s.skip_pending_delivery(session, options).unwrap();
+            let notice = s.pending_delivery().unwrap();
+            assert!(
+                notice.header.ends_with(" events=0 gap"),
+                "{}",
+                notice.header
+            );
+            assert!(
+                notice.records.ends_with(&format!(" {token}\n")),
+                "{}",
+                notice.records
+            );
+            assert_eq!(notice.records.matches(token).count(), 1);
+            assert!(notice.render(Rendering::First).len() <= 1024);
+        }
     }
 
     #[test]

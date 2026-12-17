@@ -383,6 +383,8 @@ struct Consumer {
     since: chrono::DateTime<chrono::Utc>,
     last_request: chrono::DateTime<chrono::Utc>,
     retry: Option<String>,
+    /// The replacement is durable and has yet to be issued on this connection.
+    first_skip: bool,
     accepted_at: Option<Instant>,
     /// Declared at registration, or fixed by an older client's first deliver
     /// request with its wrap unknown; `None` until then.
@@ -1706,9 +1708,9 @@ async fn serve(
                                 active.since.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
                                 active.pid.map_or("unknown".into(), |pid| pid.to_string())))
                         } else {
-                            state.begin_delivery();
                             match (state.pending_delivery(), retry.as_deref()) {
                                 (Some(batch), Some(retry)) if batch.id == retry => None,
+                                (Some(_), None) if kind == ConsumerKind::Subscribe => None,
                                 (Some(batch), _) => Some(pending_refusal(session, &batch.id, &batch.created)),
                                 (None, Some(retry)) => Some(format!("no pending delivery {retry}; nothing was replayed")),
                                 (None, None) => None,
@@ -1717,8 +1719,15 @@ async fn serve(
                         if let Some(text) = refusal {
                             let _ = call.reply.send(Response::error(text));
                         } else {
-                            store.save(state)?; // A first consumer's starting cursor is durable.
-                            consumer = Some(Consumer { conn: call.conn, kind, pid: call.pid, since: now, last_request: now, retry, accepted_at: None, options });
+                            state.begin_delivery();
+                            let mut first_skip = false;
+                            if kind == ConsumerKind::Subscribe && retry.is_none()
+                                && let Some(options) = options
+                            {
+                                first_skip = state.skip_pending_delivery(session, options)?;
+                            }
+                            store.save(state).context("save delivery registration")?;
+                            consumer = Some(Consumer { conn: call.conn, kind, pid: call.pid, since: now, last_request: now, retry, first_skip, accepted_at: None, options });
                             let _ = call.reply.send(Response::ok("delivery consumer registered\n"));
                         }
                     }
@@ -1728,12 +1737,22 @@ async fn serve(
                             continue;
                         };
                         let requested = delivery::Options { wake: wake.mode(), max_bytes, min_interval, wrap: delivery::Wrap::Unknown, receipt: None };
+                        if active.options.is_none() && active.kind == ConsumerKind::Subscribe
+                            && active.retry.is_none()
+                            && state.skip_pending_delivery(session, requested)?
+                        {
+                            store.save(state)?;
+                            active.first_skip = true;
+                        }
                         let options = *active.options.get_or_insert(requested);
                         if (options.wake, options.max_bytes, options.min_interval) != (requested.wake, requested.max_bytes, requested.min_interval) {
                             let _ = call.reply.send(Response::error(format!("deliver settings differ from this consumer's ({options}); register a new consumer. Nothing was delivered.")));
                             continue;
                         }
                         match state.pending_delivery() {
+                            Some(batch) if std::mem::take(&mut active.first_skip) => {
+                                let _ = call.reply.send(Response::delivered(batch.id.clone(), delivery::skip::first(batch)));
+                            }
                             Some(batch) if active.retry.as_deref() == Some(batch.id.as_str()) => {
                                 // The single redelivery the operator authorized by ID,
                                 // with the settings it was assembled under.
@@ -1757,6 +1776,12 @@ async fn serve(
                         let own = consumer.as_ref().is_some_and(|c| c.conn == call.conn);
                         if consumer.is_some() && !own {
                             let _ = call.reply.send(Response::error("a delivery consumer is registered; recovery is refused while it runs. Nothing was changed."));
+                            continue;
+                        }
+                        if consumer.as_ref().is_some_and(|c| {
+                            c.first_skip || (c.kind == ConsumerKind::Subscribe && c.retry.is_none() && c.options.is_none())
+                        }) {
+                            let _ = call.reply.send(Response::error("deliver the registered batch before accepting it; nothing was changed"));
                             continue;
                         }
                         let response = match state.finish_delivery(&id, "accepted") {
@@ -2267,6 +2292,15 @@ mod tests {
 
     #[tokio::test]
     async fn failed_accept_save_is_not_replayed_at_writable_shutdown() {
+        failed_delivery_save_is_not_published(false).await;
+    }
+
+    #[tokio::test]
+    async fn failed_skip_registration_save_is_not_published_at_writable_shutdown() {
+        failed_delivery_save_is_not_published(true).await;
+    }
+
+    async fn failed_delivery_save_is_not_published(register: bool) {
         let root = tempfile::tempdir().unwrap();
         fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700)).unwrap();
         let store = Storage::open(root.path(), "trial").unwrap();
@@ -2335,21 +2369,50 @@ operators = ["fixture-op"]
         let mut stream = BufReader::new(UnixStream::connect(store.socket()).await.unwrap());
         let offline = root.path().join("offline");
         fs::rename(&store.dir, &offline).unwrap();
+        let (operation, context) = if register {
+            (
+                Operation::Consume {
+                    kind: ConsumerKind::Subscribe,
+                    retry: None,
+                    settings: Some(ConsumerSettings {
+                        wake: Wake::Mentions,
+                        max_bytes: 8192,
+                        min_interval: 0,
+                        wrap: None,
+                        receipt: None,
+                    }),
+                },
+                "save delivery registration",
+            )
+        } else {
+            (
+                Operation::Accept { id: id.clone() },
+                "save accepted delivery",
+            )
+        };
         let (result, reply) = tokio::join!(
             serve("trial", &store, &mut state, &mut connection, listener),
-            exchange(&mut stream, Operation::Accept { id: id.clone() }, 5),
+            exchange(&mut stream, operation, 5),
         );
         let error = result.unwrap_err();
-        assert!(
-            format!("{error:#}").contains("save accepted delivery"),
-            "{error:#}"
-        );
+        assert!(format!("{error:#}").contains(context), "{error:#}");
         assert_eq!(
             error.downcast_ref::<std::io::Error>().unwrap().kind(),
             std::io::ErrorKind::NotFound
         );
         assert!(reply.is_err());
-        assert!(state.pending_delivery().is_none() && state.holding());
+        if register {
+            let notice = state.pending_delivery().unwrap();
+            assert_ne!(notice.id, id);
+            assert!(
+                notice
+                    .records
+                    .starts_with(&format!("! Skipped pending batch {id}."))
+            );
+            assert!(!state.holding());
+        } else {
+            assert!(state.pending_delivery().is_none() && state.holding());
+        }
 
         fs::rename(&offline, &store.dir).unwrap();
         // Exercise the real shutdown path after the original store is writable.

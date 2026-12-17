@@ -116,9 +116,10 @@ worker saves the new identity with the retained state before joining channels.
 
 [FACT] Named readiness waits do not consume events or replace read replay.
 Delivery uses a separate durable cursor and one connection-bound consumer:
-batches are pending before any sink sees them, are accepted only on sink
-success, and are never replayed without an explicit ID. Context lookups have no
-cursor or replay side effects. [8](#source-8)
+batches are pending before any sink sees them. A plain subscriber replaces an
+unconfirmed pending batch with an immediate notice covering the same range.
+One-shot delivery still requires explicit recovery, and replay requires an
+explicit ID. Context lookups have no cursor or replay side effects. [8](#source-8)
 
 [FACT] Named catch-up retains fetched chat and SYSTEM history for reading and
 uses a bounded notice to wake listeners when a report is saved. The recovered

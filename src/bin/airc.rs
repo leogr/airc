@@ -70,7 +70,8 @@ enum Command {
     },
     /// Stay the session's delivery consumer: for each batch, run ADAPTER (no
     /// shell) with the batch on stdin, or print it with `-- -`. Exit 0 accepts;
-    /// anything else leaves the batch pending and stops. Never retries.
+    /// anything else leaves the batch pending and stops. A restart skips an
+    /// unconfirmed batch unless you explicitly request its ID.
     Subscribe {
         session: String,
         #[arg(long, value_enum, default_value_t)]

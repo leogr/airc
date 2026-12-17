@@ -3915,8 +3915,8 @@ async fn failed_sinks_leave_one_pending_batch_until_explicit_id_bound_recovery()
             && failed.contains("Nothing was replayed."),
         "{failed}"
     );
-    // A worker restart keeps it pending; a restart never replays it, and the
-    // adapter is never invoked.
+    // A worker restart keeps it pending. One-shot delivery still requires an
+    // explicit recovery command.
     f.ok(&["disconnect", "trial"]).await;
     f.connect(&server).await;
     assert!(
@@ -3924,10 +3924,8 @@ async fn failed_sinks_leave_one_pending_batch_until_explicit_id_bound_recovery()
             .await
             .contains(&format!("pending={id} since="))
     );
-    let unused = f.dir.path().join("unused.batch");
-    let args = failing(&unused);
     let refused = f
-        .cli(&args.iter().map(String::as_str).collect::<Vec<_>>())
+        .cli(&["wait", "trial", "--deliver", "--timeout", "0"])
         .await;
     assert!(!refused.status.success());
     assert!(
@@ -3935,7 +3933,6 @@ async fn failed_sinks_leave_one_pending_batch_until_explicit_id_bound_recovery()
         "{}",
         text(&refused)
     );
-    assert!(!unused.exists());
     let notice = "! delivery settings: account=alice nick=alice wake=mentions max-bytes=4096 wrap=2048 min-interval=0\n";
     assert!(batch.contains(&format!("]\n{notice}m:")), "{batch}");
     assert_eq!(f.ok(&["deliveries", "trial", "--show", &id]).await, batch);
@@ -4016,6 +4013,118 @@ async fn failed_sinks_leave_one_pending_batch_until_explicit_id_bound_recovery()
     );
     f.ok(&["disconnect", "trial"]).await;
     server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn restarted_subscribers_skip_pending_payload_and_deliver_later_events() {
+    for wake in ["all", "messages", "mentions"] {
+        let f = Fixture::new();
+        let server = f.start().await;
+        let mut human = client::connect(&f.client(&server, "human")).await.unwrap();
+        f.connect(&server).await;
+        f.ok(&["read", "trial"]).await;
+        let before = f.dir.path().join("before");
+        let failing = subscriber(
+            &f,
+            &["--wake", "mentions"],
+            &[
+                "sh",
+                "-c",
+                "cat > \"$1\"; exit 7",
+                "sink",
+                before.to_str().unwrap(),
+            ],
+        );
+        eventually(
+            || f.ok(&["status", "trial"]),
+            |s| s.contains("delivery consumer: subscribe"),
+        )
+        .await;
+        send(&mut human, "@alice interrupted payload").await;
+        let failed = timeout(CLI_BUDGET, failing.wait_with_output())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_exit(&failed, 1);
+        let original = contents(before).await;
+        let old_id = delivery_id(&original);
+        let reference = original
+            .lines()
+            .find(|line| line.starts_with("m:"))
+            .unwrap()
+            .split_ascii_whitespace()
+            .next()
+            .unwrap();
+        let read = f.ok(&["read", "trial"]).await;
+        assert!(read.contains("@alice interrupted payload"), "{read}");
+
+        f.ok(&["disconnect", "trial"]).await;
+        f.connect(&server).await;
+        let after = f.dir.path().join("after");
+        let meta = f.dir.path().join("metadata");
+        let normal = subscriber(
+            &f,
+            &["--wake", wake, "--wrap", "64"],
+            &[
+                "sh",
+                "-c",
+                "printf '%s %s %s %s %s\\n' \"$AIRC_SESSION\" \"$AIRC_DELIVERY_ID\" \"$AIRC_DELIVERY_RETRY\" \"$AIRC_SUBSCRIBER_PID\" \"$AIRC_DELIVERY_STATE_DIR\" >> \"$2\"; cat >> \"$1\"",
+                "sink",
+                after.to_str().unwrap(),
+                meta.to_str().unwrap(),
+            ],
+        );
+        let notice = eventually(|| contents(after.clone()), |s| s.contains(reference)).await;
+        let new_id = delivery_id(&notice);
+        assert_ne!(new_id, old_id);
+        assert!(notice.starts_with(&format!("[airc id={new_id} session=trial events=0]\n")));
+        assert!(
+            notice.contains(&format!("! Skipped pending batch {old_id}.")),
+            "{notice}"
+        );
+        assert!(
+            notice.lines().any(|line| line.ends_with(reference)),
+            "{notice}"
+        );
+        assert!(!notice.contains("interrupted payload"), "{notice}");
+        assert!(
+            notice.lines().skip(1).all(|line| line.len() <= 64),
+            "{notice}"
+        );
+        let metadata = contents(meta).await;
+        let store = f.root.join("trial").canonicalize().unwrap();
+        assert_eq!(
+            metadata,
+            format!(
+                "trial {new_id} 0 {} {}\n",
+                normal.id().unwrap(),
+                store.display()
+            )
+        );
+        eventually(
+            || f.ok(&["status", "trial"]),
+            |s| s.contains(&format!("pending=none last={new_id} accepted=")),
+        )
+        .await;
+        assert_eq!(f.ok(&["read", "trial", "--again"]).await, read);
+        let shown = f.ok(&["show", "trial", reference]).await;
+        assert!(shown.contains("@alice interrupted payload"), "{shown}");
+        send(&mut human, "@alice next mention").await;
+        let all = eventually(
+            || contents(after.clone()),
+            |s| s.contains("@alice next mention"),
+        )
+        .await;
+        assert_eq!(all.matches("! Skipped pending batch ").count(), 1, "{all}");
+        assert!(!all.contains("interrupted payload"), "{all}");
+        f.ok(&["disconnect", "trial"]).await;
+        let ended = timeout(CLI_BUDGET, normal.wait_with_output())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_exit(&ended, 1);
+        server.shutdown().await.unwrap();
+    }
 }
 
 #[tokio::test]
@@ -4432,6 +4541,24 @@ async fn subscribe_feeds_each_batch_to_its_adapter_and_owns_the_single_consumer_
     server.shutdown().await.unwrap();
 }
 
+async fn consumer_call(
+    socket: &mut BufReader<UnixStream>,
+    operation: serde_json::Value,
+) -> serde_json::Value {
+    let request = format!("{}\n", json!({"version": 2, "operation": operation}));
+    socket
+        .get_mut()
+        .write_all(request.as_bytes())
+        .await
+        .unwrap();
+    let line = timeout(Duration::from_secs(15), read_line(socket, 1 << 21))
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    serde_json::from_str(&line).unwrap()
+}
+
 #[tokio::test]
 async fn older_consumers_report_unknown_settings_and_one_connection_keeps_its_settings() {
     let f = Fixture::new();
@@ -4439,23 +4566,6 @@ async fn older_consumers_report_unknown_settings_and_one_connection_keeps_its_se
     let mut human = client::connect(&f.client(&server, "human")).await.unwrap();
     f.connect(&server).await;
     f.ok(&["read", "trial"]).await;
-    async fn call(
-        socket: &mut BufReader<UnixStream>,
-        operation: serde_json::Value,
-    ) -> serde_json::Value {
-        let request = format!("{}\n", json!({"version": 2, "operation": operation}));
-        socket
-            .get_mut()
-            .write_all(request.as_bytes())
-            .await
-            .unwrap();
-        let line = timeout(Duration::from_secs(15), read_line(socket, 1 << 21))
-            .await
-            .unwrap()
-            .unwrap()
-            .unwrap();
-        serde_json::from_str(&line).unwrap()
-    }
     let path = f.root.join("trial/client.sock");
     let open = || {
         let path = path.clone();
@@ -4470,11 +4580,11 @@ async fn older_consumers_report_unknown_settings_and_one_connection_keeps_its_se
     };
     // An older client registers without settings; its first deliver fixes them.
     let mut older = open().await;
-    let registered = call(&mut older, json!({"op": "consume", "kind": "subscribe"})).await;
+    let registered = consumer_call(&mut older, json!({"op": "consume", "kind": "subscribe"})).await;
     assert_eq!(registered["ok"], true, "{registered}");
     let line = consumer_line(f.ok(&["status", "trial"]).await);
     assert!(line.ends_with(" settings=unknown"), "{line}");
-    let idle = call(
+    let idle = consumer_call(
         &mut older,
         json!({"op": "deliver", "wait": 0, "wake": "mentions", "max_bytes": 4096}),
     )
@@ -4489,7 +4599,7 @@ async fn older_consumers_report_unknown_settings_and_one_connection_keeps_its_se
         line.ends_with(" wake=mentions max-bytes=4096 wrap=unknown min-interval=0"),
         "{line}"
     );
-    let changed = call(
+    let changed = consumer_call(
         &mut older,
         json!({"op": "deliver", "wait": 0, "wake": "mentions", "max_bytes": 8192}),
     )
@@ -4503,7 +4613,7 @@ async fn older_consumers_report_unknown_settings_and_one_connection_keeps_its_se
         "{changed}"
     );
     send(&mut human, "@alice from an older client").await;
-    let delivered = call(
+    let delivered = consumer_call(
         &mut older,
         json!({"op": "deliver", "wait": 10, "wake": "mentions", "max_bytes": 4096}),
     )
@@ -4517,7 +4627,7 @@ async fn older_consumers_report_unknown_settings_and_one_connection_keeps_its_se
         "{text}"
     );
     let id = delivered["delivery"].as_str().unwrap();
-    let accepted = call(&mut older, json!({"op": "accept", "id": id})).await;
+    let accepted = consumer_call(&mut older, json!({"op": "accept", "id": id})).await;
     assert_eq!(accepted["ok"], true, "{accepted}");
     drop(older);
     eventually(
@@ -4528,7 +4638,7 @@ async fn older_consumers_report_unknown_settings_and_one_connection_keeps_its_se
     // A declared registration refuses a deliver request with other settings.
     let mut declared = open().await;
     let settings = json!({"wake": "mentions", "max_bytes": 4096, "min_interval": 0, "wrap": 640});
-    let registered = call(
+    let registered = consumer_call(
         &mut declared,
         json!({"op": "consume", "kind": "subscribe", "settings": settings}),
     )
@@ -4539,7 +4649,7 @@ async fn older_consumers_report_unknown_settings_and_one_connection_keeps_its_se
         line.ends_with(" wake=mentions max-bytes=4096 wrap=640 min-interval=0"),
         "{line}"
     );
-    let other = call(
+    let other = consumer_call(
         &mut declared,
         json!({"op": "deliver", "wait": 0, "wake": "all", "max_bytes": 4096, "min_interval": 0}),
     )
@@ -4549,13 +4659,13 @@ async fn older_consumers_report_unknown_settings_and_one_connection_keeps_its_se
     let deliver = json!({"op": "deliver", "wait": 10, "wake": "mentions", "max_bytes": 4096, "min_interval": 0});
     for (n, accept) in [(1, true), (2, false)] {
         send(&mut human, &format!("@alice declared {n}")).await;
-        let batch = call(&mut declared, deliver.clone()).await;
+        let batch = consumer_call(&mut declared, deliver.clone()).await;
         let text = batch["text"].as_str().unwrap().to_string();
         assert_eq!(text.contains("! delivery settings: "), n == 1, "{text}");
         let id = batch["delivery"].as_str().unwrap().to_string();
         if accept {
             assert_eq!(
-                call(&mut declared, json!({"op": "accept", "id": id})).await["ok"],
+                consumer_call(&mut declared, json!({"op": "accept", "id": id})).await["ok"],
                 true
             );
         }
@@ -4576,7 +4686,7 @@ async fn older_consumers_report_unknown_settings_and_one_connection_keeps_its_se
     let original = "! delivery settings: account=alice nick=alice wake=mentions max-bytes=4096 wrap=640 min-interval=0\n";
     let mut retrying = open().await;
     let current = json!({"wake": "messages", "max_bytes": 8192, "min_interval": 0});
-    let registered = call(
+    let registered = consumer_call(
         &mut retrying,
         json!({"op": "consume", "kind": "wait", "retry": id, "settings": current}),
     )
@@ -4589,7 +4699,7 @@ async fn older_consumers_report_unknown_settings_and_one_connection_keeps_its_se
     );
     let shown = f.ok(&["deliveries", "trial", "--show", &id]).await;
     assert!(shown.contains(&format!("]\n{original}m:")), "{shown}");
-    let retried = call(
+    let retried = consumer_call(
         &mut retrying,
         json!({"op": "deliver", "wait": 0, "wake": "messages", "max_bytes": 8192, "min_interval": 0}),
     )
@@ -4600,13 +4710,13 @@ async fn older_consumers_report_unknown_settings_and_one_connection_keeps_its_se
         shown.replacen("]\n", " retry]\n", 1)
     );
     assert_eq!(
-        call(&mut retrying, json!({"op": "accept", "id": id})).await["ok"],
+        consumer_call(&mut retrying, json!({"op": "accept", "id": id})).await["ok"],
         true
     );
     drop(retrying);
     // Invalid declared settings are refused before registration.
     let mut invalid = open().await;
-    let refused = call(
+    let refused = consumer_call(
         &mut invalid,
         json!({"op": "consume", "kind": "subscribe",
                "settings": {"wake": "mentions", "max_bytes": 4096, "min_interval": 0, "wrap": 63}}),
@@ -4621,6 +4731,143 @@ async fn older_consumers_report_unknown_settings_and_one_connection_keeps_its_se
         "{refused}"
     );
     f.ok(&["disconnect", "trial"]).await;
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn pending_replacement_survives_consumer_loss_before_and_after_first_delivery() {
+    use tokio::io::AsyncBufReadExt;
+
+    let f = Fixture::new();
+    let server = f.start().await;
+    let mut human = client::connect(&f.client(&server, "human")).await.unwrap();
+    f.connect(&server).await;
+    f.ok(&["read", "trial"]).await;
+    let socket = f.root.join("trial/client.sock");
+    let open = || async { BufReader::new(UnixStream::connect(&socket).await.unwrap()) };
+    let idle = || {
+        eventually(
+            || f.ok(&["status", "trial"]),
+            |s| s.contains("delivery consumer: none"),
+        )
+    };
+    let deliver = json!({"op": "deliver", "wait": 10, "wake": "mentions", "max_bytes": 1024});
+    let old_subscriber = json!({"op": "consume", "kind": "subscribe"});
+    let modern = json!({"op": "consume", "kind": "subscribe",
+         "settings": {"wake": "mentions", "max_bytes": 1024, "min_interval": 0}});
+    let mut sink = open().await;
+    assert_eq!(
+        consumer_call(&mut sink, json!({"op": "consume", "kind": "wait"})).await["ok"],
+        true
+    );
+    send(&mut human, "@alice interrupted").await;
+    let old = consumer_call(&mut sink, deliver.clone()).await;
+    let id = old["delivery"].as_str().unwrap();
+    let original = old["text"].as_str().unwrap();
+    let reference = original
+        .lines()
+        .find(|line| line.starts_with("m:"))
+        .unwrap()
+        .split_ascii_whitespace()
+        .next()
+        .unwrap();
+    drop(sink);
+    idle().await;
+
+    let mut legacy = open().await;
+    assert_eq!(
+        consumer_call(&mut legacy, old_subscriber.clone()).await["ok"],
+        true
+    );
+    assert_eq!(
+        consumer_call(&mut legacy, json!({"op": "accept", "id": id})).await["ok"],
+        false
+    );
+    drop(legacy);
+    assert!(idle().await.contains(&format!("pending={id} ")));
+
+    let (mut candidate_a, mut candidate_b) = (open().await, open().await);
+    let (a, b) = tokio::join!(
+        consumer_call(&mut candidate_a, modern.clone()),
+        consumer_call(&mut candidate_b, modern),
+    );
+    assert_ne!(a["ok"], b["ok"], "{a} {b}");
+    let mut winner = if a["ok"] == true {
+        candidate_a
+    } else {
+        candidate_b
+    };
+    let status = f.ok(&["status", "trial"]).await;
+    assert!(status.contains(&format!("last={id} skipped=")), "{status}");
+    let first = status
+        .split_once(" pending=")
+        .unwrap()
+        .1
+        .split_ascii_whitespace()
+        .next()
+        .unwrap();
+    assert_ne!(first, id);
+    assert_eq!(
+        consumer_call(&mut winner, json!({"op": "accept", "id": first})).await["ok"],
+        false
+    );
+    let refused = f.cli(&["deliveries", "trial", "--drop", first]).await;
+    assert_exit(&refused, 1);
+    let refused = f
+        .cli(&["wait", "trial", "--deliver", "--timeout", "0"])
+        .await;
+    assert_exit(&refused, 1);
+    drop(winner);
+    assert!(idle().await.contains(&format!("pending={first} ")));
+
+    let mut legacy = open().await;
+    assert_eq!(consumer_call(&mut legacy, old_subscriber).await["ok"], true);
+    let reissued = consumer_call(&mut legacy, deliver.clone()).await;
+    let second = reissued["delivery"].as_str().unwrap();
+    assert_ne!(second, first);
+    let notice = reissued["text"].as_str().unwrap();
+    assert!(
+        notice.lines().any(|line| line == format!("| {reference}")),
+        "{notice}"
+    );
+    assert!(
+        notice.contains(&format!("! Skipped pending batch {id}.")),
+        "{notice}"
+    );
+    assert!(!notice.contains("@alice interrupted"), "{notice}");
+    assert_eq!(consumer_call(&mut legacy, deliver).await["ok"], false);
+    drop(legacy); // Notice may have reached a sink; no acceptance was saved.
+    assert!(idle().await.contains(&format!("pending={second} ")));
+    f.ok(&["disconnect", "trial"]).await;
+    f.connect(&server).await;
+
+    let mut child = subscriber(
+        &f,
+        &["--wake", "mentions", "--max-bytes", "1024", "--wrap", "64"],
+        &["-"],
+    );
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    let mut batch = String::new();
+    timeout(CLI_BUDGET, async {
+        while !batch.contains(reference) {
+            assert_ne!(stdout.read_line(&mut batch).await.unwrap(), 0, "{batch}");
+        }
+    })
+    .await
+    .unwrap();
+    let final_id = delivery_id(&batch);
+    assert_ne!(final_id, second);
+    assert!(batch.starts_with(&format!("[airc id={final_id} session=trial events=0]\n")));
+    assert_eq!(batch.matches("! Skipped pending batch ").count(), 1);
+    assert!(
+        batch.contains(&format!("! Skipped pending batch {id}.")),
+        "{batch}"
+    );
+    assert!(batch.len() <= 1024 && batch.lines().skip(1).all(|line| line.len() <= 64));
+    let accepted = format!("pending=none last={final_id} accepted=");
+    eventually(|| f.ok(&["status", "trial"]), |s| s.contains(&accepted)).await;
+    f.ok(&["disconnect", "trial"]).await;
+    timeout(CLI_BUDGET, child.wait()).await.unwrap().unwrap();
     server.shutdown().await.unwrap();
 }
 
@@ -5439,10 +5686,9 @@ async fn early_receipts_never_accept_or_repair_an_uncertain_sink() {
         shown.contains(&format!("--mark-received {pending} ")),
         "{shown}"
     );
-    let restart = subscriber(&f, &options, &["sh", "-c", "cat >/dev/null"])
-        .wait_with_output()
-        .await
-        .unwrap();
+    let restart = f
+        .cli(&["wait", "trial", "--deliver", "--timeout", "0"])
+        .await;
     assert!(text(&restart).contains(&format!("delivery {pending} pending since")));
     // Explicit operator acceptance records the early receipt and holds nothing.
     let accepted = f

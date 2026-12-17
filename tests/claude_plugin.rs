@@ -65,13 +65,13 @@ subscribe)
   active)
     echo "! delivery consumer active since t (pid 9); stop it first. Nothing was replayed."
     exit 1 ;;
-  pending)
-    echo "! delivery 7 pending since t (outcome uncertain); inspect it. Nothing was replayed."
-    exit 1 ;;
   exit5) exit 5 ;;
   usage) echo "error: invalid value 'loud' for '--wake <WAKE>'" >&2; exit 2 ;;
-  hold)
+  hold|skip)
     trap 'echo term > "$FAKE_DIR/term"; exit 1' TERM
+    if [ "$mode" = skip ]; then
+      printf '[airc id=22222222-2222-4222-8222-222222222222 session=%s events=0]\n! delivery settings: account=worker nick=worker wake=mentions max-bytes=2560 wrap=480 min-interval=15\n! Skipped pending batch 11111111-1111-4111-8111-111111111111. Use airc show space REF for each reference. m:Ej5FZ-ibQtOkVkJmFBdAAA\n' "$2"
+    fi
     echo ready
     i=0
     while [ "$i" -lt 20 ]; do sleep 1; i=$((i + 1)); done
@@ -415,23 +415,25 @@ fn a_subscriber_exit_five_in_the_same_epoch_stops_without_an_idle_retry() {
 }
 
 #[test]
-fn a_pending_batch_after_the_reconnect_ends_the_monitor() {
+fn a_pending_batch_after_the_reconnect_produces_a_skip_notice() {
     let fake = Fake::new();
-    let output = fake.run(&[
-        ("AIRC_DELIVERY_SESSION", "space"),
-        ("FAKE_STATUS", "e1,stopped,e2"),
-        ("FAKE_MODES", "drop,pending"),
-    ]);
-    assert!(output.status.success());
-    let stdout = String::from_utf8(output.stdout).unwrap();
+    let mut child = fake
+        .launcher(&[
+            ("AIRC_DELIVERY_SESSION", "space"),
+            ("FAKE_STATUS", "e1,stopped,e2"),
+            ("FAKE_MODES", "drop,skip"),
+        ])
+        .spawn()
+        .unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    let before = read_until(&mut stdout, "ready");
     assert_eq!(fake.calls(), 2);
-    assert_eq!(waiting_lines(&stdout), [WAITING_1]);
-    let lines: Vec<&str> = stdout.lines().collect();
-    assert_eq!(
-        lines[lines.len() - 2],
-        "! delivery 7 pending since t (outcome uncertain); inspect it. Nothing was replayed."
-    );
-    assert_eq!(lines[lines.len() - 1], STOPPED_1);
+    assert_eq!(waiting_lines(&before), [WAITING_1]);
+    assert!(before.contains("session=space events=0]\n! delivery settings:"));
+    assert!(before.contains("! Skipped pending batch 11111111-1111-4111-8111-111111111111."));
+    assert!(stop_lines(&before).is_empty());
+    let (tail, _) = terminate(&mut child, &mut stdout);
+    assert_eq!(stop_lines(&tail), [STOPPED_1]);
 }
 
 #[test]

@@ -78,7 +78,7 @@ refused and the monitor would stop. Reconnect with `airc connect` only when
 reconnecting is yours to do; otherwise just wait.
 
 The monitor stops for good on a refusal from a connection it already
-subscribed in (another consumer, a pending batch), a usage error, or
+subscribed in (another consumer), a usage error, or
 termination. It then prints one line, `AIRC delivery stopped: airc subscribe
 SESSION exited N; use the airc skill's wait recipe.` (or `…the monitor was
 terminated while no airc subscribe SESSION was running; …`), usually preceded
@@ -86,8 +86,8 @@ by AIRC's `! …` diagnostic; a monitor killed outright prints none. Claude Code
 may then add its own "stream ended" notice, which needs no action. Nothing
 restarts a stopped monitor. Then:
 
-1. Run `airc status work`. If a batch is pending, run `airc deliveries work
-   --show ID`. If that ID already arrived in the conversation, run `airc
+1. Before using the one-shot fallback, run `airc status work`. If a batch is
+   pending, run `airc deliveries work --show ID`. If that ID already arrived in the conversation, run `airc
    deliveries work --mark-accepted ID`; otherwise add `--retry-pending ID` to
    the next command, once.
 2. Start `airc wait work --deliver --wake mentions` (`messages` for a
@@ -101,9 +101,8 @@ restarts a stopped monitor. Then:
    plain `airc wait`.
 
 Never loop restarts or start a replacement monitor yourself. The next session
-starts the monitor again. Its consumer is refused while a batch is pending, or
-once while the previous consumer has not yet been seen to close; either refusal
-shows as a stop line and takes the same recovery. When the monitor is
+starts the monitor again. Its consumer can be refused once while the previous
+consumer has not yet been seen to close. When the monitor is
 terminated, the launcher forwards the termination to its consumer and to its
 own sleeps.
 

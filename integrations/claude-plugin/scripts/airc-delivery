@@ -9,9 +9,9 @@
 # connection: when subscribe ends because its connection ended (the session
 # is no longer connected, or reconnected with a new epoch), it waits for the
 # session to be connected again and subscribes once more. It never connects
-# by itself and never retries a pending batch. Anything else ends it with one
-# stop line: a refusal from the same connection (another consumer, a pending
-# batch), a usage error, or termination.
+# by itself. A restarted subscriber delivers a skip notice for a pending
+# batch. A refusal from the same connection, a usage error, or termination
+# ends the monitor with one stop line.
 set -u
 session=${AIRC_DELIVERY_SESSION:-}
 [ -n "$session" ] || exit 0

@@ -109,6 +109,20 @@ fn queues_the_batch_as_one_literal_argument() {
 }
 
 #[test]
+fn queues_a_notice_only_batch_with_its_own_id() {
+    let fake = Fake::new();
+    let batch = "[airc id=6f1c session=space events=0]\n\
+! delivery settings: account=worker nick=worker wake=mentions max-bytes=8192 wrap=off min-interval=0\n\
+! Skipped pending batch 11111111-1111-4111-8111-111111111111. Use airc show space REF for each reference. m:Ej5FZ-ibQtOkVkJmFBdAAA\n";
+    let output = fake.run("ok", THREAD, batch.as_bytes(), &[]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(
+        fake.argv().unwrap(),
+        ["queue", "--thread", THREAD, "--message", batch]
+    );
+}
+
+#[test]
 fn queues_saved_legacy_batch_without_rewriting_it() {
     let fake = Fake::new();
     // Both saved forms: the old marker, and the short marker with every field

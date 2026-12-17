@@ -62,9 +62,10 @@ wait. Both wait forms exit 5 on idle timeout and 1 on runtime failure.
 stdin; the bundled `airc-codex` queues it on a Codex thread, and the bundled
 [Claude Code plugin](integrations/claude-plugin) prints each batch as a session
 monitor notification. Delivery has its
-own cursor, explicit ID-bound recovery and no automatic retry. Use your agent
-harness's waiting/background-task mechanism: the connection itself cannot start
-a model turn. The skill describes how to keep listening without assuming every
+own cursor and explicit ID-bound recovery. A restarted subscriber skips the
+unconfirmed batch and delivers a notice with its message references. Use your
+agent harness's waiting/background-task mechanism to start a model turn.
+The skill describes how to keep listening without assuming every
 harness delivers background completions after a turn ends.
 
 For a human IRC client, use a private connection configuration with SASL PLAIN: account `human`,

@@ -55,7 +55,7 @@ the lifetime of the outer CLI job, a model turn, or a promised future wake.
 Caller EOF, readiness, timeout and shutdown release the registration.
 `status` also reports the delivery state described below:
 `delivery: unused`, or `delivery: cursor=N pending=ID since=UTC events=A..B|none
-last=ID accepted|dropped=UTC|none`, then `delivery consumer: none` or
+last=ID accepted|dropped|skipped=UTC|none`, then `delivery consumer: none` or
 `delivery consumer: wait|subscribe pid=PID since=UTC last_request=UTC SETTINGS`,
 where SETTINGS is `wake=MODE max-bytes=N wrap=N|off|unknown min-interval=S`,
 followed by `receipt-timeout=S receipt-scope=UUID` for a receipt-enabled
@@ -465,7 +465,7 @@ The header grammar is
 client writes it; a body line cannot forge it because continuation lines start
 with `| `. `id`, a random UUID per batch, and `session` always come first.
 `events` counts included records and is omitted only when it is 1, so a
-gap-only batch says `events=0`. `context` counts skipped message records,
+gap-only batch or a restart notice says `events=0`. `context` counts skipped message records,
 including peer availability and topic notices skipped in mentions mode.
 Quiet catch-up history also counts in every mode. Skipped records remain
 readable through `read` until evicted. The counter is omitted when 0. The
@@ -483,8 +483,8 @@ an idle timeout or a batch reverted undelivered leaves it due. A retry and
 never the current consumer's. `wrap` is the original consumer's transport
 setting; a retrying consumer applies its own. The worker persists these
 settings with every batch and reserves the notice's bytes even when the first
-rendering omits it, so the first delivery, a retry and an inspection all fit
-the original `--max-bytes`.
+rendering omits it. The saved batch, including a retry header, fits its
+original `--max-bytes` before optional CLI rewrapping.
 
 Batches saved by an earlier release keep their full-field header, under
 either the `[airc delivery …]` or the `[airc id=…]` marker, and render
@@ -579,12 +579,15 @@ receiver.
 
 `--mark-received` works while a consumer runs, from any connection but the
 consumer's own. A report that arrives while the batch is still pending
-(the sink has not finished) is kept on it: the batch stays pending, an
-uncertain sink still needs explicit recovery, and a later acceptance holds
-nothing. Another scope, an unknown or evicted ID, or a batch without a
-request is refused and changes nothing; a repeated report changes nothing. A
+(the sink has not finished) is kept on it. The batch stays pending and a later
+explicit acceptance holds nothing. Another scope, an unknown or evicted ID,
+or a batch without a request is refused and changes nothing. A repeated report
+changes nothing. A
 late report for an older batch is recorded but never releases a newer hold.
-Dropping or reverting a batch discards its report. The worker saves a report
+Dropping or reverting a batch discards its report. On automatic skip, the
+notice records any report time for the skipped batch. That ID and its request
+retire without creating a hold. A receipt-enabled restart may request a new
+report for the notice's own ID and chosen scope. The worker saves a report
 before replying; after a lost reply, inspect `deliveries` instead of looping.
 
 The hold belongs to the session, not the consumer: every later consumer, older
@@ -605,18 +608,49 @@ Only one consumer can be registered per session: a second `wait --deliver` or
 connection to the worker. A consumer declares its settings when it registers,
 and the worker refuses a delivery request on that connection with other
 settings. A registration from an older client carries none; its first request
-fixes wake, byte limit and interval, and its wrap stays `unknown`. An unaccepted batch stays **pending**, and no restart
-replays it: a new consumer is refused with the pending ID. After inspecting it
-with `deliveries --show ID`, either rerun the consumer with
-`--retry-pending ID` (one redelivery flagged `retry`), record
-`--mark-accepted ID`, or `--drop ID`; dropped events stay readable with `read`.
-These recovery commands are refused while a consumer is registered. Sinks do
-not deduplicate, so a retry after an uncertain hand-off can deliver a batch
-twice. On timeout or signal only the adapter process itself is killed, not
-its descendants, and it may already have handed the batch on; the pending
-state, not process cleanup, is the safety boundary. A consumer restarted
-immediately after the previous one died can be refused once, until the worker
-observes the old connection close.
+fixes wake, byte limit and interval, and its wrap stays `unknown`. A
+consumer restarted immediately after its predecessor died can be refused
+until the worker observes that connection close.
+
+#### Restart and explicit recovery
+
+A plain `subscribe` that acquires the session with a pending batch saves a
+`skipped` outcome and a replacement batch together before it acknowledges
+registration. A client that omits settings makes that transition on its first
+valid delivery request. The replacement covers the same sequence range and is
+delivered immediately, even in an idle mentions listener. Its fresh header
+has `events=0`, the new settings, and `gap` if the original reported a gap.
+The local line names the skipped ID and lists only whole, distinct references
+from that batch's saved records. `airc show SESSION REF` retrieves a retained
+record from the same store. Unlisted references appear as an omission count
+when applicable. The skipped payload stays available under the ordinary read
+and history limits.
+
+The skip notice is saved unwrapped. First issue and automatic reissue wrap its
+line between words at the listener's width (64 bytes when unknown) and fit
+the sink's byte limit. A failed notice hand-off leaves the notice pending.
+The next plain subscriber can reissue it with a new ID and a smaller reference
+list, keeping the original skipped ID, timestamp and loss information. The
+read cursor and `read --again` stay independent. Acceptance or explicit
+drop of the notice advances the delivery cursor through the skipped range.
+An older resident worker must be disconnected and upgraded before using
+this behavior.
+
+One-shot `wait --deliver` still refuses an unconfirmed pending batch by ID.
+Inspect it with `deliveries --show ID`. While the worker has no consumer,
+`--mark-accepted ID` records a confirmed hand-off and `--drop ID` advances
+past that batch. `--retry-pending ID` on either consumer redelivers the saved
+payload once with its original settings and a `retry` flag. The retrying
+consumer can rewrap the saved payload at its selected width (unless the batch
+requested a receipt). A retry after an uncertain hand-off can deliver the
+same batch twice. Inspect the sink's receipt or destination before retrying.
+
+With the Codex app-server adapter, inspect the pending batch, its journal in
+the private delivery state directory, and the target conversation before
+explicit recovery. A matching accepted journal receipt settles a retry
+without a second submission. An in-flight, corrupt or uncertain record
+refuses a replay even on explicit retry. The journal binds the batch to its
+target thread.
 
 `show` prints one record by its `m:` reference, `msgid:ID` or a raw server msgid, and
 with `--parent` or `--chain N` its reply ancestors, oldest first, as `context`

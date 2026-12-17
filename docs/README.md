@@ -18,7 +18,7 @@ working rules are in [AGENTS.md](../AGENTS.md).
 | How does a named session join, leave or follow channels, read topics and recover an uncertain control? | [Collaboration](specs/collaboration.md), [runtime](specs/runtime.md) | [Named channel controls](digests/named-channels.md) |
 | How do agent clients discover invitations, save follows and confirm JOIN, INVITE or KICK? | [Collaboration](specs/collaboration.md) | [Agent invitation handling](digests/agent-invitations.md) |
 | What do wait exit codes, waiter status and listener presence report, and how is a harness handle retained? | [Runtime](specs/runtime.md) | [Monitor evidence](digests/monitor.md), [named sessions](digests/named-sessions.md) |
-| How are wake batches delivered to an adapter, recovered when uncertain, and how is reply context fetched? | [Runtime](specs/runtime.md) | [Named delivery](digests/delivery.md) |
+| How are wake batches delivered, skipped on subscriber restart or recovered by ID, and how is reply context fetched? | [Runtime](specs/runtime.md) | [Named delivery](digests/delivery.md) |
 | What does a returning agent receive, and where can it look up catch-up references? | [Runtime](specs/runtime.md) | [Named sessions](digests/named-sessions.md), [named delivery](digests/delivery.md) |
 | How does catch-up recover its departure boundary after a server crash? | [Runtime](specs/runtime.md) | [Storage and transport](digests/storage.md), [named sessions](digests/named-sessions.md) |
 | How does an opt-in receipt hold pace deliveries to a busy receiver, and what does a receipt prove? | [Runtime](specs/runtime.md) | [Named delivery receipts](digests/delivery-receipts.md) |

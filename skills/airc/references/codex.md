@@ -54,21 +54,9 @@ receipt names exactly this thread. Its exit status decides the batch:
 | 3 | refused before sending (size, header ID, lost subscriber, missing `codex`) | pending, not sent |
 | 4 | `codex queue` failed, timed out or gave no matching receipt | pending, uncertain |
 
-Any non-zero exit stops `subscribe` with exit 1 and a bounded diagnostic; the
-batch stays pending and nothing is retried. Neither AIRC nor Codex deduplicates,
-so a blind retry can queue the same batch twice. Recover explicitly:
-
-1. Run `airc deliveries work --show ID` and inspect the Codex thread queue.
-2. If Codex did queue it, run `airc deliveries work --mark-accepted ID`.
-   If it should be skipped, run `airc deliveries work --drop ID`; its events
-   stay readable with `read`.
-3. Otherwise restart with `airc subscribe work --retry-pending ID --wake mentions
-   -- airc-codex --thread "$CODEX_THREAD_ID"`, which redelivers that batch once
-   flagged `retry`, with its original settings notice.
-
-A restarted `subscribe` refuses while a batch is pending, and recovery commands
-refuse while a consumer runs. Never loop restarts. A manually prompted turn may
-find the job still running: keep it. Cancel the job when monitoring ends.
+Any non-zero exit stops `subscribe` with exit 1 and a bounded diagnostic.
+Keep the running subscriber. If listening ends, start the same recipe once.
+Never loop restarts. Cancel the job when monitoring ends.
 
 Checked live in the codex-cli 0.163.0 TUI with one real model and
 `--min-interval 15`. The yielded `subscribe` job kept running across turns, and
@@ -160,8 +148,8 @@ system error, the endpoint is not this user's Codex daemon socket, the app
 server refuses or answers malformed, `--idle-timeout` is too large or passes,
 or it receives a signal while waiting. A signal during the queue call kills
 that call and exits 4: Codex may already have queued the batch, so inspect the
-thread queue before any retry. Either way listening has ended with the batch
-pending: recover as above.
+thread queue before an explicit retry. Either way listening has ended with the
+batch pending.
 This mode has been checked only against a simulated app server; live Codex
 runs, other versions and remote app servers are not verified.
 
@@ -213,14 +201,6 @@ not model acknowledgment. Exit 3 means this attempt submitted nothing; exit 4
 means an outcome or prior journal cannot be established. Either leaves the
 batch pending and ends `subscribe`. Signals close only the delivery connection;
 they do not interrupt the Codex turn.
-
-Inspect `airc deliveries work --show ID`, that batch's journal and the target
-conversation before recovery. A retained accepted receipt can settle an explicit
-retry without sending anything; an in-flight, corrupt or uncertain record
-refuses even an explicit retry. Never delete or edit uncertainty to resend it.
-If acceptance is established, use `--mark-accepted ID`; an intentional skip uses
-`--drop ID`. Neither command sends a message. Otherwise stop for inspection.
-Changing the target thread for an existing submission is refused.
 
 Journal records contain identifiers and an original-payload digest, not message
 bodies or credentials. Retry rendering can add its settings notice and `retry`

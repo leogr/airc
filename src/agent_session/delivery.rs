@@ -2,8 +2,8 @@
 //!
 //! A batch is persisted as pending before any caller sees it. Only an accept
 //! (the sink took it) or an explicit drop moves the delivery cursor. Nothing
-//! here replays a pending batch on its own: a restarted consumer is refused
-//! until the operator names the pending ID.
+//! here replays a pending batch on its own. A plain subscriber replaces it
+//! with a notice. Only an explicit retry can redeliver the saved payload.
 //!
 //! A receipt-enabled consumer also asks its receiver to report each batch.
 //! Transport acceptance of such a batch starts a hold on later batches until
@@ -19,6 +19,8 @@ use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashSet, VecDeque};
 
+pub(super) mod skip;
+
 pub(super) const MIN_BYTES: usize = 1024;
 pub(super) const MAX_BYTES: usize = 1024 * 1024;
 pub(super) const DEFAULT_BYTES: usize = 8 * 1024;
@@ -31,6 +33,7 @@ pub(super) const CREDITS: usize = 32;
 /// Bytes a receipt-enabled consumer's header and notices must leave for
 /// records within `--max-bytes`; registration is refused otherwise.
 pub(super) const RECORD_ROOM: usize = 256;
+pub(super) const GAP_LINE: &str = "! GAP: undelivered events relevant to this consumer were evicted from the 512-event buffer; context is incomplete.\n";
 
 #[derive(Serialize, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
@@ -508,7 +511,7 @@ impl Settings {
 #[serde(deny_unknown_fields)]
 pub(super) struct Outcome {
     pub id: String,
-    /// `accepted` (by the sink, not proof of processing) or `dropped`.
+    /// `accepted` by the sink, `dropped` explicitly, or `skipped` on restart.
     pub kind: String,
     pub at: String,
 }
@@ -524,7 +527,7 @@ pub(super) struct Header<'a> {
 
 impl Header<'_> {
     /// The compact header before its optional ` retry` flag and closing `]`:
-    /// `events` unless it is 1 (a gap-only batch says `events=0`), `context`
+    /// `events` unless it is 1 (a notice-only batch says `events=0`), `context`
     /// unless it is 0, and each flag only when set. A body line can never start
     /// with `[` because continuation lines start with `| `.
     pub fn open(&self) -> String {

@@ -144,7 +144,7 @@ or uncertain queue delivery require inspection; never treat them as idle expiry.
 
 A delivered batch starts with one client-generated header,
 `[airc id=UUID session=…[ events=N][ context=N][ more][ gap][ retry]]`:
-omitted `events` means 1 (a gap-only batch says `events=0`), omitted
+omitted `events` means 1 (a notice-only batch says `events=0`), omitted
 `context` means 0, and the bare flags appear only when set. A batch saved by an
 earlier release keeps every field as `key=value`, possibly under the legacy
 `[airc delivery …]` marker. Ordinary read records follow; a body line cannot
@@ -167,9 +167,7 @@ fetch a specific thread with `airc show work m:… --parent` or `--chain N`, or
 read only when broader room context is needed. A record cut at the byte bound
 says how many bytes were not delivered; use `show` for the rest. Delivery and
 `read` use separate cursors, so reading never steals a pending delivery.
-A batch the sink did not accept stays pending, and nothing replays it
-automatically. Recover only by its ID, as the recipe describes. Never loop
-restarts.
+Never loop restarts.
 
 With a verified turn-end wake path, drain unread batches and re-arm before
 ending the turn while monitoring remains authorized. Otherwise keep the active

@@ -1,6 +1,6 @@
 # Shared message references
 
-Verification: `3b70ad64d0579c42a8d0386389c61a48f6cd6590` and accompanying changes.
+Verification: `e7f9b0965bdd9f4e0f27138f7e13c366cd8839f2` and accompanying changes.
 
 [FACT] A canonical (lowercase, hyphenated) UUID msgid has one shared reference:
 `m:` plus the unpadded base64url encoding of its 16 bytes in display order, 24
@@ -18,7 +18,10 @@ as `\u{20}`) ends in `…[unusable]`, or is cut at 128 characters with
 `…[truncated]`, and is never offered. A message without a msgid shows
 `live-only`.
 Confirmed-send outcomes, recovered-send notices, omission notices, delivery
-truncation hints and `show` lookup notes use the same spelling. Message text,
+truncation hints and `show` lookup notes use the same spelling. A subscriber's
+skip notice lists distinct, safe reference tokens parsed from its saved payload,
+including a full token recovered from a validated truncation hint. [4](#source-4)
+Message text,
 delivery batch IDs, send tokens and operation IDs are unchanged. [1](#source-1)
 [2](#source-2) [3](#source-3) [4](#source-4)
 
@@ -71,13 +74,13 @@ retained and one fetched from server history; and refuse `@N` arguments.
 ## Sources
 
 1. <a id="source-1"></a> [Codec](../../src/agent_session/reference.rs#L1-L247) — `compact`, `decode`, `resolve`, `present`, `exact`, `shareable` and their unit tests.
-2. <a id="source-2"></a> [Presentation](../../src/agent_session/state.rs#L365-L745) — `remember` at L365, `legacy`, `shown`, `header` at L688, `retained_show` at L721; `read` at L915, `prepare_delivery` at L1083, `describe` at L1909, `record_token` at L1991 and `local_number` at L1997.
-3. <a id="source-3"></a> [Show walk](../../src/agent_session/mod.rs#L443-L525) — `advance`, `push`; `validate` calls `reference::resolve` for reply at L1231 and show at L1307.
-4. <a id="source-4"></a> [Delivery hint](../../src/agent_session/delivery.rs#L612-L618) — `record_reference` offers only shareable references. `prepare_delivery` chooses between a show hint and a read hint at `src/agent_session/state.rs:1143–1158`.
+2. <a id="source-2"></a> [Presentation](../../src/agent_session/state.rs#L366-L746) — `remember`, `legacy`, `shown`, `header` and `retained_show`. `read` is at L916, `prepare_delivery` at L1112, `record_token` at L2024 and `local_number` at L2030.
+3. <a id="source-3"></a> [Show walk](../../src/agent_session/mod.rs#L445-L527) — `advance`, `push`; `validate` resolves reply and show reference arguments at L1233 and L1309.
+4. <a id="source-4"></a> [Delivery hint](../../src/agent_session/delivery.rs#L617-L621) — `record_reference`; `prepare_delivery` chooses the show or read hint at `src/agent_session/state.rs:1173–1188`. `from_pending` and `truncated_reference` in `src/agent_session/delivery/skip.rs:133–176,345–370` extract and validate tokens in pending payloads.
 5. <a id="source-5"></a> [Shared vectors](../../tests/data/message-references.json#L1-L53) — valid, invalid, uncompactable and opaque entries.
-6. <a id="source-6"></a> [State and argument tests](../../src/agent_session/state.rs#L2115-L2696) — shared headers and send outcomes, saved-number records, byte-preserved pending batches, combined receipt-hold restore. The CLI refusal test is at `src/agent_session/mod.rs:2792`.
+6. <a id="source-6"></a> [State and argument tests](../../src/agent_session/state.rs#L2148-L2729) — shared headers, older saved-number records, byte-preserved batches and receipt holds. CLI refusal in `src/agent_session/mod.rs:2855`.
 7. <a id="source-7"></a> [Named-session tests](../../tests/named_sessions.rs#L427-L534) — send/reply refusal and confirmation; two-client test at L4022–4099 and show chain at L4102–4179.
 8. <a id="source-8"></a> [Saved-state version transitions](delivery-receipts.md#source-14).
 9. <a id="source-9"></a> [Store anchor lookup](../../src/store/history.rs#L95-L150) — Typed miss within the authorized channel and retention window. The actor matches it at `src/server/core.rs:2709–2727`.
-10. <a id="source-10"></a> [Show result handling](../../src/agent_session/mod.rs#L1945-L1992) — Typed lookup error and terminal note. The private parent path is at L459–473.
-11. <a id="source-11"></a> [Show gap and cursor regressions](../../tests/named_sessions.rs#L4102-L4290) — Unknown, expired and wrong-channel references, partial chain and cursor neutrality. The private ancestor test is at `src/agent_session/mod.rs:2830–2873`.
+10. <a id="source-10"></a> [Show result handling](../../src/agent_session/mod.rs#L1970-L2017) — typed lookup errors and terminal notes; private parent path at L461–475.
+11. <a id="source-11"></a> [Show and cursor regressions](../../tests/named_sessions.rs#L4211-L4399) — ancestors, wrong-channel and expired references, cursor neutrality; private ancestor test in `src/agent_session/mod.rs`.
