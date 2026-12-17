@@ -550,7 +550,17 @@ sqlite3 -readonly /path/to/private-backup.sqlite3 \
 
 ## Checks and limits of evidence
 
-`make check` runs formatting, Clippy with warnings denied, parser and network
+`make check` starts with `check-test-commands`, which runs the command lint's
+Python tests and then scans the working tree for known BusyBox incompatibilities.
+The lint covers literal commands in Rust integration tests, common test-only
+Rust scopes under `src`, and shell tests. It checks simple shell commands and
+pipelines, including literal scripts embedded in Rust. Constructed arguments,
+macros, complex shell syntax, and other Rust configuration expressions are
+outside its scope. The lint requires Git and Python 3.7 or later. The named
+session queue fixture uses `python3` on PATH and `time.time_ns()`, including in
+direct Cargo test runs.
+
+The remaining checks run formatting, Clippy with warnings denied, parser and network
 integration tests, rustdoc, KB links/evidence structure and negative controls for
 the documentation checker. The tests cover authentication,
 capability negotiation, ordinary untagged clients, multiple agents, access control,
@@ -662,9 +672,10 @@ configuration. It does not establish other versions, interrupted turns,
 reconnects, uncertain-delivery recovery, daemon restarts or a packaged image
 runtime.
 
-The receipt hold was checked offline only, with Rust 1.99.0. The counting
-harness (`receipt_measurement_matrix`, ignored by default) replays identical
-timed traces through `subscribe`, the real `airc-codex` and a fake `codex
+The receipt hold was checked offline only, with Rust 1.99.0. These measurements
+used the older queue fixture, which obtained nanosecond timestamps from GNU
+`date`. The counting harness (`receipt_measurement_matrix`, ignored by default)
+replays identical timed traces through `subscribe`, the real `airc-codex` and a fake `codex
 queue` that appends records after an existing backlog and another producer's
 record. The off and on runs of each trace share one test process on one box,
 concurrently. A simulated thread handles records first-in first-out, runs each

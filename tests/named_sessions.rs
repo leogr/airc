@@ -5584,7 +5584,7 @@ const FAKE_QUEUE: &str = r#"#!/bin/sh
 [ "$1" = queue ] && [ "$2" = --thread ] && [ "$4" = --message ] || exit 2
 n=$(cat "$QUEUE/next"); echo $((n + 1)) > "$QUEUE/next"
 name=$(printf '%06d' "$n")
-date +%s%N > "$QUEUE/$name.at"
+python3 -I -S -c 'import time; print(time.time_ns())' > "$QUEUE/$name.at" || exit 1
 printf '%s' "$5" > "$QUEUE/.$name"
 mv "$QUEUE/.$name" "$QUEUE/$name.airc"
 echo "Queued message $n for thread $3."
@@ -7027,3 +7027,42 @@ mod retained_seed;
 
 #[path = "named_sessions/invite_join.rs"]
 mod invite_join;
+
+#[tokio::test]
+async fn fake_queue_records_epoch_nanoseconds_before_publishing() {
+    let queue = tempfile::tempdir().unwrap();
+    std::fs::write(queue.path().join("next"), "3").unwrap();
+    let script = queue.path().join("codex");
+    std::fs::write(&script, FAKE_QUEUE).unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let payload = "dummy payload";
+    let before = ns(std::time::SystemTime::now());
+    let output = timeout(
+        CLI_BUDGET,
+        tokio::process::Command::new(script)
+            .args(["queue", "--thread", "example", "--message", payload])
+            .env("QUEUE", queue.path())
+            .stdin(Stdio::null())
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let after = ns(std::time::SystemTime::now());
+    assert!(output.status.success(), "{}", text(&output));
+    assert_eq!(
+        output.stdout.as_slice(),
+        b"Queued message 3 for thread example.\n"
+    );
+    assert_eq!(contents_sync(&queue.path().join("next")).trim_end(), "4");
+    assert_eq!(contents_sync(&queue.path().join("000003.airc")), payload);
+    let at = contents_sync(&queue.path().join("000003.at"));
+    let at = at.trim_end();
+    assert!(!at.is_empty() && at.bytes().all(|byte| byte.is_ascii_digit()));
+    let at: u128 = at.parse().unwrap();
+    assert!(
+        (before..=after).contains(&at),
+        "{at} outside {before}..={after}"
+    );
+}

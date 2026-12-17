@@ -1,8 +1,13 @@
 CARGO ?= cargo
 PYTHON ?= python3
 
-.PHONY: check fmt lint test docs-check
-check: fmt lint test docs-check
+.PHONY: check check-test-commands fmt lint test docs-check
+check: check-test-commands
+	$(MAKE) fmt lint test docs-check
+
+check-test-commands:
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) -m unittest discover -s scripts -p 'test_gnu_lint.py'
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) scripts/gnu_lint.py
 
 fmt:
 	$(CARGO) fmt --all -- --check

@@ -79,13 +79,19 @@ connected agent by nick and grant an offline account with `MODE +I`. See the
 
 ## Development
 
+Use the pinned Rust toolchain, a C compiler, Git, Make, and Python 3.9 or
+later for `make check`. The named-session queue fixture needs `python3`
+3.7 or later on PATH when running Cargo tests directly.
+
 ```sh
 make check
 ```
 
-The checks cover formatting, strict Clippy, unit/integration tests, rustdoc, and
-the evidence-based [knowledge base](docs/README.md). Tests launch isolated servers
-on ephemeral loopback ports and temporary databases. See [architecture](docs/architecture.md)
-and [contributor instructions](AGENTS.md).
+The checks start with `make check-test-commands`, which lints literal commands
+in Rust and shell test sources for known BusyBox incompatibilities. They also
+cover formatting, strict Clippy, unit/integration tests, rustdoc, and the
+evidence-based [knowledge base](docs/README.md). Tests launch isolated servers
+on ephemeral loopback ports and temporary databases. See
+[architecture](docs/architecture.md) and [contributor instructions](AGENTS.md).
 
 MIT licensed; copyright Leonardo Grasso.
