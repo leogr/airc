@@ -3703,6 +3703,63 @@ mod tests {
     }
 
     #[test]
+    fn minimum_receipt_allowance_keeps_one_reference_and_the_full_skip_summary() {
+        let session = "-abcdefghijklmnopqrstuvwxyzabcde";
+        assert_eq!(session.len(), 32);
+        let mut s = delivering();
+        s.account = "alice".into();
+        s.nick = "alice01".into();
+        s.set_receipt_store(std::path::Path::new(&format!("/tmp/{}", "'".repeat(48))));
+        s.begin_delivery();
+        s.delivery.as_mut().unwrap().lost = Lost::everything();
+        let first = reference::compact(&uuid::Uuid::nil().hyphenated().to_string()).unwrap();
+        for n in 0..RETAIN {
+            let id = uuid::Uuid::from_u128(n as u128);
+            let token = reference::compact(&id.hyphenated().to_string()).unwrap();
+            s.record(
+                format!("{token} #work Bob(bob): hi"),
+                Classification::Critical,
+            );
+        }
+        let (old_id, _) = s
+            .prepare_delivery(session, receipt_opts(32 * 1024, 3600))
+            .unwrap();
+        let reported_at = "2026-12-17T22:00:00.123Z";
+        let pending = s.delivery.as_mut().unwrap().pending.as_mut().unwrap();
+        pending.receipt.as_mut().unwrap().received = Some(reported_at.into());
+
+        let minimum = receipt_opts(delivery::MIN_BYTES, 3600);
+        let request = receipt_request(
+            s.receipt_store.as_deref().unwrap(),
+            session,
+            minimum.receipt.unwrap(),
+        );
+        let reserved = s.reserved(
+            session,
+            minimum,
+            Some(&request),
+            &uuid::Uuid::nil().to_string(),
+        );
+        assert_eq!(minimum.max_bytes - reserved, delivery::RECORD_ROOM);
+        assert!(s.receipt_refusal(session, minimum).is_none());
+        s.skip_pending_delivery(session, minimum).unwrap();
+
+        let notice = s.pending_delivery().unwrap();
+        let expected = format!(
+            "! Skipped pending batch {old_id}. GAP. Context is incomplete. Receipt reported {reported_at}. Use airc show -- {session} REF for each reference. {first} +511 omitted.\n"
+        );
+        assert_eq!(expected.len(), 246);
+        assert_eq!(notice.records, expected);
+        assert!(
+            notice.header.ends_with(" events=0 gap"),
+            "{}",
+            notice.header
+        );
+        assert!(notice.render(Rendering::First).len() <= delivery::MIN_BYTES);
+        s.validate().unwrap();
+    }
+
+    #[test]
     fn pending_batches_are_durable_id_bound_and_unique() {
         let mut s = delivering();
         s.begin_delivery();
@@ -4149,6 +4206,28 @@ mod tests {
             .receipt_refusal("trial", receipt_opts(delivery::MIN_BYTES, 60))
             .is_none();
         assert!(refused, "a short quoted store fits the smallest bound");
+    }
+
+    #[test]
+    fn an_early_report_on_the_skip_notice_prevents_its_hold() {
+        let mut s = delivering();
+        s.begin_delivery();
+        let original = requested(&mut s, 1);
+        s.skip_pending_delivery("trial", receipt_opts(8192, 60))
+            .unwrap();
+        let notice = s.pending_delivery().unwrap().id.clone();
+        let reported = s.mark_received(&notice, SCOPE).unwrap();
+        assert!(reported.contains("transport acceptance is still pending"));
+        assert!(!s.holding());
+        let accepted = s.finish_delivery(&notice, "accepted").unwrap();
+        assert!(accepted.contains("nothing is held"));
+        assert!(!s.holding());
+        let ledger = &s.delivery.as_ref().unwrap().credits;
+        assert_eq!(ledger.len(), 1);
+        let entry = credit(&s, &notice);
+        assert!(entry.received.is_some());
+        assert_eq!(entry.released.as_ref().unwrap().reason, Reason::Received);
+        assert!(s.mark_received(&original, SCOPE).is_err());
     }
 
     #[test]

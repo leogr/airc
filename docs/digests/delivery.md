@@ -1,6 +1,6 @@
 # Named delivery and context lookup
 
-Verification: `e7f9b0965bdd9f4e0f27138f7e13c366cd8839f2` and accompanying changes.
+Verification: `787484e9943fb8b70fe08d24de4d3e9d8865b8cb` and accompanying changes.
 
 [FACT] Named state supports a delivery record from version 3, with a
 separate cursor, loss summary, one pending batch at most and the last outcome.
@@ -121,16 +121,16 @@ environment, show gaps and wrapped stdout, with fake adapters and launchers. [6]
 3. <a id="source-3"></a> [Worker delivery IPC](../../src/agent_session/mod.rs#L1674-L1822) — `Consume` checks owner and options, `Deliver` issues a replacement once, `Accept` and `DropPending` save completion; only ordinary delivery uses `revert_delivery` at L2074–2079.
 4. <a id="source-4"></a> [Subscriber and sink](../../src/agent_session/mod.rs#L850-L1210) — `deliver`, `run_sink` and `ProcessGroup`. `ConsumerSettings` is at L242–253 and `consumer_status` is at L393–415.
 5. <a id="source-5"></a> [src/agent_session/history.rs](../../src/agent_session/history.rs#L503-L555) — `lookup`, `take_lookup` and `cancel_lookup`. `dispatch` at L677–714 issues AROUND only with current membership. `observe` at L825–872 settles the exact key at close.
-6. <a id="source-6"></a> [Delivery state tests](../../src/agent_session/state.rs#L3338-L4013) — state, cursor, truncation and skip regressions.
-7. <a id="source-7"></a> [Named delivery tests](../../tests/named_sessions.rs#L3865-L4873) — original pending recovery, a restarted real worker, ownership and modern and settings-free registration.
-8. <a id="source-8"></a> [Show walk](../../src/agent_session/mod.rs#L433-L543) — `ShowWalk` through `claim_lookup`. Show regressions start at `tests/named_sessions.rs:4211`.
+6. <a id="source-6"></a> [Delivery state tests](../../src/agent_session/state.rs#L3338-L4074) — state, cursor, truncation and skip regressions.
+7. <a id="source-7"></a> [Named delivery tests](../../tests/named_sessions.rs#L3865-L5068) — original pending recovery, a restarted real worker, ownership, modern and settings-free registration, and registration, first issue and acceptance with replies left unread.
+8. <a id="source-8"></a> [Show walk](../../src/agent_session/mod.rs#L433-L543) — `ShowWalk` through `claim_lookup`. Show regressions start at `tests/named_sessions.rs:4268`.
 9. <a id="source-9"></a> [src/agent_session/attention.rs](../../src/agent_session/attention.rs#L224-L248) — `broadcast`; test `only_explicit_bounded_all_and_here_broadcast` in the attention tests.
 10. <a id="source-10"></a> [src/bin/airc-codex.rs](../../src/bin/airc-codex.rs#L1-L462) — adapter bounds, checks, queue call and receipt parsing at L454.
 11. <a id="source-11"></a> [Codex queue fixture](../../tests/codex_adapter.rs#L91-L146) — tests queue arguments, zero-event notice and legacy framing.
 12. <a id="source-12"></a> [Deliver options and wrapping](../../src/agent_session/mod.rs#L816-L832) — `DeliverOptions`; wrap is checked at L897–902 and applied at L1010–1013.
 13. <a id="source-13"></a> [integrations/claude-plugin/scripts/airc-delivery](../../integrations/claude-plugin/scripts/airc-delivery#L1-L103) — launcher and its resubscribe loop, run by `monitors/monitors.json`.
 14. <a id="source-14"></a> [Monitor fixture](../../tests/claude_plugin.rs#L336-L440) — fake `airc`, reconnect, same-epoch refusal and skipped batch; termination tests cover the reconnect nap and busy-consumer grace.
-15. <a id="source-15"></a> [Wrapped stdout](../../tests/named_sessions.rs#L4875-L4960) — `subscribe_wrap_splits_long_stdout_lines_into_continuations`.
+15. <a id="source-15"></a> [Wrapped stdout](../../tests/named_sessions.rs#L5071-L5156) — `subscribe_wrap_splits_long_stdout_lines_into_continuations`.
 16. <a id="source-16"></a> [src/server/core/catchup.rs](../../src/server/core/catchup.rs#L127-L236) — `catchup` and `catchup_frames`.
 17. <a id="source-17"></a> [src/server/core.rs](../../src/server/core.rs#L2738-L2749) — History-side departure marker.
 18. <a id="source-18"></a> [Catch-up rendering](../../src/agent_session/catchup.rs#L140-L244) — short notice and full report. `record_catchup` at `src/agent_session/state.rs:484–527` stores the report; the two-reconnect CLI test starts at `tests/named_sessions.rs:1225`.

@@ -4048,6 +4048,9 @@ async fn restarted_subscribers_skip_pending_payload_and_deliver_later_events() {
         assert_exit(&failed, 1);
         let original = contents(before).await;
         let old_id = delivery_id(&original);
+        let saved = saved_delivery(&f);
+        assert_eq!(saved["pending"]["id"], old_id);
+        let through = saved["pending"]["through"].as_u64().unwrap();
         let reference = original
             .lines()
             .find(|line| line.starts_with("m:"))
@@ -4062,19 +4065,39 @@ async fn restarted_subscribers_skip_pending_payload_and_deliver_later_events() {
         f.connect(&server).await;
         let after = f.dir.path().join("after");
         let meta = f.dir.path().join("metadata");
+        let release = f.dir.path().join("release-first");
+        let captured = f.dir.path().join("first-captured");
         let normal = subscriber(
             &f,
             &["--wake", wake, "--wrap", "64"],
             &[
                 "sh",
                 "-c",
-                "printf '%s %s %s %s %s\\n' \"$AIRC_SESSION\" \"$AIRC_DELIVERY_ID\" \"$AIRC_DELIVERY_RETRY\" \"$AIRC_SUBSCRIBER_PID\" \"$AIRC_DELIVERY_STATE_DIR\" >> \"$2\"; cat >> \"$1\"",
+                r#"
+set -e
+printf '%s %s %s %s %s\n' "$AIRC_SESSION" "$AIRC_DELIVERY_ID" "$AIRC_DELIVERY_RETRY" "$AIRC_SUBSCRIBER_PID" "$AIRC_DELIVERY_STATE_DIR" >> "$2"
+cat >> "$1"
+: > "$4"
+attempt=0
+while test "$attempt" -lt 200; do
+    test ! -f "$3" || exit 0
+    attempt=$((attempt + 1))
+    sleep 0.1
+done
+exit 7
+"#,
                 "sink",
                 after.to_str().unwrap(),
                 meta.to_str().unwrap(),
+                release.to_str().unwrap(),
+                captured.to_str().unwrap(),
             ],
         );
-        let notice = eventually(|| contents(after.clone()), |s| s.contains(reference)).await;
+        let notice = eventually(
+            || contents(after.clone()),
+            |s| captured.is_file() && s.ends_with('\n') && s.contains(reference),
+        )
+        .await;
         let new_id = delivery_id(&notice);
         assert_ne!(new_id, old_id);
         assert!(notice.starts_with(&format!("[airc id={new_id} session=trial events=0]\n")));
@@ -4101,14 +4124,48 @@ async fn restarted_subscribers_skip_pending_payload_and_deliver_later_events() {
                 store.display()
             )
         );
-        eventually(
-            || f.ok(&["status", "trial"]),
-            |s| s.contains(&format!("pending=none last={new_id} accepted=")),
-        )
-        .await;
+        let held = saved_delivery(&f);
+        assert_eq!(held["pending"]["id"], new_id);
+        assert_eq!(held["pending"]["through"], through);
+        assert!(held["cursor"].as_u64().unwrap() < through);
+        assert!(
+            f.ok(&["status", "trial"])
+                .await
+                .contains(&format!(" pending={new_id} "))
+        );
         assert_eq!(f.ok(&["read", "trial", "--again"]).await, read);
         let shown = f.ok(&["show", "trial", reference]).await;
         assert!(shown.contains("@alice interrupted payload"), "{shown}");
+        std::fs::write(&release, "").unwrap();
+        if wake == "all" {
+            // Reconnect's context is already queued above the skipped range.
+            // Observe its delivery before checking the notice's acceptance.
+            eventually(
+                || contents(after.clone()),
+                |s| {
+                    batches(s)
+                        .get(1)
+                        .is_some_and(|batch| batch.contains("connected as "))
+                },
+            )
+            .await;
+        }
+        let status = eventually(
+            || f.ok(&["status", "trial"]),
+            |s| {
+                s.lines()
+                    .find_map(|line| line.strip_prefix("delivery: cursor="))
+                    .and_then(|line| line.split_once(" pending="))
+                    .is_some_and(|(cursor, pending)| {
+                        cursor.parse::<u64>().unwrap() >= through
+                            && pending.split_ascii_whitespace().next() != Some(new_id.as_str())
+                    })
+            },
+        )
+        .await;
+        let saved = saved_delivery(&f);
+        assert!(saved["cursor"].as_u64().unwrap() >= through, "{status}");
+        assert_ne!(saved["pending"]["id"], new_id, "{saved}");
         send(&mut human, "@alice next mention").await;
         let all = eventually(
             || contents(after.clone()),
@@ -4541,17 +4598,27 @@ async fn subscribe_feeds_each_batch_to_its_adapter_and_owns_the_single_consumer_
     server.shutdown().await.unwrap();
 }
 
-async fn consumer_call(
-    socket: &mut BufReader<UnixStream>,
-    operation: serde_json::Value,
-) -> serde_json::Value {
+fn saved_delivery(f: &Fixture) -> serde_json::Value {
+    let saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(f.root.join("trial/state.json")).unwrap()).unwrap();
+    saved["delivery"].clone()
+}
+
+async fn consumer_request(socket: &mut BufReader<UnixStream>, operation: serde_json::Value) {
     let request = format!("{}\n", json!({"version": 2, "operation": operation}));
     socket
         .get_mut()
         .write_all(request.as_bytes())
         .await
         .unwrap();
-    let line = timeout(Duration::from_secs(15), read_line(socket, 1 << 21))
+}
+
+async fn consumer_call(
+    socket: &mut BufReader<UnixStream>,
+    operation: serde_json::Value,
+) -> serde_json::Value {
+    consumer_request(socket, operation).await;
+    let line = timeout(CLI_BUDGET, read_line(socket, 1 << 21))
         .await
         .unwrap()
         .unwrap()
@@ -4869,6 +4936,135 @@ async fn pending_replacement_survives_consumer_loss_before_and_after_first_deliv
     f.ok(&["disconnect", "trial"]).await;
     timeout(CLI_BUDGET, child.wait()).await.unwrap().unwrap();
     server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn unread_subscriber_replies_preserve_the_durable_skip_boundary() {
+    let f = Fixture::new();
+    let server = f.start().await;
+    let mut human = client::connect(&f.client(&server, "human")).await.unwrap();
+    f.connect(&server).await;
+    f.ok(&["read", "trial"]).await;
+
+    let socket = f.root.join("trial/client.sock");
+    let open = || async { BufReader::new(UnixStream::connect(&socket).await.unwrap()) };
+    let register = json!({"op": "consume", "kind": "subscribe",
+         "settings": {"wake": "mentions", "max_bytes": 1024, "min_interval": 0}});
+    let deliver = json!({"op": "deliver", "wait": 10, "wake": "mentions", "max_bytes": 1024});
+    let mut original_consumer = open().await;
+    assert_eq!(
+        consumer_call(
+            &mut original_consumer,
+            json!({"op": "consume", "kind": "wait"})
+        )
+        .await["ok"],
+        true
+    );
+    send(&mut human, "@alice interrupted payload").await;
+    let original = consumer_call(&mut original_consumer, deliver.clone()).await;
+    assert!(
+        original["text"]
+            .as_str()
+            .unwrap()
+            .contains("@alice interrupted payload")
+    );
+    let old_id = original["delivery"].as_str().unwrap();
+    let saved = saved_delivery(&f);
+    let through = saved["pending"]["through"].as_u64().unwrap();
+    let after = saved["cursor"].as_u64().unwrap();
+    drop(original_consumer);
+    f.ok(&["disconnect", "trial"]).await;
+    f.connect(&server).await;
+    assert_eq!(saved_delivery(&f)["pending"]["id"], old_id);
+
+    // Registration has committed the skip before its reply reaches the socket.
+    discard_consumer_reply(open().await, register.clone()).await;
+    let saved = saved_delivery(&f);
+    let first = saved["pending"]["id"].as_str().unwrap();
+    assert_ne!(first, old_id);
+    assert_eq!(saved["cursor"], after);
+    assert_eq!(saved["pending"]["through"], through);
+    assert_eq!(saved["last"]["id"], old_id);
+    assert_eq!(saved["last"]["kind"], "skipped");
+    assert!(
+        !saved["pending"]["records"]
+            .as_str()
+            .unwrap()
+            .contains("@alice interrupted payload")
+    );
+
+    f.ok(&["disconnect", "trial"]).await;
+    f.connect(&server).await;
+    let mut next = open().await;
+    assert_eq!(consumer_call(&mut next, register.clone()).await["ok"], true);
+    // Let the first issue reach the socket, then close without reading it.
+    discard_consumer_reply(next, deliver.clone()).await;
+    let saved = saved_delivery(&f);
+    let second = saved["pending"]["id"].as_str().unwrap();
+    assert_ne!(second, first);
+    assert_eq!(saved["pending"]["through"], through);
+    assert_eq!(saved["cursor"], after);
+
+    f.ok(&["disconnect", "trial"]).await;
+    f.connect(&server).await;
+    let mut last = open().await;
+    assert_eq!(consumer_call(&mut last, register.clone()).await["ok"], true);
+    let notice = consumer_call(&mut last, deliver.clone()).await;
+    let notice_id = notice["delivery"].as_str().unwrap();
+    let body = notice["text"].as_str().unwrap();
+    assert_ne!(notice_id, second);
+    assert!(
+        body.contains(&format!("! Skipped pending batch {old_id}.")),
+        "{body}"
+    );
+    assert_eq!(body.matches("! Skipped pending batch ").count(), 1);
+    assert!(!body.contains("@alice interrupted payload"), "{body}");
+    discard_consumer_reply(last, json!({"op": "accept", "id": notice_id})).await;
+    let accepted = saved_delivery(&f);
+    assert!(accepted["pending"].is_null(), "{accepted}");
+    assert_eq!(accepted["cursor"], through);
+    assert_eq!(accepted["last"]["id"], notice_id);
+    assert_eq!(accepted["last"]["kind"], "accepted");
+
+    f.ok(&["disconnect", "trial"]).await;
+    f.connect(&server).await;
+    let mut reopened = open().await;
+    assert_eq!(consumer_call(&mut reopened, register).await["ok"], true);
+    let idle = consumer_call(
+        &mut reopened,
+        json!({
+            "op": "deliver", "wait": 0, "wake": "mentions", "max_bytes": 1024,
+        }),
+    )
+    .await;
+    assert_eq!(idle["ready"], false, "{idle}");
+    assert_eq!(saved_delivery(&f), accepted);
+    send(&mut human, "@alice following the unread replies").await;
+    let later = consumer_call(&mut reopened, deliver).await;
+    let text = later["text"].as_str().unwrap();
+    assert!(
+        text.contains("@alice following the unread replies"),
+        "{text}"
+    );
+    assert!(
+        !text.contains("Skipped pending batch") && !text.contains("interrupted payload"),
+        "{text}"
+    );
+    f.ok(&["disconnect", "trial"]).await;
+    server.shutdown().await.unwrap();
+}
+
+/// Wait for a reply in the socket buffer before closing without receiving it.
+async fn discard_consumer_reply(mut socket: BufReader<UnixStream>, operation: serde_json::Value) {
+    assert!(socket.buffer().is_empty());
+    consumer_request(&mut socket, operation).await;
+    timeout(CLI_BUDGET, async {
+        while rustix::io::ioctl_fionread(socket.get_ref()).unwrap() == 0 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("consumer response reached the socket without being read");
 }
 
 #[tokio::test]
@@ -5303,6 +5499,45 @@ async fn receipt_holds_batch_events_until_the_exact_report() {
     server.shutdown().await.unwrap();
 }
 
+/// Leave a receipt-enabled payload pending through the real worker's IPC.
+async fn interrupted_receipt_delivery(f: &Fixture, human: &mut client::Connection) -> String {
+    let path = f.root.join("trial/client.sock");
+    let mut consumer = BufReader::new(UnixStream::connect(path).await.unwrap());
+    let result = consumer_call(
+        &mut consumer,
+        json!({
+            "op": "consume", "kind": "subscribe",
+            "settings": {"wake": "mentions", "max_bytes": 8192, "min_interval": 0,
+                "receipt": {"timeout": 600, "scope": SCOPE}},
+        }),
+    )
+    .await;
+    assert_eq!(result["ok"], true, "{result}");
+    send(human, "@alice interrupted receipt payload").await;
+    let pending = consumer_call(
+        &mut consumer,
+        json!({
+            "op": "deliver", "wait": 10, "wake": "mentions", "max_bytes": 8192,
+        }),
+    )
+    .await;
+    assert_eq!(pending["ok"], true, "{pending}");
+    assert!(
+        pending["text"]
+            .as_str()
+            .unwrap()
+            .contains("@alice interrupted receipt payload")
+    );
+    let id = pending["delivery"].as_str().unwrap().to_owned();
+    drop(consumer);
+    eventually(
+        || f.ok(&["status", "trial"]),
+        |status| status.contains("delivery consumer: none"),
+    )
+    .await;
+    id
+}
+
 #[tokio::test]
 async fn receipt_holds_expire_without_claiming_receipt() {
     let f = Fixture::new();
@@ -5310,6 +5545,8 @@ async fn receipt_holds_expire_without_claiming_receipt() {
     let mut human = client::connect(&f.client(&server, "human")).await.unwrap();
     f.connect(&server).await;
     f.ok(&["read", "trial"]).await;
+    let original = interrupted_receipt_delivery(&f, &mut human).await;
+    let skipped = format!("! Skipped pending batch {original}.");
     let out = f.dir.path().join("batches");
     let _child = subscriber(
         &f,
@@ -5328,8 +5565,7 @@ async fn receipt_holds_expire_without_claiming_receipt() {
         |s| s.contains("delivery consumer: subscribe"),
     )
     .await;
-    send(&mut human, "@alice one").await;
-    let first = eventually(|| contents(out.clone()), |s| s.contains("@alice one")).await;
+    let first = eventually(|| contents(out.clone()), |s| s.contains(&skipped)).await;
     let id = delivery_id(&first);
     send(&mut human, "@alice two").await;
     let all = eventually(
@@ -5341,7 +5577,8 @@ async fn receipt_holds_expire_without_claiming_receipt() {
         },
     )
     .await;
-    assert!(batches(&all)[0].contains("@alice one"), "{all}");
+    assert!(batches(&all)[0].contains(&skipped), "{all}");
+    assert!(!all.contains("interrupted receipt payload"), "{all}");
     let ledger = f
         .ok_in("read ledger after expiry", &["deliveries", "trial"])
         .await;
@@ -5529,6 +5766,8 @@ async fn urgent_events_and_retention_pressure_bypass_only_the_receipt_hold() {
     let mut human = client::connect(&f.client(&server, "human")).await.unwrap();
     f.connect(&server).await;
     f.ok(&["read", "trial"]).await;
+    let original = interrupted_receipt_delivery(&f, &mut human).await;
+    let skipped = format!("! Skipped pending batch {original}.");
     let out = f.dir.path().join("batches");
     let _child = subscriber(
         &f,
@@ -5549,10 +5788,27 @@ async fn urgent_events_and_retention_pressure_bypass_only_the_receipt_hold() {
         |s| s.contains("delivery consumer: subscribe"),
     )
     .await;
-    send(&mut human, "@alice one").await;
-    let first = eventually(|| contents(out.clone()), |s| s.contains("@alice one")).await;
+    let first = eventually(|| contents(out.clone()), |s| s.contains(&skipped)).await;
     let held = delivery_id(&first);
     wait_for_receipt_hold(&f, &held).await;
+    let ledger = f.ok(&["deliveries", "trial"]).await;
+    let credits: Vec<_> = ledger
+        .lines()
+        .filter(|line| line.starts_with("receipt "))
+        .collect();
+    assert_eq!(credits.len(), 1, "{ledger}");
+    assert!(
+        credits[0].starts_with(&format!("receipt {held} ")),
+        "{ledger}"
+    );
+    assert_ne!(original, held);
+    let late = report(&f, &original, SCOPE).await;
+    assert_exit(&late, 1);
+    let ledger = f.ok(&["deliveries", "trial"]).await;
+    assert!(
+        ledger.contains(&format!("delivery receipt: hold={held} ")),
+        "{ledger}"
+    );
     // Retention pressure (384 unread retained events) ends the hold, but not
     // the ordinary minimum interval.
     send(&mut human, "@alice two").await;
@@ -5610,6 +5866,67 @@ async fn urgent_events_and_retention_pressure_bypass_only_the_receipt_hold() {
     assert!(
         released.signed_duration_since(accepted).num_milliseconds() <= 10_000,
         "receipt {next} accepted {accepted}, released by KICK {released}"
+    );
+    f.ok(&["disconnect", "trial"]).await;
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn an_urgent_event_bypasses_the_skip_notices_hold_and_interval() {
+    let f = Fixture::new();
+    let server = f.start().await;
+    let mut human = client::connect(&f.client(&server, "human")).await.unwrap();
+    f.connect(&server).await;
+    f.ok(&["read", "trial"]).await;
+    let old = interrupted_receipt_delivery(&f, &mut human).await;
+    let mut consumer = BufReader::new(
+        UnixStream::connect(f.root.join("trial/client.sock"))
+            .await
+            .unwrap(),
+    );
+    let register = consumer_call(
+        &mut consumer,
+        json!({
+            "op": "consume", "kind": "subscribe",
+            "settings": {"wake": "mentions", "max_bytes": 8192, "min_interval": 12,
+                "receipt": {"timeout": 600, "scope": SCOPE}},
+        }),
+    )
+    .await;
+    assert_eq!(register["ok"], true, "{register}");
+    let deliver = json!({
+        "op": "deliver", "wait": 8, "wake": "mentions", "max_bytes": 8192, "min_interval": 12,
+    });
+    let notice = consumer_call(&mut consumer, deliver.clone()).await;
+    let id = notice["delivery"].as_str().unwrap();
+    let text = notice["text"].as_str().unwrap();
+    assert!(
+        text.contains(&format!("! Skipped pending batch {old}.")),
+        "{text}"
+    );
+    assert_eq!(
+        consumer_call(&mut consumer, json!({"op": "accept", "id": id})).await["ok"],
+        true
+    );
+    wait_for_receipt_hold(&f, id).await;
+    human
+        .outbound
+        .send(vec![Message::new("KICK", ["#work", "alice", "stop"])])
+        .await
+        .unwrap();
+    let urgent = consumer_call(&mut consumer, deliver).await;
+    assert!(
+        urgent["text"]
+            .as_str()
+            .unwrap()
+            .contains("! Removed from #work by an operator."),
+        "{urgent}"
+    );
+    let ledger = f.ok(&["deliveries", "trial"]).await;
+    let (accepted, released) = receipt_release(&ledger, id, "urgent", 600);
+    assert!(
+        released.signed_duration_since(accepted).num_milliseconds() < 12_000,
+        "notice {id} accepted {accepted}, released by KICK {released}"
     );
     f.ok(&["disconnect", "trial"]).await;
     server.shutdown().await.unwrap();

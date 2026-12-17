@@ -1,6 +1,6 @@
 # Local waiter and monitor bookkeeping
 
-Verification: `e7f9b0965bdd9f4e0f27138f7e13c366cd8839f2` and accompanying changes.
+Verification: `787484e9943fb8b70fe08d24de4d3e9d8865b8cb` and accompanying changes.
 
 [FACT] The named worker registers at most one readiness waiter, containing its
 wake mode, registration UTC time, monotonic deadline and reply channel. Status
@@ -40,6 +40,6 @@ hardlinks, public files/directories, oversized/corrupt state and lock contention
 ## Sources
 
 1. <a id="source-1"></a> [Waiter status](../../src/agent_session/mod.rs#L355-L378) — `WaitingNotice` and `waiter_status`; fallback in `call` at L646–661, `serve` registration at L1841–1847 and release/readiness after L1946.
-2. <a id="source-2"></a> [Wait loop](../../src/agent_session/mod.rs#L761-L813) — `wait` renews bounded waits and reports terminal readiness. `write_wait_result` and `tests/named_sessions.rs:789–849` cover status, cancellation and teardown. Stopped-socket detection and replay are at L1302–1331.
+2. <a id="source-2"></a> [Wait loop](../../src/agent_session/mod.rs#L761-L813) — `wait` renews bounded waits and reports terminal readiness. `write_wait_result` at `src/bin/airc.rs:399–421` prints the result. `tests/named_sessions.rs:789–849` covers status, cancellation and teardown. Discarded-read replay and stale-socket detection are exercised at `tests/named_sessions.rs:1261–1289`.
 3. <a id="source-3"></a> [skills/airc/scripts/airc-monitor.py](../../skills/airc/scripts/airc-monitor.py#L1-L157) — helper `locked`, `read`, `save`, `main`.
-4. <a id="source-4"></a> [scripts/test_airc_monitor.py](../../scripts/test_airc_monitor.py#L1-L78) — private-file and retained-handle regressions; `Makefile:11–14` includes the suite in `make test`.
+4. <a id="source-4"></a> [scripts/test_airc_monitor.py](../../scripts/test_airc_monitor.py#L1-L78) — private-file and retained-handle regressions; `Makefile:16–18` includes the suite in `make test`.

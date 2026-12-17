@@ -497,29 +497,40 @@ mod tests {
 
     #[test]
     fn notice_bytes_and_legacy_width_preserve_whole_tokens() {
-        let original = pending(format!("{REF} #work Bob(bob): @alice hi\n"), false);
-        let mut batch = replace(
-            &Delivery {
-                pending: Some(original),
-                ..Delivery::default()
-            },
-            "space",
-            settings(Wrap::Unknown, 8192),
-            None,
-            AT.into(),
-        )
-        .unwrap()
-        .unwrap()
-        .1;
-        batch.id = NEW.into();
-        batch.header = format!("[airc id={NEW} session=space events=0");
+        let replacement = |mode| {
+            let original = pending(format!("{REF} #work Bob(bob): @alice hi\n"), false);
+            let mut batch = replace(
+                &Delivery {
+                    pending: Some(original),
+                    ..Delivery::default()
+                },
+                "space",
+                settings(mode, 8192),
+                None,
+                AT.into(),
+            )
+            .unwrap()
+            .unwrap()
+            .1;
+            batch.id = NEW.into();
+            batch.header = format!("[airc id={NEW} session=space events=0");
+            batch
+        };
+        let expected = format!(
+            concat!(
+                "[airc id={} session=space events=0]\n",
+                "! delivery settings: account=alice nick=alice wake=mentions max-bytes=8192 wrap=off min-interval=0\n",
+                "! Skipped pending batch {}. Use airc show space REF for each reference. {}\n",
+            ),
+            NEW, OLD, REF
+        );
+        assert_eq!(expected.len(), 300);
+        assert_eq!(replacement(Wrap::Off).render(Rendering::First), expected);
+
+        let batch = replacement(Wrap::Unknown);
         assert_eq!(
             batch.render(Rendering::First),
-            format!(
-                "[airc id={NEW} session=space events=0]\n\
-                 ! delivery settings: account=alice nick=alice wake=mentions max-bytes=8192 wrap=unknown min-interval=0\n\
-                 ! Skipped pending batch {OLD}. Use airc show space REF for each reference. {REF}\n",
-            )
+            expected.replace("wrap=off", "wrap=unknown")
         );
         let sink = wrap(&first(&batch), 64);
         let lines: Vec<_> = sink

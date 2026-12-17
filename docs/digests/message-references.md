@@ -1,6 +1,6 @@
 # Shared message references
 
-Verification: `e7f9b0965bdd9f4e0f27138f7e13c366cd8839f2` and accompanying changes.
+Verification: `787484e9943fb8b70fe08d24de4d3e9d8865b8cb` and accompanying changes.
 
 [FACT] A canonical (lowercase, hyphenated) UUID msgid has one shared reference:
 `m:` plus the unpadded base64url encoding of its 16 bytes in display order, 24
@@ -79,8 +79,8 @@ retained and one fetched from server history; and refuse `@N` arguments.
 4. <a id="source-4"></a> [Delivery hint](../../src/agent_session/delivery.rs#L617-L621) — `record_reference`; `prepare_delivery` chooses the show or read hint at `src/agent_session/state.rs:1173–1188`. `from_pending` and `truncated_reference` in `src/agent_session/delivery/skip.rs:133–176,345–370` extract and validate tokens in pending payloads.
 5. <a id="source-5"></a> [Shared vectors](../../tests/data/message-references.json#L1-L53) — valid, invalid, uncompactable and opaque entries.
 6. <a id="source-6"></a> [State and argument tests](../../src/agent_session/state.rs#L2148-L2729) — shared headers, older saved-number records, byte-preserved batches and receipt holds. CLI refusal in `src/agent_session/mod.rs:2855`.
-7. <a id="source-7"></a> [Named-session tests](../../tests/named_sessions.rs#L427-L534) — send/reply refusal and confirmation; two-client test at L4022–4099 and show chain at L4102–4179.
+7. <a id="source-7"></a> [Named-session tests](../../tests/named_sessions.rs#L427-L534) — send/reply refusal and confirmation; two-client test at L4188–4265 and show chain at L4268–4345.
 8. <a id="source-8"></a> [Saved-state version transitions](delivery-receipts.md#source-14).
 9. <a id="source-9"></a> [Store anchor lookup](../../src/store/history.rs#L95-L150) — Typed miss within the authorized channel and retention window. The actor matches it at `src/server/core.rs:2709–2727`.
 10. <a id="source-10"></a> [Show result handling](../../src/agent_session/mod.rs#L1970-L2017) — typed lookup errors and terminal notes; private parent path at L461–475.
-11. <a id="source-11"></a> [Show and cursor regressions](../../tests/named_sessions.rs#L4211-L4399) — ancestors, wrong-channel and expired references, cursor neutrality; private ancestor test in `src/agent_session/mod.rs`.
+11. <a id="source-11"></a> [Show and cursor regressions](../../tests/named_sessions.rs#L4268-L4456) — ancestors, wrong-channel and expired references, cursor neutrality; private ancestor test in `src/agent_session/mod.rs`.

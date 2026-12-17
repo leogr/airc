@@ -1,6 +1,6 @@
 # Agent invitation handling
 
-Verification: `3b70ad64d0579c42a8d0386389c61a48f6cd6590` and accompanying changes.
+Verification: `787484e9943fb8b70fe08d24de4d3e9d8865b8cb` and accompanying changes.
 
 [FACT] Named clients negotiate `airc.dev/invites` when the server also offers
 `message-tags`. JSONL v2 reports that negotiated capability in `ready.invites`.
@@ -76,7 +76,7 @@ checkpoints during a departure save. [9](#source-9) [10](#source-10) [13](#sourc
 2. <a id="source-2"></a> [src/client.rs](../../src/client.rs#L952-L1068) — JSONL opt-in, ready and list ordering. Inbound routing and read dispatch are in `observe_with_system` and `run_frontend_v2`.
 3. <a id="source-3"></a> [src/client/invites.rs](../../src/client/invites.rs#L14-L275) — Bounded offers, authenticated discovery and shared JOIN and control-ID matching. `Message::parse` withholds repeated reserved proofs at `src/protocol.rs:71–108`.
 4. <a id="source-4"></a> [src/agent_session/history.rs](../../src/agent_session/history.rs#L1051-L1299) — Discovery, bounded JOIN, immediate startup saves and recovery channel progress.
-5. <a id="source-5"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L1350-L1402) — Save before the initial JOINs. `serve` saves after processing live events at L1582–1648, and before sending a live JOIN at L2086–2112.
+5. <a id="source-5"></a> [src/agent_session/mod.rs](../../src/agent_session/mod.rs#L1350-L1402) — Save before the initial JOINs. `serve` saves after processing live events at L1587–1653, and before sending a live JOIN at L2123–2131.
 6. <a id="source-6"></a> [src/agent_session/state.rs](../../src/agent_session/state.rs#L1546-L1814) — Durable annotation, confirmation, refusal, history and state changes. The 16 MiB limit and atomic publication are at `src/agent_session/storage.rs:12,102–123`.
 7. <a id="source-7"></a> [src/agent_session/channels.rs](../../src/agent_session/channels.rs#L1124-L1482) — Control admission, capacity refusal and private reply matching. `tracked_keys` and `next_invite` are at L481–509.
 8. <a id="source-8"></a> [src/client/stream_invites.rs](../../src/client/stream_invites.rs#L11-L417) — Live membership, departure serialization and JSONL results.

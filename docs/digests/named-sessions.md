@@ -1,6 +1,6 @@
 # Named agent sessions
 
-Verification: `e7f9b0965bdd9f4e0f27138f7e13c366cd8839f2` and accompanying changes.
+Verification: `787484e9943fb8b70fe08d24de4d3e9d8865b8cb` and accompanying changes.
 
 [FACT] The existing Rust binary supports explicit connect/read/wait/send/status/
 disconnect commands alongside unchanged JSONL version 1. A spawned local Unix
@@ -149,7 +149,7 @@ waiter is armed before the reader consumes the marker.
 6. <a id="source-6"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L427-L1757) — Named CLI, non-consuming wait/cancellation and network-fault scenarios.
 7. <a id="source-7"></a> [State operations and tests](../../src/agent_session/state.rs#L1452-L3340) — identity, framing, control escaping, v1 upgrade and transcript fixture.
 8. <a id="source-8"></a> [Named worker tests](../../src/agent_session/mod.rs#L2290-L2820) — save failure, renewal, strict decoding, malformed replies, closed IPC and one-shot acceptance.
-9. <a id="source-9"></a> [src/multiline.rs](../../src/multiline.rs#L147-L179) — `outbound` single-line versus batch preparation; `src/bin/airc.rs` `read_stdin_text` at L643–658.
+9. <a id="source-9"></a> [src/multiline.rs](../../src/multiline.rs#L147-L179) — `outbound` single-line versus batch preparation; `src/bin/airc.rs` `read_stdin_text` at L688–703.
 10. <a id="source-10"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L1734-L2046) — multiline recovery after an offline batch, multiline send/read/recovery and wake-class regressions.
 11. <a id="source-11"></a> [src/agent_session/attention.rs](../../src/agent_session/attention.rs#L1-L1307) — `classify` is shared with the server. `Classification` at L40–46 persists the event class. The Unix-only `relevant` at L67–74 and `readiness` at L386–480 implement wake modes, debounce, high-water and gap rules.
 12. <a id="source-12"></a> [Wake modes](../../src/agent_session/mod.rs#L46-L55) — reader and waiter evaluation in `serve` follows registration, at L1946–1963.
@@ -171,5 +171,5 @@ waiter is armed before the reader consumes the marker.
 
 26. <a id="source-26"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L38-L424) — `Phase::run`, `cli_failure` and IRC receive diagnostics.
 27. <a id="source-27"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L1726-L1799) — `has_live_checkpoint` and the multiline recovery test.
-28. <a id="source-28"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L6764-L6906) — Deadline, CLI failure and checkpoint regressions.
-29. <a id="source-29"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L6909-L7023) — CLI regression for a successful idle interval followed by a refusal with identical text, and one-shot renewal through raw batch output and acceptance.
+28. <a id="source-28"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L7328-L7469) — Deadline, CLI failure and checkpoint regressions.
+29. <a id="source-29"></a> [tests/named_sessions.rs](../../tests/named_sessions.rs#L7472-L7586) — CLI regression for a successful idle interval followed by a refusal with identical text, and one-shot renewal through raw batch output and acceptance.

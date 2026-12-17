@@ -1,6 +1,6 @@
 # Named delivery receipts
 
-Verification: `e7f9b0965bdd9f4e0f27138f7e13c366cd8839f2` and accompanying changes.
+Verification: `787484e9943fb8b70fe08d24de4d3e9d8865b8cb` and accompanying changes.
 
 [FACT] `subscribe --receipt-timeout S --receipt-scope UUID` is opt-in: 0, the
 default, disables it; enabled values are 1–3600 seconds and at least
@@ -105,9 +105,9 @@ The ignored measurement uses fixed spacing. Both comparisons use mocks.
 6. <a id="source-6"></a> [Receiver reporting](../../src/agent_session/mod.rs#L1810-L1819) — `MarkReceived` saves before replying; hold expiry and gating at L2027–2071; `handle` restricts consumer connections at L2224–2232.
 7. <a id="source-7"></a> [src/agent_session/attention.rs](../../src/agent_session/attention.rs#L370-L381) — shared `high_water`, used by `readiness` at L386–480.
 8. <a id="source-8"></a> [src/lib.rs](../../src/lib.rs#L18-L56) — `FEATURES`.
-9. <a id="source-9"></a> [Receipt state tests](../../src/agent_session/state.rs#L4014-L4400) — budget, reports, timeouts, upgrade and pressure; `delivery.rs` receipt tests start at L785.
-10. <a id="source-10"></a> [Named receipt tests](../../tests/named_sessions.rs#L4966-L5827) — command, hold, expiry, early report, failed save and IPC regressions; opt-in and wrapping cases at L6499–6770.
-11. <a id="source-11"></a> [Receipt fixture](../../tests/named_sessions.rs#L5829-L6255) — `replay`, `receipt_credit_reduces_records_queued_for_a_busy_receiver` and the ignored `receipt_measurement_matrix`.
-12. <a id="source-12"></a> [Session and adapter fixture](../../tests/named_sessions.rs#L5365-L5524) — `app_server_subscription_survives_receipt_expiry` and uncertain response controls.
+9. <a id="source-9"></a> [Receipt state tests](../../src/agent_session/state.rs#L4075-L4494) — budget, reports, timeouts, upgrade and pressure. An early report prevents a skip notice's hold at L4212–4232. Exact minimum notice budgeting is at L3706–3764.
+10. <a id="source-10"></a> [Named receipt tests](../../tests/named_sessions.rs#L5161-L6191) — command, hold, expiry, early report and IPC regressions, including expiry, pressure and urgency after a skip notice. Failed acceptance save at L6572–6631, printed commands at L6678–6813, opt-in and wrapping at L6816–7086.
+11. <a id="source-11"></a> [Receipt fixture](../../tests/named_sessions.rs#L6198-L6569) — `replay`, `receipt_credit_reduces_records_queued_for_a_busy_receiver` and the ignored `receipt_measurement_matrix`.
+12. <a id="source-12"></a> [Session and adapter fixture](../../tests/named_sessions.rs#L5602-L5760) — `app_server_subscription_survives_receipt_expiry` and uncertain response controls.
 13. <a id="source-13"></a> [Worker shutdown and save](../../src/agent_session/mod.rs#L1433-L1448) — `finish_worker` skips the final write on a save error. `Accept` at L1775–1798 and the interrupted-save tests at L2293–2429. `src/agent_session/storage.rs:102–129` marks errors and publishes by rename.
 14. <a id="source-14"></a> [State versions](../../src/agent_session/state.rs#L214-L265) — `validate` checks feature minimums. `ingest_recovery_row` and `record_catchup` at L452–487 need version 5; `skip_pending_delivery` and `prepare_delivery` at L1052–1227 preserve higher versions. `stage_invite` at L1651 and `begin_control` at L1862 need version 6.

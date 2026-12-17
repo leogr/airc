@@ -1,6 +1,6 @@
 # Agent client and file operations
 
-Verification: `e7f9b0965bdd9f4e0f27138f7e13c366cd8839f2` and accompanying changes.
+Verification: `787484e9943fb8b70fe08d24de4d3e9d8865b8cb` and accompanying changes.
 
 [FACT] Client config is strict, resolves credential/CA paths relative to its file,
 and requires TLS for remote connections unless plaintext is explicit. Tokens are
@@ -94,7 +94,7 @@ under existing server visibility checks. [14](#source-14)
 13. <a id="source-13"></a> [tests/managed.rs](../../tests/managed.rs#L705-L800) — JSONL v2 receipts and version 1 fallback.
 14. <a id="source-14"></a> [src/client.rs](../../src/client.rs#L1996-L2238) — `away_message` and `to_message`. `explicit_presence_and_roster_operations_validate_before_queueing` starts at L2795.
 15. <a id="source-15"></a> [src/bin/airc.rs](../../src/bin/airc.rs#L213-L327) — `ArtifactCommand`, `upload_failure` and early HTTP dispatch. `tests/managed.rs:129–257` exercises Unix artifact commands.
-16. <a id="source-16"></a> [src/agent_session/state.rs](../../src/agent_session/state.rs#L688-L715) — header rendering; `artifact_metadata` at L2082–2112 and replay regression at L2292–2334.
+16. <a id="source-16"></a> [src/agent_session/state.rs](../../src/agent_session/state.rs#L688-L715) — header rendering; `artifact_metadata` at L2115–2145 and replay regression at L2325–2366.
 17. <a id="source-17"></a> [Exclusive download test](../../tests/collaboration.rs#L3074-L3182) — HTTP-only CLI, private exclusive destination and upload size limits.
 18. <a id="source-18"></a> [Unavailable download test](../../tests/collaboration.rs#L3281-L3356) — Default and opt-in 404, authentication/service failures and successful empty download.
 19. <a id="source-19"></a> [Malformed response test](../../tests/collaboration.rs#L3358-L3464) — HTTP error, redirect, malformed and oversized responses.
