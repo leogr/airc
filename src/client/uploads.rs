@@ -774,31 +774,25 @@ fn operator_action(config: Option<&Path>) -> String {
         return "Ask the server operator to restart aircd with its existing server configuration."
             .into();
     }
-    let space = command_name("AIRC_UPLOAD_SPACE");
-    let server = command_name("AIRC_UPLOAD_SERVER_BOX");
-    let backend = std::env::var("AIRC_UPLOAD_BACKEND").ok();
-    let health = std::env::var("AIRC_UPLOAD_SERVER_STATE").ok();
-    match (backend.as_deref(), health.as_deref(), space, server) {
-        (Some("box" | "vm-service"), Some("stopped" | "missing" | "inactive" | "failed"), Some(space), _) =>
-            format!("Ask the space operator to run yoloctl chat ensure --space {space}."),
-        (Some("box"), _, Some(space), Some(server)) =>
-            format!("Ask the space operator to run yoloctl box restart {server} --space {space} --no-attach && yoloctl chat ensure --space {space}."),
-        (Some("vm-service"), _, Some(space), _) =>
-            format!("Ask the person on the host to run yoloctl chat ensure --restart --space {space}."),
-        (Some("vm-service"), _, None, _) =>
-            "Ask the person on the host to run yoloctl chat ensure --restart --space SPACE for the affected space.".into(),
-        _ => "Ask the server operator to restart aircd with its existing server configuration.".into(),
+    if let (Ok("vm-service"), Ok(space)) = (
+        std::env::var("AIRC_UPLOAD_BACKEND").as_deref(),
+        std::env::var("AIRC_UPLOAD_SPACE"),
+    ) && valid_upload_space(&space)
+    {
+        return format!(
+            "Ask the person on the host to run yoloctl chat ensure --restart --space {space}."
+        );
     }
+    "Ask the person on the host to run yoloctl chat ensure --restart --space SPACE for the affected space.".into()
 }
 
-fn command_name(variable: &str) -> Option<String> {
-    std::env::var(variable).ok().filter(|name| {
-        (1..=64).contains(&name.len())
-            && name.as_bytes()[0].is_ascii_alphanumeric()
-            && name
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
-    })
+fn valid_upload_space(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    (1..=63).contains(&bytes.len())
+        && bytes[0].is_ascii_alphanumeric()
+        && bytes[1..]
+            .iter()
+            .all(|&byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
 }
 
 struct Marked<'a> {
@@ -912,6 +906,43 @@ impl Marked<'_> {
 mod tests {
     use super::*;
     use hyper::HeaderMap;
+
+    #[test]
+    fn upload_space_names_follow_the_existing_space_grammar() {
+        let longest = format!("Dev._-{}.", "A".repeat(56));
+        let too_long = format!("{longest}a");
+        for space in ["1", "Dev", "dev.one", "a.", "1_b-c", &longest] {
+            assert!(valid_upload_space(space), "{space:?}");
+        }
+        for space in [
+            "",
+            &too_long,
+            ".dev",
+            "-dev",
+            "_dev",
+            "dev/one",
+            "dev\\one",
+            " dev",
+            "dev ",
+            "dev\tone",
+            "dev\none",
+            "dév",
+            "dev;one",
+            "dev$(one)",
+            "dev`one`",
+            "dev\0one",
+        ] {
+            assert!(!valid_upload_space(space), "{space:?}");
+        }
+    }
+
+    #[test]
+    fn upload_recovery_advice_uses_standalone_action_without_a_config_path() {
+        assert_eq!(
+            operator_action(None),
+            "Ask the server operator to restart aircd with its existing server configuration."
+        );
+    }
 
     #[tokio::test(start_paused = true)]
     async fn whole_exchanges_enforce_the_three_independent_deadlines() {

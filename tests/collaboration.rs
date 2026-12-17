@@ -2809,6 +2809,11 @@ fn artifact_process(state: &std::path::Path, args: &[&str]) -> tokio::process::C
     let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_airc"));
     command
         .env("XDG_STATE_HOME", state)
+        .env_remove("YOLOCTL_CHAT_CONFIG")
+        .env_remove("AIRC_UPLOAD_BACKEND")
+        .env_remove("AIRC_UPLOAD_SPACE")
+        .env_remove("AIRC_UPLOAD_SERVER_STATE")
+        .env_remove("AIRC_UPLOAD_SERVER_BOX")
         .args(["artifact"])
         .args(args)
         .stdin(Stdio::piped())
@@ -2897,11 +2902,34 @@ async fn artifact_expectations_reject_size_and_digest_before_begin() {
 #[cfg(unix)]
 #[tokio::test]
 async fn unattended_upload_diagnostics_use_the_opened_config_and_launcher_backend() {
+    use std::{
+        ffi::OsStr,
+        os::unix::{ffi::OsStrExt, fs::symlink},
+        path::Path,
+    };
+
+    struct Case<'a> {
+        config: &'a Path,
+        managed: Option<&'a Path>,
+        backend: Option<&'a str>,
+        space: Option<&'a OsStr>,
+        stale_health: Option<&'a str>,
+        advice: &'a str,
+    }
+
+    const NAMED: &str =
+        "Ask the person on the host to run yoloctl chat ensure --restart --space dev.one.";
+    const PLACEHOLDER: &str = "Ask the person on the host to run yoloctl chat ensure --restart --space SPACE for the affected space.";
+    const STANDALONE: &str =
+        "Ask the server operator to restart aircd with its existing server configuration.";
+
     let fixture = Fixture::new();
     let token = fixture.dir.path().join("token");
     write_private(&token, TOKEN.as_bytes()).unwrap();
     let managed_config = fixture.dir.path().join("managed.toml");
     let standalone_config = fixture.dir.path().join("standalone.toml");
+    let alias = fixture.dir.path().join("alias.toml");
+    let broken_alias = fixture.dir.path().join("broken.toml");
     let contents = format!(
         "unix='{}'\nartifact_unix='{}'\naccount='alice'\nnick='alice'\ntoken_file='{}'\n",
         fixture.dir.path().join("irc.sock").display(),
@@ -2911,57 +2939,95 @@ async fn unattended_upload_diagnostics_use_the_opened_config_and_launcher_backen
     for config in [&managed_config, &standalone_config] {
         write_private(config, contents.as_bytes()).unwrap();
     }
-    let cases = [
-        (
-            &managed_config,
-            "box",
-            "stopped",
-            "dev",
-            "Ask the space operator to run yoloctl chat ensure --space dev.",
-        ),
-        (
-            &managed_config,
-            "box",
-            "active",
-            "dev",
-            "Ask the space operator to run yoloctl box restart chat --space dev --no-attach && yoloctl chat ensure --space dev.",
-        ),
-        (
-            &managed_config,
-            "vm-service",
-            "failed",
-            "dev",
-            "Ask the space operator to run yoloctl chat ensure --space dev.",
-        ),
-        (
-            &managed_config,
-            "vm-service",
-            "unknown",
-            "dev",
-            "Ask the person on the host to run yoloctl chat ensure --restart --space dev.",
-        ),
-        (
-            &managed_config,
-            "vm-service",
-            "active",
-            "",
-            "Ask the person on the host to run yoloctl chat ensure --restart --space SPACE for the affected space.",
-        ),
-        (
-            &standalone_config,
-            "vm-service",
-            "active",
-            "dev",
-            "Ask the server operator to restart aircd with its existing server configuration.",
-        ),
+    symlink(&managed_config, &alias).unwrap();
+    symlink("missing.toml", &broken_alias).unwrap();
+    let longest = format!("Dev._-{}.", "A".repeat(56));
+    let too_long = format!("{longest}a");
+    assert_eq!(longest.len(), 63);
+    let longest_advice = format!(
+        "Ask the person on the host to run yoloctl chat ensure --restart --space {longest}."
+    );
+    let named = Case {
+        config: &managed_config,
+        managed: Some(&managed_config),
+        backend: Some("vm-service"),
+        space: Some(OsStr::new("dev.one")),
+        stale_health: None,
+        advice: NAMED,
+    };
+    let mut cases = vec![
+        Case { ..named },
+        Case {
+            managed: Some(&alias),
+            ..named
+        },
+        Case {
+            space: Some(OsStr::new("1")),
+            advice: "Ask the person on the host to run yoloctl chat ensure --restart --space 1.",
+            ..named
+        },
+        Case {
+            space: Some(OsStr::new(&longest)),
+            advice: &longest_advice,
+            ..named
+        },
+        Case {
+            config: &standalone_config,
+            advice: STANDALONE,
+            ..named
+        },
+        Case {
+            managed: None,
+            advice: STANDALONE,
+            ..named
+        },
+        Case {
+            managed: Some(&broken_alias),
+            advice: STANDALONE,
+            ..named
+        },
     ];
-    for (config, backend, health, space, advice) in cases {
+    cases.extend(
+        [
+            "stopped", "missing", "inactive", "failed", "active", "unknown",
+        ]
+        .map(|health| Case {
+            stale_health: Some(health),
+            ..named
+        }),
+    );
+    cases.extend(
+        [
+            None,
+            Some(OsStr::new("")),
+            Some(OsStr::from_bytes(b"dev.\xff")),
+            Some(OsStr::new(&too_long)),
+            Some(OsStr::new("-dev")),
+            Some(OsStr::new("dev/one")),
+            Some(OsStr::new("dev\none")),
+            Some(OsStr::new("dev$(one)")),
+        ]
+        .map(|space| Case {
+            space,
+            advice: PLACEHOLDER,
+            ..named
+        }),
+    );
+    cases.extend([None, Some("unknown"), Some("box")].map(|backend| Case {
+        backend,
+        stale_health: Some("stopped"),
+        advice: PLACEHOLDER,
+        ..named
+    }));
+
+    let state = fixture.dir.path().join("state");
+    for case in cases {
         let mut command = artifact_process(
-            &fixture.dir.path().join("state"),
+            &state,
             &[
                 "upload",
                 "--config",
-                config.to_str().unwrap(),
+                case.config.to_str().unwrap(),
                 "--channel",
                 "#work",
                 "--name",
@@ -2970,21 +3036,37 @@ async fn unattended_upload_diagnostics_use_the_opened_config_and_launcher_backen
                 "--report-failure",
             ],
         );
-        command
-            .env("YOLOCTL_CHAT_CONFIG", &managed_config)
-            .env("AIRC_UPLOAD_BACKEND", backend)
-            .env("AIRC_UPLOAD_SERVER_STATE", health)
-            .env("AIRC_UPLOAD_SPACE", space)
-            .env("AIRC_UPLOAD_SERVER_BOX", "chat");
+        if let Some(managed) = case.managed {
+            command.env("YOLOCTL_CHAT_CONFIG", managed);
+        }
+        if let Some(backend) = case.backend {
+            command.env("AIRC_UPLOAD_BACKEND", backend);
+        }
+        if let Some(space) = case.space {
+            command.env("AIRC_UPLOAD_SPACE", space);
+        }
+        if let Some(health) = case.stale_health {
+            command
+                .env("AIRC_UPLOAD_SERVER_STATE", health)
+                .env("AIRC_UPLOAD_SERVER_BOX", "chat");
+        }
         let output = run_artifact(command, b"test").await;
-        assert!(!output.status.success());
+        assert_eq!(output.status.code(), Some(1));
         assert_eq!(
-            String::from_utf8_lossy(&output.stderr),
-            format!("The chat server isn't responding. No file was sent.\n{advice}\n")
+            output.stderr,
+            format!(
+                "The chat server isn't responding. No file was sent.\n{}\n",
+                case.advice
+            )
+            .as_bytes()
         );
+        assert!(output.stdout.len() <= 1024 && output.stdout.ends_with(b"\n"));
         let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-        assert_eq!(report["kind"], "no_answer");
-        assert_eq!(report["phase"], "begin");
+        assert_eq!(
+            report,
+            serde_json::json!({"kind":"no_answer", "phase":"begin", "upload_id":null,
+                "status":null, "code":null, "msgid":null})
+        );
     }
 }
 
@@ -3771,7 +3853,7 @@ async fn broken_uploads_use_one_lookup_and_do_not_repeat_the_file() {
         routing::{post, put},
     };
     use std::sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
     };
 
@@ -3781,8 +3863,10 @@ async fn broken_uploads_use_one_lookup_and_do_not_repeat_the_file() {
     let config_file = fixture.dir.path().join("client.toml");
     let put_count = Arc::new(AtomicUsize::new(0));
     let resolve_count = Arc::new(AtomicUsize::new(0));
+    let managed_lookups = Arc::new(Mutex::new(Vec::new()));
     let puts = put_count.clone();
     let resolutions = resolve_count.clone();
+    let observed_lookups = managed_lookups.clone();
     let app = Router::new()
         .route("/v2/channels/{channel}/{route}/begin", post(fake_begin))
         .route(
@@ -3810,18 +3894,29 @@ async fn broken_uploads_use_one_lookup_and_do_not_repeat_the_file() {
                 )>,
                       headers: HeaderMap| {
                     let count = resolutions.clone();
+                    let lookups = observed_lookups.clone();
                     async move {
                         count.fetch_add(1, Ordering::SeqCst);
-                        if route == "staged" {
+                        let reservation = serde_json::json!({
+                            "upload":upload,"artifact":artifact,
+                            "store":headers["x-airc-upload-store"].to_str().unwrap(),
+                            "incarnation":headers["x-airc-upload-channel"].to_str().unwrap()
+                        });
+                        let first_managed_lookup = if channel == "#managed" {
+                            let mut lookups = lookups.lock().unwrap();
+                            lookups.push(reservation.clone());
+                            lookups.len() == 1
+                        } else {
+                            false
+                        };
+                        if route == "staged" || first_managed_lookup {
                             std::panic::resume_unwind(Box::new(
                                 "fixture cut the resolve connection",
                             ));
                         }
                         axum::Json(serde_json::json!({
                             "result":"not-stored",
-                            "reservation":{"upload":upload,"artifact":artifact,
-                                "store":headers["x-airc-upload-store"].to_str().unwrap(),
-                                "incarnation":headers["x-airc-upload-channel"].to_str().unwrap()},
+                            "reservation":reservation,
                             "scope":{"account":"alice","channel":channel,"staged":false}
                         }))
                     }
@@ -3873,6 +3968,70 @@ async fn broken_uploads_use_one_lookup_and_do_not_repeat_the_file() {
     );
     assert_eq!(put_count.load(Ordering::SeqCst), 2);
     assert_eq!(resolve_count.load(Ordering::SeqCst), 2);
+
+    let put_before = put_count.load(Ordering::SeqCst);
+    let resolve_before = resolve_count.load(Ordering::SeqCst);
+    let state = fixture.dir.path().join("managed-state");
+    let mut command = artifact_process(
+        &state,
+        &[
+            "upload",
+            "--config",
+            config_file.to_str().unwrap(),
+            "--channel",
+            "#managed",
+            "--name",
+            "test.txt",
+            "--stdin",
+            "--report-failure",
+        ],
+    );
+    command
+        .env("YOLOCTL_CHAT_CONFIG", &config_file)
+        .env("AIRC_UPLOAD_BACKEND", "vm-service")
+        .env("AIRC_UPLOAD_SPACE", "dev.one");
+    let managed = run_artifact(command, b"once").await;
+    assert_eq!(managed.status.code(), Some(1));
+    let report: serde_json::Value = serde_json::from_slice(&managed.stdout).unwrap();
+    let id = report["upload_id"].as_str().unwrap();
+    assert_eq!(report["kind"], "no_answer");
+    assert_eq!(report["phase"], "resolve");
+    let diagnostic = std::str::from_utf8(&managed.stderr).unwrap();
+    assert_eq!(
+        diagnostic,
+        format!(
+            "The chat server isn't responding. Upload ID {id} was not confirmed.\nAsk the person on the host to run yoloctl chat ensure --restart --space dev.one.\nRun `airc artifact resolve {id}` after the fix to learn whether it was stored.\n"
+        )
+    );
+    assert_eq!(put_count.load(Ordering::SeqCst), put_before + 1);
+    assert_eq!(resolve_count.load(Ordering::SeqCst), resolve_before + 1);
+
+    let (upload, _) = id.split_once('.').unwrap();
+    let record = state
+        .join("airc/.uploads")
+        .join(upload)
+        .join("details.json");
+    let record: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(record).unwrap()).unwrap();
+    let reservation = &record["reservation"];
+    assert_eq!(managed_lookups.lock().unwrap().first(), Some(reservation));
+
+    let command = diagnostic.split('`').nth(1).unwrap();
+    let words: Vec<_> = command.split_whitespace().collect();
+    assert_eq!(words, ["airc", "artifact", "resolve", id]);
+    let resolved = artifact_cli_with_state(&state, &words[2..], b"").await;
+    assert!(resolved.status.success());
+    assert_eq!(
+        resolved.stdout,
+        b"The file is not stored. Uploading it again is safe.\n"
+    );
+    assert!(resolved.stderr.is_empty());
+    assert_eq!(put_count.load(Ordering::SeqCst), put_before + 1);
+    assert_eq!(resolve_count.load(Ordering::SeqCst), resolve_before + 2);
+    assert_eq!(
+        *managed_lookups.lock().unwrap(),
+        [reservation.clone(), reservation.clone()]
+    );
     task.abort();
 }
 

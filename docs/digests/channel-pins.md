@@ -1,6 +1,6 @@
 # Shared channel pins
 
-Verification: `19a835c8c2ecde8242a781a27bc849912cbaba3d`.
+Verification: `e7f9b0965bdd9f4e0f27138f7e13c366cd8839f2` and accompanying changes.
 
 [FACT] The static `airc.dev/channel-pins` capability requires both `batch`
 and `message-tags` in the resulting CAP set. LIST, STATE, ADD and REMOVE require
@@ -54,5 +54,5 @@ from the former member, and recreates the same name with an empty listing.
 5. <a id="source-5"></a> [src/server/core.rs](../../src/server/core.rs#L2662-L2792) — `State::history` admission and pin snapshot.
 6. <a id="source-6"></a> [src/client.rs](../../src/client.rs#L219-L661) — `connect_options` negotiation; `frontend_with_system` at L931, `Ring::message` at L1166 and `pin_request` at L2055.
 7. <a id="source-7"></a> [src/pins.rs](../../src/pins.rs#L35-L143) — `Events` and `history_snapshot`.
-8. <a id="source-8"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L4465-L4978) — pins wire, restart, v2 JSONL and schema-4 cases.
+8. <a id="source-8"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L4624-L5137) — pins wire, restart, v2 JSONL and schema-4 cases.
 9. <a id="source-9"></a> [tests/managed.rs](../../tests/managed.rs#L1213-L1387) — managed channel deletion and recreation.

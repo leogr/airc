@@ -123,6 +123,8 @@ keys, using null where a value is unavailable. The phases are `input`,
 `begin`, `put` and `resolve`. Kinds are `not_sent`, `refused`, `not_stored`,
 `consumed`, `resolve_refused`, `no_answer`, `invalid_receipt` and `unconfirmed`.
 Only a direct local record save failure adds `state_path` and `cause`.
+For `no_answer`, the diagnostic includes the applicable
+[operator recovery action](operations.md#configuration-and-state).
 JSONL keeps its request and reply envelope. While an upload is pending, the
 frontend services IRC input and existing confirmation deadlines. It replies to
 the upload before dispatching the next request, including `quit`. If IRC closes

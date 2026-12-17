@@ -59,11 +59,19 @@ Coordinate the schema 11 upload cutover with clients that advertise
 `upload-id`. Upgraded servers refuse legacy upload POSTs. Managed deployments
 must replace the required clients and server together and verify that the
 released host supports `yoloctl chat ensure --restart` before rollout.
-The launcher identifies the enrolled client configuration through
-`YOLOCTL_CHAT_CONFIG` and supplies `AIRC_UPLOAD_BACKEND` (`box` or `vm-service`),
-`AIRC_UPLOAD_SPACE`, `AIRC_UPLOAD_SERVER_STATE` and, for box deployments,
-`AIRC_UPLOAD_SERVER_BOX`. The client uses these values to print the applicable
-operator action after a genuine connection failure or fail-safe expiry.
+
+When upload begin or receipt lookup fails to get a reply, the client uses the
+canonical `YOLOCTL_CHAT_CONFIG` path to identify the enrolled configuration.
+A matching path selects `yoloctl chat ensure --restart --space SPACE` on the
+host. The launcher can supply a space name through `AIRC_UPLOAD_SPACE` when
+`AIRC_UPLOAD_BACKEND` is exactly `vm-service`. Existing names have 1–63 ASCII
+bytes, start with a letter or digit, and use only letters, digits, dots,
+underscores and dashes. A missing or invalid name or a missing or different
+backend leaves the `SPACE` placeholder for the host operator. An unmatched or
+unavailable configuration path gives standalone `aircd` restart advice.
+`AIRC_UPLOAD_SERVER_STATE` and `AIRC_UPLOAD_SERVER_BOX` have no effect. The
+launcher values affect only the printed advice. The restart runs on the host
+and can disconnect everyone in the room.
 
 The server attempts to checkpoint at most once per ten seconds and only
 updates a connected account when its selected sequence changes or the account

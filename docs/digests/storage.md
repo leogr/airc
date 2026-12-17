@@ -1,6 +1,6 @@
 # Storage, transport and server lifecycle
 
-Verification: `23d99a41c1ca782b0924aa6cb7b70f83f00e9fde` and accompanying changes.
+Verification: `e7f9b0965bdd9f4e0f27138f7e13c366cd8839f2` and accompanying changes.
 
 [FACT] Strict TOML configuration validates identifiers, account/channel references,
 resource limits and remote plaintext opt-ins before listeners start. Relative
@@ -153,11 +153,11 @@ tests acquire the same guard when launching processes.
 13. <a id="source-13"></a> [src/server/core.rs](../../src/server/core.rs#L145-L181) — Persisted channel and ban state loading.
 14. <a id="source-14"></a> [src/server/core.rs](../../src/server/core.rs#L2168-L2379) — Ban queries and persist-before-broadcast mode mutation.
 
-15. <a id="source-15"></a> [src/server/core.rs](../../src/server/core.rs#L840-L873) — Capability and reserved-tag output filtering. `relay` at L1602–1730 and the multiline input handlers strip or reject forged metadata. `tests/collaboration.rs:2716–2791` covers forgery and L3409–3497 covers atomic announcements and replay after restart.
+15. <a id="source-15"></a> [src/server/core.rs](../../src/server/core.rs#L840-L873) — Capability and reserved-tag output filtering. `relay` at L1602–1730 and the multiline input handlers strip or reject forged metadata. `tests/collaboration.rs:2716–2791` covers forgery and L3491–3579 covers atomic announcements and replay after restart.
 16. <a id="source-16"></a> [src/store.rs](../../src/store.rs#L623-L908) — `publish`, `commit`, `sweep_staged`, `stage_upload`, `staged` and `published`. Schema 4 migration is in `open`.
 17. <a id="source-17"></a> [src/server/core.rs](../../src/server/core.rs#L1735-L1818) — Attachment publication checks, tag-count probe and `refuse_attachments`. `src/server/core/uploads.rs` checks staging permissions and calls the store. HTTP intake, refusal markers and lost PUT replies are at `src/server/http.rs:355–442`.
 18. <a id="source-18"></a> [src/attachments.rs](../../src/attachments.rs#L1-L210) — tag grammar, bounded offsets, marker positions, reserved encoding, record summary and detail.
-19. <a id="source-19"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L3409-L4370) — Publication, refusals, multiline offsets, worst-case tag size, CLI staging and typed refusals.
+19. <a id="source-19"></a> [tests/collaboration.rs](../../tests/collaboration.rs#L3491-L4529) — Publication, refusals, multiline offsets, worst-case tag size, CLI staging and typed refusals.
 20. <a id="source-20"></a> [src/store.rs](../../src/store.rs#L1038-L1048) — `purge`, called by `open` and `change_channels` through the lifecycle transition.
 21. <a id="source-21"></a> [src/store.rs](../../src/store.rs#L2038-L2116) — Reopening schema 5 and count-before-age retention.
 22. <a id="source-22"></a> [src/store/history.rs](../../src/store/history.rs#L6-L373) — ordinal backfill, insert trigger, `history_page`, reference resolution and indexed selection.
