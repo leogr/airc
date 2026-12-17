@@ -58,6 +58,15 @@
   failure. A partial `show` chain returns the available context and a terminal
   note.
 
+## 0.4.0-rc.10
+
+- When a managed upload gets no answer, the client points to the host-side
+  chat restart command for the affected space.
+- Restarting a named subscriber skips an unresolved delivery batch and
+  emits a notice with any retained message references. An explicit
+  `--retry-pending ID` still redelivers the saved batch. Regression tests
+  cover restarts, saved receipt state, and notice size and wrapping.
+
 ## 0.4.0-rc.9
 
 - The rc.7 and rc.8 releases produced no assets. This candidate carries
