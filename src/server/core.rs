@@ -4365,13 +4365,22 @@ mod tests {
         assert!(state.take_fatal_error().is_none());
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn upload_reconciliation_failure_stops_the_supervisor() {
-        use tokio::io::AsyncWriteExt;
+        use tokio::{io::AsyncWriteExt, net::UnixStream};
 
         let directory = tempfile::tempdir().unwrap();
         let (_state, _outputs, mut config, _other_directory) = deletion_state();
         config.database = directory.path().join("store.db");
+        // Private paths cannot be reused by an unrelated ephemeral TCP listener
+        // while we check that the supervisor has closed both of its listeners.
+        config.listen = None;
+        config.listen_unix = Some(directory.path().join("irc.sock"));
+        let artifacts = config.artifacts.as_mut().unwrap();
+        artifacts.listen = None;
+        artifacts.listen_unix = Some(directory.path().join("artifacts.sock"));
+        artifacts.public_url = "http://airc.local".into();
         let mut server = super::super::start_inner(
             config.clone(),
             None,
@@ -4380,9 +4389,15 @@ mod tests {
         )
         .await
         .unwrap();
-        let irc = server.address.unwrap();
-        let address = server.artifact_address.unwrap();
-        let stream = tokio::net::TcpStream::connect(irc).await.unwrap();
+        let irc = server.unix.clone().unwrap();
+        let artifact_socket = server.artifact_unix.clone().unwrap();
+        // Keep links to the same socket inodes so removing the published
+        // paths cannot hide a listener that remains open after shutdown.
+        let irc_probe = directory.path().join("irc.probe");
+        let artifact_probe = directory.path().join("artifacts.probe");
+        std::fs::hard_link(&irc, &irc_probe).unwrap();
+        std::fs::hard_link(&artifact_socket, &artifact_probe).unwrap();
+        let stream = UnixStream::connect(&irc_probe).await.unwrap();
         let mut stream = tokio::io::BufReader::new(stream);
         stream
             .get_mut()
@@ -4404,10 +4419,12 @@ mod tests {
         .unwrap();
 
         let http = reqwest::Client::builder()
+            .no_proxy()
+            .unix_socket(artifact_probe.as_path())
             .timeout(Duration::from_secs(5))
             .build()
             .unwrap();
-        let endpoint = format!("http://{address}/v2/channels/%23space/artifacts");
+        let endpoint = "http://airc.local/v2/channels/%23space/artifacts";
         let begin = http
             .post(format!("{endpoint}/begin"))
             .basic_auth("alice", Some("test"))
@@ -4442,8 +4459,24 @@ mod tests {
                 .contains("injected upload reconciliation failure"),
             "{error:#}"
         );
-        assert!(tokio::net::TcpStream::connect(irc).await.is_err());
-        assert!(tokio::net::TcpStream::connect(address).await.is_err());
+        // Check both paths before yielding to a connection probe.
+        for socket in [&irc, &artifact_socket] {
+            assert!(
+                std::fs::symlink_metadata(socket)
+                    .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound),
+                "owned socket not removed: {}",
+                socket.display()
+            );
+        }
+        for socket in [&irc_probe, &artifact_probe] {
+            let error = UnixStream::connect(socket).await.err();
+            assert_eq!(
+                error.as_ref().map(std::io::Error::kind),
+                Some(std::io::ErrorKind::ConnectionRefused),
+                "socket did not refuse a connection: {}",
+                socket.display()
+            );
+        }
         let store = Store::open(&config).unwrap();
         assert_eq!(store.artifact(&key.artifact).unwrap().unwrap().data, b"x");
         assert_eq!(store.history("#space").unwrap().len(), 1);
