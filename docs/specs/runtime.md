@@ -132,8 +132,8 @@ state, so every client spells and resolves them alike; local `@N` numbers are
 refused, and saved older records show the shared reference or `unavailable`.
 [10](#source-10)
 
-[FACT] An opt-in receipt hold paces later batches after acceptance until the
-exact batch and scope are reported, a timeout passes, or urgent events or
+[FACT] The CLI's opt-in receipt hold paces later batches after acceptance until
+the exact batch and scope are reported, a timeout passes, or urgent events or
 retention pressure need a batch. A report is a same-user local call: never
 transport acceptance or processing proof. Holds survive worker restarts; older
 binaries refuse the state and options rather than drop them. [9](#source-9)
