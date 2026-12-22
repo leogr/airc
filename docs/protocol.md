@@ -559,9 +559,9 @@ most 64 at a time before each stage or publication. Rows are never deduplicated.
 ## Deliberate limits
 
 No server federation, services/NickServ, OPER administration, IRC-driven account
-creation, invitations, channel keys, DCC transport, client-batch types other
-than draft/multiline, general IRCv3 labeled-response support, chathistory-end
-tags or event-playback. UTF-8 is required. Topics are capped at 200
+creation, channel keys, DCC transport, client-batch types other than
+draft/multiline, general IRCv3 labeled-response support, chathistory-end tags or
+event-playback. UTF-8 is required. Topics are capped at 200
 bytes. Account changes require a server restart or the configured server-only
 [control reload](operations.md#managed-deployment-interfaces); IRC channel roles
 do not grant that authority. This profile is intended for

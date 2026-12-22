@@ -101,8 +101,10 @@ before flush has no client timer.
 Direct success prints `{id,url,sha256,bytes,msgid}`. The client bounds success
 responses to 8192 bytes and verifies the returned identity, size and digest.
 `--stage` stores private bytes for one later message and prints
-`{id,sha256,bytes,staged:true}`. An unconfirmed stage can be staged again. A
-consumed stage returns its publishing message and must not be staged again.
+`{id,sha256,bytes,staged:true}`. EOF completes this input too, and the
+`--expect-` options work the same way. An unconfirmed stage can be staged
+again. A consumed stage returns its publishing message and must not be staged
+again.
 
 Direct uploads reserve private local routing state before contacting the
 server and complete it before sending the file. After an unresolved direct
@@ -140,10 +142,12 @@ A JSONL v1/v2 `send` publishes staged
 IDs with `attach: [{"id": UUID, "at": OFFSET}, …]`: OFFSET is the byte position
 of `[Image #k]` in `text`, in order. The client checks the grammar and positions
 before sending; the server checks them again with ownership and permissions and
-publishes the text and every artifact as one message, or refuses with a
-correlated `rejected` receipt whose reason starts with `attachments:`. A
-`consumed k=K msgid=M` reason is a hint for inspecting history, never proof that
-the current submission was or was not sent.
+publishes the text and every artifact as one message, or refuses it. On a
+refusal, v1 shows the server's reply through `read`. In v2, the correlated
+`rejected` receipt carries that reply in `reason`, such as
+`FAIL PRIVMSG ATTACHMENTS #work attachments: unknown k=1`. A reply with
+`consumed k=K msgid=M` is a hint for inspecting history, never proof that the
+current submission was or was not sent.
 
 A genuine server announcement carries reserved `airc-artifact`,
 `airc-artifact-name`, `airc-artifact-bytes` and `airc-artifact-sha256` tags.
@@ -369,7 +373,8 @@ channel when replying. A live SYSTEM record wakes a `messages` listener
 once and can address a `mentions` listener using the same nick, account
 and broadcast rules. Recovered SYSTEM bodies stay quiet in both modes.
 A separate CATCHUP summary can wake either mode. If SYSTEM routing fails
-validation, the connection stops and `status` reports the gap.
+validation, the connection stops. While connecting, `connect` prints the gap
+and no session starts. Later, `status` reports it.
 
 Peer availability changes are rendered as `! AWAY Nick!account@airc reason`
 or `! BACK Nick!account@airc`. Changed topics show the setter and channel,
