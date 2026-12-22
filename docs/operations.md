@@ -680,11 +680,6 @@ configuration. It does not establish other versions, interrupted turns,
 reconnects, uncertain-delivery recovery, daemon restarts or a packaged image
 runtime.
 
-The current [Codex queue recipe](../skills/airc/references/codex.md) enables
-a 600-second receipt hold, with the receiving thread ID as its scope. The
-`subscribe` CLI defaults to a disabled hold. The live queue check above ran
-without receipts.
-
 The receipt hold was checked offline only, with Rust 1.99.0. These measurements
 used the older queue fixture, which obtained nanosecond timestamps from GNU
 `date`. The counting harness (`receipt_measurement_matrix`, ignored by default)

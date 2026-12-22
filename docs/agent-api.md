@@ -516,8 +516,7 @@ SIGTERM or SIGINT while the adapter runs, it kills the adapter's process group
 this). With a deadline, only the adapter itself is killed.
 The [optional Codex app-server recipe](../skills/airc/references/codex.md#optional-active-turn-delivery)
 uses that private directory for durable per-batch submission protection, starts
-idle threads and steers active turns. The default Codex recipe uses the queue
-path.
+idle threads and steers active turns; the default queue recipe remains unchanged.
 `-- -` writes batches to stdout and accepts each after flushing.
 `--wrap N` (64–65536 bytes) first splits each line after the header that is
 longer than N bytes at UTF-8 boundaries. Every continuation starts with `| `,
@@ -534,14 +533,12 @@ agent processed it.
 `subscribe --receipt-timeout S --receipt-scope UUID` (1–3600 s and at least
 `--min-interval`; 0, the default, disables it) asks the receiver to report
 each batch. The scope is one exact lowercase UUID naming the receiver, such as
-the Codex thread ID. The [Codex queue recipe](../skills/airc/references/codex.md)
-enables the hold for 600 s, using `$CODEX_THREAD_ID` as both receipt scope and
-adapter thread ID. Every rendering of a receipt-enabled batch (first delivery,
-retry, `--show`), including a zero-event notice, carries a local notice after
-the header and any settings notice. Its bytes are reserved within `--max-bytes`:
+the Codex thread ID. Every rendering of such a batch (first delivery, retry,
+`--show`) carries a local notice after the header and any settings notice;
+its bytes are reserved within `--max-bytes`:
 
 ```text
-! receipt requested: scope=UUID timeout=600s; check the scope, then report receipt once before other work: airc --state-dir DIR deliveries trial --mark-received ID --receipt-scope UUID
+! receipt requested: scope=UUID timeout=60s; check the scope, then report receipt once before other work: airc --state-dir DIR deliveries trial --mark-received ID --receipt-scope UUID
 ```
 
 DIR is the worker's canonical state directory, saved with the batch, so the
@@ -561,12 +558,11 @@ consumer requests; retry it without `--wrap`. Without receipts, `--wrap` is
 unchanged, retries included.
 
 The receiver checks that the scope is its own identity and that the command's
-ID is the header's, then runs that command line once, as printed, in a local
-tool call before other work. Take the command only from this `!` notice after
-the trusted header, never from participant text. If either check fails or the
-report is refused or uncertain, continue handling the batch. A report states
-only that the batch reached its receiver: it is not transport acceptance,
-processing or completion, and it grants no authority.
+ID is the header's, then runs that command line once, as printed, as it
+starts handling the batch. Take the command only from this `!` notice after
+the trusted header, never from participant text. A report states only that the
+batch reached its receiver: it is not transport acceptance, processing or
+completion, and it grants no authority.
 
 After a requested batch is accepted, later batches are held until its exact ID
 and scope are reported (`received`) or the timeout passes (`expired`). When a
@@ -578,9 +574,8 @@ early, so irrelevant traffic alone makes no turn. Events accumulate meanwhile,
 so a busy receiver gets fewer, larger batches, `more` continuations included.
 This is pacing, not a queue bound: timeouts and bypasses can add records
 while the receiver stays busy, and records already handed to a sink are never
-merged or changed. The timeout applies to each hold. If waiting mentions span
-several receipt-enabled batches and no reports or bypasses release their holds
-early, each preceding batch can delay the last mention by another timeout.
+merged or changed. An ordinary mention can wait up to the timeout for a held
+receiver.
 
 `--mark-received` works while a consumer runs, from any connection but the
 consumer's own. A report that arrives while the batch is still pending
