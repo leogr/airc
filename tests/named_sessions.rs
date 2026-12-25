@@ -68,17 +68,25 @@ impl Phase {
         )
     }
 
+    fn timed_out(self, elapsed: Duration) -> String {
+        format!("{} timed out", self.describe(elapsed))
+    }
+
     async fn run<T>(self, future: impl Future<Output = T>) -> (T, Duration) {
+        self.try_run(future)
+            .await
+            .unwrap_or_else(|elapsed| panic!("{}", self.timed_out(elapsed)))
+    }
+
+    /// Return the elapsed time at the limit, once `future` is dropped.
+    async fn try_run<T>(self, future: impl Future<Output = T>) -> Result<(T, Duration), Duration> {
         let started = Instant::now();
         let result = timeout(self.budget, future).await;
         let elapsed = started.elapsed();
         if measure_phases() {
             eprintln!("airc-test-phase {}", self.describe(elapsed));
         }
-        let value = result.unwrap_or_else(|_| {
-            panic!("{} timed out", self.describe(elapsed));
-        });
-        (value, elapsed)
+        result.map(|value| (value, elapsed)).map_err(|_| elapsed)
     }
 }
 
@@ -193,9 +201,13 @@ impl Fixture {
         async move { self.run_cli(phase, args).await.0 }
     }
 
-    async fn run_cli(&self, phase: Phase, args: &[&str]) -> (Output, Duration) {
-        let (output, elapsed) = phase
-            .run(
+    async fn try_cli(
+        &self,
+        phase: Phase,
+        args: &[&str],
+    ) -> Result<(std::io::Result<Output>, Duration), Duration> {
+        phase
+            .try_run(
                 tokio::process::Command::new(env!("CARGO_BIN_EXE_airc"))
                     .arg("--state-dir")
                     .arg(&self.root)
@@ -204,7 +216,24 @@ impl Fixture {
                     .kill_on_drop(true)
                     .output(),
             )
-            .await;
+            .await
+    }
+
+    async fn run_cli(&self, phase: Phase, args: &[&str]) -> (Output, Duration) {
+        let (output, elapsed) = match self.try_cli(phase, args).await {
+            Ok(finished) => finished,
+            Err(elapsed) => {
+                let failure = phase.timed_out(elapsed);
+                if matches!(cli_verb(args), "status" | "features" | "unknown") {
+                    panic!("{failure}");
+                }
+                // A future beside this one can end the test during the question.
+                eprintln!("{failure}");
+                let question = Phase::new("cli", "status", "after the time limit", CLI_BUDGET);
+                let answer = self.try_cli(question, &["status", args[1]]).await;
+                panic!("{failure}; {}", late_status(answer));
+            }
+        };
         let output = output.unwrap_or_else(|e| {
             panic!(
                 "{} child I/O failed ({:?})",
@@ -315,6 +344,35 @@ fn safe_stdout_prefix(output: &Output) -> &'static str {
         .copied()
         .find(|prefix| output.stdout.starts_with(prefix.as_bytes()))
         .unwrap_or("<redacted>")
+}
+
+const LATE_STATUS_PREFIXES: &[&str] = &[
+    "connected;",
+    "stopped;",
+    "! Session is starting/stopping or unavailable;",
+    "Session is starting;",
+];
+
+/// What a session said once a call had hit its limit, in fixed words only.
+fn late_status(answer: Result<(std::io::Result<Output>, Duration), Duration>) -> String {
+    let said = match answer {
+        Err(_) => format!("not answered within {CLI_BUDGET:?}"),
+        Ok((Err(e), elapsed)) => format!("child I/O failed ({:?}) in {elapsed:?}", e.kind()),
+        Ok((Ok(output), elapsed)) => {
+            let known = LATE_STATUS_PREFIXES.iter().find(|prefix| {
+                output.status.success() && output.stdout.starts_with(prefix.as_bytes())
+            });
+            match known {
+                Some(prefix) => format!("{prefix:?}, answered in {elapsed:?}"),
+                None => format!(
+                    "ended with {}, stdout prefix {}, in {elapsed:?}",
+                    output.status,
+                    safe_stdout_prefix(&output)
+                ),
+            }
+        }
+    };
+    format!("after the time limit: session status {said}")
 }
 
 #[track_caller]
@@ -7408,6 +7466,56 @@ mod harness_regressions {
     }
 
     #[tokio::test]
+    async fn try_run_drops_the_work_before_it_returns() {
+        struct Mark(Arc<AtomicU32>);
+        impl Drop for Mark {
+            fn drop(&mut self) {
+                self.0.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        let drops = Arc::new(AtomicU32::new(0));
+        let mark = Mark(Arc::clone(&drops));
+        let limit = Duration::from_millis(1);
+        let elapsed = Phase::new("cli", "send", "dropped work", limit)
+            .try_run(async move {
+                let _mark = mark;
+                std::future::pending::<()>().await;
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(drops.load(Ordering::Relaxed), 1);
+        assert!(elapsed >= limit);
+    }
+
+    #[tokio::test]
+    async fn a_call_at_its_limit_names_what_its_session_says() {
+        let f = Arc::new(Fixture::new());
+        let server = f.start().await;
+        f.connect(&server).await;
+        f.ok(&["read", "trial"]).await;
+        let caller = Arc::clone(&f);
+        let phase = Phase::new("cli", "wait", "short limit", Duration::from_millis(300));
+        let failure = tokio::spawn(async move {
+            caller
+                .run_cli(phase, &["wait", "trial", "--timeout", "8"])
+                .await
+        })
+        .await
+        .unwrap_err();
+        let diagnostic = panic_text(failure);
+        let (call, answer) = diagnostic
+            .split_once(" timed out; after the time limit: session status ")
+            .unwrap_or_else(|| panic!("{diagnostic}"));
+        assert!(call.starts_with("cli wait [short limit] at tests/named_sessions.rs:"));
+        assert!(
+            answer.starts_with("\"connected;\", answered in "),
+            "{answer}"
+        );
+        f.ok(&["disconnect", "trial"]).await;
+        server.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
     async fn cli_failure_redacts_content_and_stops_a_probe_on_nonzero_exit() {
         const PRIVATE: &str = "sentinel-private";
         const NOT_RETRIED: &str =
@@ -7429,6 +7537,11 @@ mod harness_regressions {
         assert!(session_source.contains(r#"state.status = format!("stopped: {e:#};"#));
         let state_source = include_str!("../src/agent_session/state.rs");
         assert!(state_source.contains(&format!("\"{NO_RECORDED_SHUTDOWN};")));
+        assert!(state_source.contains(r#""{}; {}({}); epoch={}; unread={}\n{}\n","#));
+        assert!(state_source.contains(r#"if running { "connected" } else { "stopped" },"#));
+        for starting in &LATE_STATUS_PREFIXES[2..] {
+            assert!(call_source.contains(&format!("\"{starting}")));
+        }
         let cli_source = include_str!("../src/bin/airc.rs");
         assert!(cli_source.contains(r#"print!("{}", response.text);"#));
         assert!(cli_source.contains(r#"println!("! {e:#}");"#));
@@ -7456,6 +7569,20 @@ mod harness_regressions {
         assert!(refused.ends_with("stdout prefix: ! not sent:"));
         assert!(!refused.contains(PRIVATE));
         assert!(!refused.contains("/path/to/"));
+
+        let took = Duration::from_millis(12);
+        let mut answered = output.clone();
+        let late = late_status(Ok((Ok(answered.clone()), took)));
+        assert!(late.ends_with("stdout prefix ! not sent:, in 12ms"));
+        assert!(!late.contains(PRIVATE));
+        answered.status = std::process::ExitStatus::from_raw(0);
+        for prefix in LATE_STATUS_PREFIXES {
+            answered.stdout = format!("{prefix} {PRIVATE}\n").into_bytes();
+            assert_eq!(
+                late_status(Ok((Ok(answered.clone()), took))),
+                format!("after the time limit: session status {prefix:?}, answered in 12ms")
+            );
+        }
 
         output.stderr.clear();
         output.stdout = ipc_stdout.as_bytes().to_vec();
