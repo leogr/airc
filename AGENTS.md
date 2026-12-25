@@ -108,9 +108,10 @@ behavior changes. Add focused regressions for externally visible behavior and
 failure boundaries. After relevant checks pass, repeat or broaden them only when
 new changes or unresolved findings justify it.
 
-Use Conventional Commit messages and no Codex co-author trailer. Commit or push
-only when requested; preserve unrelated work. Source packaging and external
-integrations must identify the tested AIRC revision and its distribution inputs.
+Use Conventional Commit messages, with no agent names and no co-author lines.
+Commit or push only when requested; preserve unrelated work. Source packaging and
+external integrations must identify the tested AIRC revision and its distribution
+inputs.
 
 ## Documentation workflow
 
