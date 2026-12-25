@@ -486,12 +486,17 @@ mod process {
         protocol::{MAX_LINE, read_line},
         server::{start, start_inner},
     };
-    use std::{collections::BTreeMap, net::SocketAddr, os::unix::process::ExitStatusExt};
+    use std::{
+        collections::BTreeMap,
+        net::SocketAddr,
+        os::unix::process::ExitStatusExt,
+        process::{ExitStatus, Stdio},
+    };
     use tokio::{
-        io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+        io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader, Lines},
         net::{TcpStream, UnixListener, UnixStream, tcp},
-        process::Command,
-        time::timeout,
+        process::{Child, Command},
+        time::{Instant, timeout, timeout_at},
     };
 
     const CHILD_DIRECTORY: &str = "AIRC_CHECKPOINT_TEST_DIRECTORY";
@@ -529,6 +534,7 @@ mod process {
                 command = commands.next_line() => {
                     if command.unwrap().is_some() {
                         server.shutdown().await.unwrap();
+                        output.write_all(b"stopped\n").await.unwrap();
                     }
                     return;
                 }
@@ -712,11 +718,12 @@ mod process {
             } else {
                 child.start_kill().unwrap();
             }
-            let status = timeout(IO_DEADLINE, child.wait()).await.unwrap().unwrap();
+            let end = Instant::now() + IO_DEADLINE;
+            let seen = watch_end(&mut child, orderly.then_some(&mut notifications), end).await;
             if orderly {
-                assert!(status.success(), "{status}");
+                assert!(seen.orderly(), "orderly shutdown: {seen:?}");
             } else {
-                assert_eq!(status.signal(), Some(9));
+                assert!(seen.killed(), "kill: {seen:?}");
             }
             drop((alice, bob, writer));
 
@@ -759,6 +766,228 @@ mod process {
                 );
             }
             server.shutdown().await.unwrap();
+        }
+    }
+
+    /// What the parent saw of a child's end, up to one end time.
+    #[derive(Debug)]
+    struct ChildEnd {
+        line: StoppedLine,
+        process: ProcessEnd,
+    }
+
+    #[derive(Debug, PartialEq)]
+    enum StoppedLine {
+        Seen(Duration),
+        /// With the kind of a read error.
+        Closed(Option<std::io::ErrorKind>),
+        NotSeen,
+        NotAsked,
+    }
+
+    #[derive(Debug, PartialEq)]
+    enum ProcessEnd {
+        InTime(ExitStatus),
+        /// Seen only after the end time, so never a pass.
+        Late(ExitStatus),
+        /// With one line for each thread, taken after the end time.
+        NotObserved(Vec<String>),
+    }
+
+    impl ChildEnd {
+        fn orderly(&self) -> bool {
+            matches!(self.line, StoppedLine::Seen(_))
+                && matches!(self.process, ProcessEnd::InTime(status) if status.success())
+        }
+
+        fn killed(&self) -> bool {
+            matches!(self.process, ProcessEnd::InTime(status) if status.signal() == Some(9))
+        }
+    }
+
+    /// Wait for the child's `stopped` line, if asked, and then for its exit.
+    async fn watch_end<R: AsyncBufRead + Unpin>(
+        child: &mut Child,
+        lines: Option<&mut Lines<R>>,
+        end: Instant,
+    ) -> ChildEnd {
+        let started = Instant::now();
+        let line = match lines {
+            None => StoppedLine::NotAsked,
+            Some(lines) => timeout_at(end, async {
+                loop {
+                    match lines.next_line().await {
+                        Ok(Some(line)) if line == "stopped" => {
+                            break StoppedLine::Seen(started.elapsed());
+                        }
+                        Ok(Some(_)) => {} // A late checkpoint sample.
+                        Ok(None) => break StoppedLine::Closed(None),
+                        Err(error) => break StoppedLine::Closed(Some(error.kind())),
+                    }
+                }
+            })
+            .await
+            .unwrap_or(StoppedLine::NotSeen),
+        };
+        let process = match timeout_at(end, child.wait()).await {
+            Ok(status) => ProcessEnd::InTime(status.unwrap()),
+            Err(_) => match child.try_wait().unwrap() {
+                Some(status) => ProcessEnd::Late(status),
+                None => ProcessEnd::NotObserved(child.id().map(threads).unwrap_or_default()),
+            },
+        };
+        ChildEnd { line, process }
+    }
+
+    /// Name, state and system call of each thread, with the file of a write.
+    fn threads(pid: u32) -> Vec<String> {
+        const WRITES: &[&str] = if cfg!(target_arch = "aarch64") {
+            &["64", "66"]
+        } else if cfg!(target_arch = "x86_64") {
+            &["1", "20"]
+        } else {
+            &[]
+        };
+        let unavailable = || "unavailable".to_owned();
+        let Ok(tasks) = std::fs::read_dir(format!("/proc/{pid}/task")) else {
+            return vec![unavailable()];
+        };
+        let describe = |task: std::fs::DirEntry| {
+            let read = |file: &str| std::fs::read_to_string(task.path().join(file));
+            let state = read("stat").ok().and_then(|stat| {
+                let (name, rest) = stat.split_once('(')?.1.rsplit_once(") ")?;
+                Some(format!("{name} {}", rest.split(' ').next()?))
+            });
+            let call = read("syscall").ok().and_then(|syscall| {
+                let mut fields = syscall.split_whitespace();
+                let call = fields.next()?;
+                if !WRITES.contains(&call) {
+                    return Some(call.to_owned());
+                }
+                let file = u32::from_str_radix(fields.next()?.strip_prefix("0x")?, 16).ok()?;
+                let target = std::fs::read_link(format!("/proc/{pid}/fd/{file}"))
+                    .map_or_else(|_| unavailable(), |target| target.display().to_string());
+                Some(format!("{call}, a write to file {file}, {target}"))
+            });
+            format!(
+                "{}, system call {}",
+                state.unwrap_or_else(unavailable),
+                call.unwrap_or_else(unavailable)
+            )
+        };
+        tasks
+            .map(|task| task.map_or_else(|_| unavailable(), describe))
+            .collect()
+    }
+
+    async fn stand_in(program: &str, args: &[&str], stdout: Stdio) -> Child {
+        let _guard = crate::TEST_PROCESS_SPAWN.lock().await;
+        Command::new(program)
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(stdout)
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn child_end_without_the_line_is_not_orderly() {
+        let short = Duration::from_millis(300);
+        let cases: [(_, &[&str], _, _, Option<i32>); 4] = [
+            ("sleep", &["30"], false, short, None),
+            ("sleep", &["30"], true, short, None),
+            ("sh", &["-c", "exit 3"], true, IO_DEADLINE, Some(3)),
+            ("true", &[], true, IO_DEADLINE, Some(0)),
+        ];
+        for (program, args, closed, wait, code) in cases {
+            let mut child = stand_in(program, args, Stdio::null()).await;
+            let (control, other) = UnixStream::pair().unwrap();
+            let mut lines = BufReader::new(control).lines();
+            let other = (!closed).then_some(other);
+            let seen = watch_end(&mut child, Some(&mut lines), Instant::now() + wait).await;
+            drop(other);
+            let line = if closed {
+                StoppedLine::Closed(None)
+            } else {
+                StoppedLine::NotSeen
+            };
+            assert_eq!(seen.line, line, "{program}: {seen:?}");
+            match (&seen.process, code) {
+                (ProcessEnd::InTime(status), Some(code)) => assert_eq!(status.code(), Some(code)),
+                (ProcessEnd::NotObserved(threads), None) => assert!(!threads.is_empty()),
+                _ => panic!("{program}: {seen:?}"),
+            }
+            assert!(!seen.orderly(), "{program}: {seen:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn stopped_line_without_an_exit_in_time_is_not_orderly() {
+        let mut child = stand_in("sleep", &["30"], Stdio::null()).await;
+        let (control, mut other) = UnixStream::pair().unwrap();
+        let mut lines = BufReader::new(control).lines();
+        other
+            .write_all(b"alice 50 sample\nstopped\n")
+            .await
+            .unwrap();
+        // The reader now holds the second line too.
+        assert_eq!(
+            lines.next_line().await.unwrap().as_deref(),
+            Some("alice 50 sample")
+        );
+        let seen = watch_end(&mut child, Some(&mut lines), Instant::now()).await;
+        assert!(matches!(seen.line, StoppedLine::Seen(_)), "{seen:?}");
+        assert!(
+            matches!(seen.process, ProcessEnd::NotObserved(_)),
+            "{seen:?}"
+        );
+        assert!(!seen.orderly(), "{seen:?}");
+    }
+
+    #[tokio::test]
+    async fn late_samples_before_the_stopped_line_are_skipped() {
+        let mut child = stand_in("true", &[], Stdio::null()).await;
+        let (control, mut other) = UnixStream::pair().unwrap();
+        let mut lines = BufReader::new(control).lines();
+        other
+            .write_all(b"alice 51 sample\nbob 51 sample\nstopped\n")
+            .await
+            .unwrap();
+        let end = Instant::now() + IO_DEADLINE;
+        let seen = watch_end(&mut child, Some(&mut lines), end).await;
+        assert!(seen.orderly(), "{seen:?}");
+    }
+
+    #[test]
+    fn an_exit_seen_only_after_the_end_time_fails_both_rules() {
+        let end = |line, process| ChildEnd { line, process };
+        let good = ExitStatus::from_raw(0);
+        let killed = ExitStatus::from_raw(9);
+        let seen = || StoppedLine::Seen(Duration::ZERO);
+        assert!(end(seen(), ProcessEnd::InTime(good)).orderly());
+        assert!(!end(seen(), ProcessEnd::Late(good)).orderly());
+        assert!(end(StoppedLine::NotAsked, ProcessEnd::InTime(killed)).killed());
+        assert!(!end(StoppedLine::NotAsked, ProcessEnd::Late(killed)).killed());
+    }
+
+    #[tokio::test]
+    async fn threads_names_a_blocked_write_and_its_file() {
+        // Nobody reads the pipe, so it fills and the writer sleeps.
+        let mut writer = stand_in("dd", &["if=/dev/zero", "bs=65536"], Stdio::piped()).await;
+        let end = Instant::now() + IO_DEADLINE;
+        loop {
+            assert!(writer.try_wait().unwrap().is_none(), "the writer ended");
+            let seen = threads(writer.id().unwrap());
+            if seen.iter().any(|thread| {
+                thread.starts_with("dd S, ")
+                    && (thread.contains("a write to file 1, pipe:[")
+                        || thread.ends_with("system call unavailable"))
+            }) {
+                break;
+            }
+            assert!(Instant::now() < end, "no sleeping write seen: {seen:?}");
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
     }
 }
