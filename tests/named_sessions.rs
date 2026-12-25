@@ -1694,13 +1694,7 @@ async fn uncertain_scenario(fault: Fault) {
     );
     // Explicit disconnect also acts as a process-exit barrier if it was already
     // torn down by the network fault. It does not replay the pending request.
-    for _ in 0..50 {
-        let status = f.ok_in(phase, &["status", "trial"]).await;
-        if status.starts_with("stopped") {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    until_stopped(|| probe_stopping(&f, phase)).await;
     f.connect_in(&server, phase).await;
     let status = f.ok_in(phase, &["status", "trial"]).await;
     let text = f.ok_in(phase, &["read", "trial"]).await;
@@ -2469,8 +2463,11 @@ async fn system_wrong_prefix_stops_before_following_frames_in_startup_and_steady
                 "{}",
                 text(&wake)
             );
-            let stopped =
-                eventually(|| f.ok(&["status", "trial"]), |s| s.starts_with("stopped")).await;
+            let stopped = eventually(
+                || probe_stopping(&f, "command"),
+                |s| s.starts_with("stopped"),
+            )
+            .await;
             assert!(stopped.contains(&anchor), "{stopped}");
             assert!(
                 stopped.contains("GAP: invalid SYSTEM server prefix"),
@@ -3038,11 +3035,7 @@ async fn lost_away_ack_is_unconfirmed_and_reconnect_never_replays_the_claim() {
         // The server's QUIT only proves the IRC connection closed. Reconnect
         // once the old worker has really exited: status reports `stopped` only
         // when no worker answers the socket and the owner lock is free.
-        eventually(
-            || f.ok_in(phase, &["status", "trial"]),
-            |s| s.starts_with("stopped;"),
-        )
-        .await;
+        eventually(|| probe_stopping(&f, phase), |s| s.starts_with("stopped;")).await;
         f.connect_in(&server, phase).await;
         next_in(&mut human, "JOIN", phase).await;
         human
@@ -3494,12 +3487,7 @@ async fn unconfirmed_part_is_uncertain_quarantined_and_never_replayed() {
         "{}",
         stdout(&output)
     );
-    for _ in 0..50 {
-        if f.ok(&["status", "trial"]).await.starts_with("stopped") {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    until_stopped(|| probe_stopping(&f, "command")).await;
     // The proxy injects only on its first connection.
     f.connect(&server).await;
     let status = f.ok(&["status", "trial"]).await;
@@ -3769,6 +3757,62 @@ where
             })
             .await
             .0
+    }
+}
+
+const NO_RECORDED_SHUTDOWN: &str = "Previous connection ended without a recorded shutdown";
+
+/// Judge one status reply of a worker that ends. Past its loop it accepts no
+/// more connections and resets the ones that wait: an empty view asks again.
+/// A stopped worker must have ended in order.
+fn stopping_view(output: Output, phase: Phase, elapsed: Duration) -> String {
+    let gone = [rustix::io::Errno::CONNRESET, rustix::io::Errno::PIPE]
+        .map(|errno| format!("! {}", std::io::Error::from(errno)));
+    if output.status.code() == Some(1)
+        && gone
+            .iter()
+            .any(|text| output.stdout.starts_with(text.as_bytes()))
+    {
+        return String::new();
+    }
+    let view = require_cli_success(output, phase, elapsed);
+    let how = view.lines().nth(1).unwrap_or_default();
+    let failed = how.starts_with("stopped: ") || how.starts_with(NO_RECORDED_SHUTDOWN);
+    assert!(
+        !(view.starts_with("stopped;") && failed),
+        "{} worker did not end in order",
+        phase.describe(elapsed)
+    );
+    view
+}
+
+/// One look at `trial` while its worker ends.
+#[track_caller]
+fn probe_stopping(f: &Fixture, label: &'static str) -> impl Future<Output = String> {
+    let phase = Phase::new("ok", "status", label, CLI_BUDGET);
+    async move {
+        let (output, elapsed) = f.run_cli(phase, &["status", "trial"]).await;
+        stopping_view(output, phase, elapsed)
+    }
+}
+
+/// Probe up to 50 times for the view of a stopped worker.
+#[track_caller]
+fn until_stopped<F, Fut>(mut probe: F) -> impl Future<Output = String>
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = String>,
+{
+    let site = Location::caller();
+    async move {
+        for _ in 0..50 {
+            let view = probe().await;
+            if view.starts_with("stopped;") {
+                return view;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("no stopped worker seen in 50 probes at {site}")
     }
 }
 
@@ -7382,6 +7426,9 @@ mod harness_regressions {
         ));
         assert!(call_source.contains(&format!("\"{NOT_RETRIED}\".into()")));
         assert!(call_source.contains(&format!(".context(\"{OWNER_LOCK_CONTEXT}\")?")));
+        assert!(session_source.contains(r#"state.status = format!("stopped: {e:#};"#));
+        let state_source = include_str!("../src/agent_session/state.rs");
+        assert!(state_source.contains(&format!("\"{NO_RECORDED_SHUTDOWN};")));
         let cli_source = include_str!("../src/bin/airc.rs");
         assert!(cli_source.contains(r#"print!("{}", response.text);"#));
         assert!(cli_source.contains(r#"println!("! {e:#}");"#));
@@ -7446,6 +7493,96 @@ mod harness_regressions {
         .unwrap_err();
         assert!(panic_text(failure).contains("unexpected nonzero response"));
         assert_eq!(calls.load(Ordering::Relaxed), 1);
+    }
+
+    #[tokio::test]
+    async fn stopping_probe_asks_again_after_the_listener_goes_away() {
+        let f = Fixture::new();
+        let server = f.start().await;
+        f.connect(&server).await;
+        f.ok(&["disconnect", "trial"]).await;
+        let socket = f.root.join("trial/client.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let listener = tokio::io::unix::AsyncFd::new(listener).unwrap();
+        // The probe connects and is never accepted, as after a worker's loop.
+        let close = async move {
+            let _ = listener.readable().await.unwrap();
+            drop(listener);
+        };
+        let (view, ()) = tokio::join!(probe_stopping(&f, "never accepted"), close);
+        assert_eq!(view, "");
+        std::fs::remove_file(socket).unwrap();
+        let view = probe_stopping(&f, "stopped").await;
+        assert!(view.starts_with("stopped;"), "{view}");
+        server.shutdown().await.unwrap();
+    }
+
+    #[test]
+    fn stopping_view_passes_over_a_reset_and_demands_an_orderly_end() {
+        const TAIL: &str = "; request was not retried; use read --again to recover a previous read";
+        let judge = |code: i32, stdout: &[u8]| {
+            let output = Output {
+                status: std::process::ExitStatus::from_raw(code << 8),
+                stdout: stdout.to_vec(),
+                stderr: Vec::new(),
+            };
+            let phase = Phase::new("ok", "status", "made-up output", CLI_BUDGET);
+            std::panic::catch_unwind(|| stopping_view(output, phase, Duration::ZERO))
+                .map_err(|panic| *panic.downcast::<String>().unwrap())
+        };
+        let reset = std::io::Error::from(rustix::io::Errno::CONNRESET);
+        let broken = std::io::Error::from(rustix::io::Errno::PIPE);
+        for again in [
+            format!("! {reset}\n"),
+            format!("! {reset}{TAIL}\n"),
+            format!("! {broken}{TAIL}\n"),
+        ] {
+            assert_eq!(judge(1, again.as_bytes()).unwrap(), "", "{again}");
+        }
+
+        for (code, stdout) in [
+            (1, format!("! deadline has elapsed{TAIL}\n")),
+            (1, format!("! session closed before replying{TAIL}\n")),
+            (5, format!("! {reset}{TAIL}\n")),
+        ] {
+            let failure = judge(code, stdout.as_bytes()).unwrap_err();
+            assert!(failure.contains("ok status [made-up output]"), "{failure}");
+        }
+        let failure = judge(0, b"stopped;\xff\n").unwrap_err();
+        assert!(failure.contains("returned invalid UTF-8"), "{failure}");
+        for how in [
+            "stopped: disk full; pending sends may be uncertain".to_string(),
+            format!("{NO_RECORDED_SHUTDOWN}; inspect pending send receipts before retrying."),
+        ] {
+            let view = format!("stopped; alice(alice); epoch=1; unread=0\n{how}\n");
+            let failure = judge(0, view.as_bytes()).unwrap_err();
+            assert!(
+                failure.ends_with("worker did not end in order"),
+                "{failure}"
+            );
+        }
+
+        for view in [
+            "stopped; alice(alice); epoch=1; unread=0\nIRC disconnected; reconnect explicitly\n",
+            "connected; alice(alice); epoch=1; unread=0\nconnected to test.airc\n",
+        ] {
+            assert_eq!(judge(0, view.as_bytes()).unwrap(), view);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn until_stopped_gives_up_after_fifty_probes() {
+        let calls = Arc::new(AtomicU32::new(0));
+        let attempts = Arc::clone(&calls);
+        let failure = tokio::spawn(until_stopped(move || {
+            attempts.fetch_add(1, Ordering::Relaxed);
+            std::future::ready(String::new())
+        }))
+        .await
+        .unwrap_err();
+        assert!(panic_text(failure).starts_with("no stopped worker seen in 50 probes at tests/"));
+        assert_eq!(calls.load(Ordering::Relaxed), 50);
     }
 
     #[test]
